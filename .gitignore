@@ -12,3 +12,7 @@ bun.lock
 
 # codebase-memory MCP index (not project code)
 .codebase-memory/
+
+# Python bytecode
+__pycache__/
+*.pyc
