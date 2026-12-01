@@ -282,6 +282,28 @@ def rule(row: dict):
     return False
 ```
 
+### Bundled example rules
+
+`examples/rules/joomla/` contains detection for the JCE editor vulnerability
+[CVE-2026-48907](https://nvd.nist.gov/vuln/detail/CVE-2026-48907) (CVSS 10.0,
+CISA KEV): an unauthenticated attacker imports a JCE profile that permits PHP
+uploads, then uses it to write a web shell.
+
+```yaml
+scan:
+  tables: ["jos_extensions", "jos_wf_profiles"]
+rules:
+  sigma_dirs: ["examples/rules/joomla"]
+  sigma_mode: "memory"
+  python_dirs: ["examples/rules/joomla"]
+```
+
+The rules report JCE versions below 2.9.99.5 (from the extension manifest),
+profiles that parse as enabling upload **and** allowing executable extensions,
+and the generated profile names (`jce_<epoch>`, `default_<random>`, `exploit`).
+`examples/rules/joomla/README.md` also documents the incident-response steps
+(access-log lookup, web shell search, credential rotation).
+
 ### IOCs
 
 Sources are read from directories plus explicit CSV, MISP and STIX2 files.
