@@ -61,3 +61,21 @@ def test_map_mysql_types():
 def test_map_type_is_case_insensitive():
     assert map_generic_type("postgresql", "TEXT") == "TEXT"
     assert map_generic_type("mysql", "VARCHAR(10)") == "TEXT"
+
+
+def test_rewrite_placeholders_for_postgresql():
+    """Translated filters use '?'; asyncpg needs $1..$n positional markers."""
+
+    from vindex.db.postgresql import _rewrite_placeholders
+
+    sql = '("note" LIKE ? ESCAPE \'!\') OR ("email" = ?)'
+    assert _rewrite_placeholders(sql, 0) == (
+        '("note" LIKE $1 ESCAPE \'!\') OR ("email" = $2)'
+    )
+
+
+def test_rewrite_placeholders_preserves_text_outside_markers():
+    from vindex.db.postgresql import _rewrite_placeholders
+
+    assert _rewrite_placeholders("", 0) == ""
+    assert _rewrite_placeholders("1 = 1", 0) == "1 = 1"

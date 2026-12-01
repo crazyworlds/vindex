@@ -146,9 +146,10 @@ class PostgresDatabase(AbstractDatabase):
         where_sql = f" WHERE {where}" if where else ""
         # Placeholders are positional: rewrite the translated "?" markers to $n.
         base_params = list(params or [])
-        limit_index = len(base_params) + 1
-        offset_index = len(base_params) + 2
-        rewritten = _rewrite_placeholders(where_sql, len(base_params)) if where_sql else ""
+        where_placeholders = where_sql.count("?")
+        limit_index = where_placeholders + 1
+        offset_index = where_placeholders + 2
+        rewritten = _rewrite_placeholders(where_sql, 0) if where_sql else ""
 
         while True:
             try:
