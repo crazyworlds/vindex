@@ -5,10 +5,9 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
-from typing import Any
 
-from vindex.ioc.models import IOCEntry, IOCType
 from vindex.exceptions import IOCError
+from vindex.ioc.models import IOCEntry, IOCType
 
 
 class IOCLoader:
@@ -19,7 +18,7 @@ class IOCLoader:
         """Load IOCs from CSV: type,value,source,tags,severity,meta_json."""
 
         entries: list[IOCEntry] = []
-        with open(path, "r", encoding="utf-8", newline="") as fh:
+        with open(path, encoding="utf-8", newline="") as fh:
             reader = csv.DictReader(fh)
             for row in reader:
                 entries.append(
@@ -38,7 +37,7 @@ class IOCLoader:
     def load_misp_json(path: str | Path) -> list[IOCEntry]:
         """Load IOCs from a MISP events JSON export."""
 
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
 
         entries: list[IOCEntry] = []
@@ -76,7 +75,7 @@ class IOCLoader:
         except ImportError as exc:  # pragma: no cover - optional dependency
             raise IOCError("stix2 is not installed. Install it with `pip install stix2`.") from exc
 
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             bundle = stix2.parse(fh.read(), version="2.1")
 
         entries: list[IOCEntry] = []

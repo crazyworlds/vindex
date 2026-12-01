@@ -2,39 +2,43 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
 
-from vindex.db.base import AbstractDatabase, AbstractConnection
+from vindex.db.base import AbstractConnection, AbstractDatabase
+from vindex.exceptions import OutputError
 from vindex.models import RuleMatch, ScanResult
 from vindex.output.base import AbstractOutputHandler
-from vindex.exceptions import OutputError
+
+_CREATE_TABLE = """
+CREATE TABLE IF NOT EXISTS "{table}" (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id TEXT,
+    rule_id TEXT,
+    rule_type TEXT,
+    rule_name TEXT,
+    severity TEXT,
+    tags TEXT,
+    matched_data TEXT,
+    row_pk TEXT,
+    table_name TEXT,
+    timestamp TEXT,
+    source TEXT
+);
+"""
+
+_INSERT = """
+INSERT INTO "{table}"
+    (scan_id, rule_id, rule_type, rule_name, severity, tags, matched_data,
+     row_pk, table_name, timestamp, source)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+"""
 
 
 class TableHandler(AbstractOutputHandler):
-    """Inserts matches into a results table in a target database."""
+    """Inserts matches into a results table in a target database.
 
-    CREATE_TABLE_SQL = """
-    CREATE TABLE IF NOT EXISTS scan_results (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        scan_id TEXT,
-        rule_id TEXT,
-        rule_type TEXT,
-        rule_name TEXT,
-        severity TEXT,
-        tags TEXT,
-        matched_data TEXT,
-        row_pk TEXT,
-        table_name TEXT,
-        timestamp TEXT,
-        source TEXT
-    );
-    """
-
-    INSERT_SQL = """
-    INSERT INTO scan_results
-        (scan_id, rule_id, rule_type, rule_name, severity, tags, matched_data,
-         row_pk, table_name, timestamp, source)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    Only SQLite connections are supported for now; the handler is async, so the
+    scanner calls ``write_match_async`` when present.
     """
 
     def __init__(
@@ -44,35 +48,38 @@ class TableHandler(AbstractOutputHandler):
         table: str = "scan_results",
         scan_id: str | None = None,
     ) -> None:
+        if not table.isidentifier():
+            raise OutputError(f"Invalid results table name: {table!r}")
         self.database = database
         self.connection = connection
         self.table = table
         self.scan_id = scan_id
         self._initialized = False
 
+    def _sqlite_connection(self):
+        sqlite_conn = getattr(self.connection, "_conn", None)
+        if sqlite_conn is None:
+            raise OutputError("TableHandler currently supports SQLite connections only")
+        return sqlite_conn
+
     async def initialize(self) -> None:
         """Create the results table if it does not exist."""
 
-        conn = self.connection
-        # SQLite-specific execution; keep generic for the abstraction.
-        sqlite_conn = getattr(conn, "_conn", None)
-        if sqlite_conn is None:
-            raise OutputError("TableHandler requires a SQLiteConnection")
-        await sqlite_conn.execute(self.CREATE_TABLE_SQL)
-        await sqlite_conn.commit()
+        if self._initialized:
+            return
+        conn = self._sqlite_connection()
+        await conn.execute(_CREATE_TABLE.format(table=self.table))
+        await conn.commit()
         self._initialized = True
 
-    def write_match(self, match: RuleMatch) -> None:
-        raise OutputError("TableHandler.write_match is async; use write_match_async")
-
     async def write_match_async(self, match: RuleMatch) -> None:
+        """Insert a single match into the results table."""
+
         if not self._initialized:
             await self.initialize()
-        sqlite_conn = getattr(self.connection, "_conn", None)
-        if sqlite_conn is None:
-            raise OutputError("TableHandler requires a SQLiteConnection")
-        await sqlite_conn.execute(
-            self.INSERT_SQL,
+        conn = self._sqlite_connection()
+        await conn.execute(
+            _INSERT.format(table=self.table),
             (
                 self.scan_id,
                 match.rule_id,
@@ -80,17 +87,22 @@ class TableHandler(AbstractOutputHandler):
                 match.rule_name,
                 match.severity,
                 ",".join(match.tags),
-                str(match.matched_data),
+                json.dumps(match.matched_data, default=str),
                 str(match.row_pk) if match.row_pk is not None else None,
                 match.table,
                 match.timestamp.isoformat() if match.timestamp else None,
                 match.meta.get("source", ""),
             ),
         )
-        await sqlite_conn.commit()
+        await conn.commit()
+
+    def write_match(self, match: RuleMatch) -> None:
+        raise OutputError(
+            "TableHandler.write_match is async; the scanner calls write_match_async"
+        )
 
     def write_result(self, result: ScanResult) -> None:
-        pass
+        """Per-table results are not stored individually."""
 
     def finalize(self) -> None:
-        pass
+        """Nothing to flush: rows are committed per match."""

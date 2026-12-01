@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import AsyncIterator, Any
+import sqlite3
+from collections.abc import AsyncIterator
+from typing import Any
 
 import aiosqlite
 
@@ -31,15 +33,12 @@ class SQLiteDatabase(AbstractDatabase):
     async def list_tables(
         self, conn: AbstractConnection, schema: str | None
     ) -> list[str]:
+        """List user tables. SQLite has no schemas: ``schema`` is ignored."""
+
         sqlite_conn = conn._conn  # type: ignore[attr-defined]
-        if schema:
-            cursor = await sqlite_conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND rootpage>0 ORDER BY name"
-            )
-            rows = await cursor.fetchall()
-            return [r[0] for r in rows]
         cursor = await sqlite_conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND rootpage>0 ORDER BY name"
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
         )
         rows = await cursor.fetchall()
         return [r[0] for r in rows]
@@ -75,12 +74,19 @@ class SQLiteDatabase(AbstractDatabase):
     ) -> AsyncIterator[RowBatch]:
         sqlite_conn = conn._conn  # type: ignore[attr-defined]
         col_list = ", ".join(columns) if columns else "*"
-        offset = 0
+        offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
+        use_rowid = True
         while True:
-            cursor = await sqlite_conn.execute(
-                f'SELECT {col_list} FROM "{table}" LIMIT ? OFFSET ?',
-                (batch_size, offset),
-            )
+            order_by = " ORDER BY rowid" if use_rowid else ""
+            try:
+                cursor = await sqlite_conn.execute(
+                    f'SELECT {col_list} FROM "{table}"{order_by} LIMIT ? OFFSET ?',
+                    (batch_size, offset),
+                )
+            except sqlite3.OperationalError:
+                # WITHOUT ROWID tables have no rowid; fall back to natural order.
+                use_rowid = False
+                continue
             rows = await cursor.fetchall()
             if not rows:
                 break

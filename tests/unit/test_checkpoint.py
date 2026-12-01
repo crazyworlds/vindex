@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
-
-from vindex.checkpoint.store import CheckpointStore
 from vindex.checkpoint.manager import CheckpointManager
+from vindex.checkpoint.store import CheckpointStore
 
 
 def test_save_and_load(tmp_path):

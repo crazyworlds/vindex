@@ -1,38 +1,361 @@
 # Vindex
 
-Database scanner with Sigma, YARA, and IOC support.
+**Database scanner for incident response** — inspect database contents against
+YARA rules, Sigma rules, custom DSL rules, Python callables and indicator
+feeds (IOC), without wiping or "condemning" the evidence first.
 
-Portable CLI tool (Python) to scan database contents against Sigma rules,
-YARA rules, custom DSL rules, Python callables, and IOCs. Supports MySQL,
-PostgreSQL, SQLite with an extensible database abstraction layer.
+> **Name origin.** In archaic Roman law the *vindex* was not a passive figure:
+> they physically intervened to stop forced execution, contested the claim and
+> personally assumed the burden of procedural verification. Transposed to DFIR:
+> when a database or web application is under suspicion of compromise, Vindex
+> inspects tables and stored evidence with objective rules to separate the
+> legitimate from the illicit.
 
-**Name origin:** *Vindex* (Latin) — in archaic Roman law, the *vindex*
-physically intervenes to stop forced execution and personally assumes the
-burden of procedural verification. Transposed to DFIR: when a database is
-under suspicion of compromise, Vindex inspects the evidence with objective
-rules to separate the legitimate from the illicit.
+---
 
-## Install
+## Features
+
+| Area | What you get |
+|------|--------------|
+| Databases | SQLite (built in), MySQL and PostgreSQL via optional drivers |
+| Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
+| IOCs | CSV, MISP JSON, STIX2 bundles; exact matching for hashes/IPs, substring/regex for domains, URLs, filenames |
+| Rule updates | `vindex update-rules` downloads the official *YARA-Rules* and *SigmaHQ* rule sets |
+| Scale | Per-table workers, configurable batching, streamed row processing |
+| Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
+| Output | JSONL, SARIF 2.1.0, console and results-table writers, combinable |
+| Safety | Parameterised DB access, restricted Python namespace, blob-size limits |
+
+---
+
+## Installation
+
+Minimal install (SQLite + DSL/Python rules):
 
 ```bash
 pip install -e .
 ```
 
+With every backend (YARA, Sigma translation, MySQL, PostgreSQL, STIX2):
+
+```bash
+pip install -e ".[all]"
+```
+
+Individual extras: `mysql`, `postgresql`, `yara`, `sigma`, `stix`, `fast`.
+
+For development:
+
+```bash
+pip install -e ".[dev]"
+```
+
+### Run without installing
+
+```bash
+python run.py --help
+```
+
+The `run.py` launcher in the project root is equivalent to the `vindex`
+console script.
+
+---
+
 ## Quick start
 
 ```bash
+# 1. Generate a configuration file
 vindex init-config --out config.yaml
-# edit config.yaml (set database.uri)
-vindex scan --config config.yaml --db-uri "sqlite:///target.db"
+
+# 2. Download the official rule sets (optional)
+vindex update-rules --kind all
+
+# 3. Inspect what would be scanned
+vindex scan --config config.yaml --db-uri "sqlite:///target.db" --dry-run
+
+# 4. Scan
+vindex scan --config config.yaml --db-uri "sqlite:///target.db" \
+    --output jsonl:results/scan.jsonl --output console
 ```
 
-## CLI
+A minimal configuration:
+
+```yaml
+database:
+  uri: "sqlite:///target.db"
+
+scan:
+  tables: ["*"]
+  exclude_tables: ["tmp_*"]
+  batch_size: 10000
+
+rules:
+  yara_dirs: ["rules/yara"]
+  sigma_dirs: ["rules/sigma"]
+  dsl_dirs: ["rules/dsl"]
+  python_dirs: ["rules/python"]
+
+iocs:
+  dirs: ["iocs"]
+
+output:
+  handlers:
+    - type: jsonl
+      path: "results/scan.jsonl"
+    - type: console
+```
+
+---
+
+## CLI reference
+
+| Command | Purpose |
+|---------|---------|
+| `vindex scan` | Scan database contents against rules and IOCs |
+| `vindex list-tables` | Show tables and columns of a database |
+| `vindex test-rules` | Validate rule syntax without scanning |
+| `vindex update-rules` | Download official YARA / Sigma rule sets |
+| `vindex list-scans` | List or clear resumable checkpoints |
+| `vindex init-config` | Write a starter configuration file |
+| `vindex version` | Print the version |
+
+Useful `scan` options:
+
+| Option | Description |
+|--------|-------------|
+| `-c, --config` | YAML configuration file |
+| `--db-uri` | Override `database.uri` |
+| `--tables` / `--exclude-tables` | Comma-separated table patterns |
+| `--batch-size` | Rows per batch (default `10000`) |
+| `--workers` | Parallel table workers (default `4`) |
+| `--resume / --no-resume` | Resume from the last checkpoint |
+| `--output TYPE[:PATH]` | Repeatable output handler |
+| `--no-cache` | Ignore the compiled-rule cache |
+| `--dry-run` | Print the scan plan and exit |
+
+---
+
+## Rule engines
+
+### YARA
+
+Files with `.yar`/`.yara` extension are compiled and applied to `BINARY`,
+`TEXT` and `JSON` columns. Blobs larger than `scan.yara_max_blob_size`
+(64 MB by default) are skipped; `0` disables the limit.
+
+```yara
+rule suspicious_macro
+{
+    strings:
+        $cmd  = "Shell"
+        $exec = "Execute"
+    condition:
+        $cmd or $exec
+}
+```
+
+### Sigma
+
+`.yml`/`.yaml` rules are evaluated in memory. The supported detection subset
+covers real-world rules:
+
+- field modifiers: `contains`, `startswith`, `endswith`, `re`, `base64`, `all`
+- list values are OR-ed unless `|all` is used
+- unmodified string values support `*` and `?` wildcards
+- conditions: `and`, `or`, `not`, parentheses, `1 of selection*`,
+  `all of them`, `any of them`
+
+```yaml
+title: Encoded PowerShell Command
+level: high
+tags: [attack.t1059.001]
+detection:
+  selection:
+    CommandLine|contains:
+      - " -enc "
+      - " -EncodedCommand "
+  condition: selection
+```
+
+`rules.sigma_mode` accepts `memory`, `sql` or `auto`. SQL push-down requires
+`pysigma`; when a translation is unavailable the rule is evaluated in memory.
+
+### DSL (JSON/YAML)
+
+```json
+{
+  "column": "email",
+  "op": "regex",
+  "value": "@evil\\.com$",
+  "severity": "HIGH",
+  "tags": ["phishing"]
+}
+```
+
+Operators: `eq`, `ne`, `gt`, `lt`, `gte`, `lte`, `contains`, `startswith`,
+`endswith`, `in`, `regex`, `like`.
+
+### Python
+
+Each `.py` file must expose `rule(row)` returning `bool`, `None` or a
+`RuleMatch`. Rules run without `os`, `subprocess`, `eval` or `importlib`.
+
+```python
+from vindex.models import RuleMatch
+
+def rule(row: dict):
+    if row.get("failed_logins", 0) > 100:
+        return RuleMatch(
+            rule_id="python:bruteforce",
+            rule_type="PYTHON",
+            rule_name="bruteforce_detector",
+            severity="CRITICAL",
+            matched_data={"failed_logins": row["failed_logins"]},
+        )
+    return False
+```
+
+### IOCs
+
+Sources are read from directories plus explicit CSV, MISP and STIX2 files.
+Supported types: MD5, SHA1, SHA256, IPv4, IPv6, domain, URL, filename, email,
+CIDR and regex. Hashes and IPs match exactly; the other types match as
+substrings (Aho-Corasick when `pyahocorasick` is installed).
+
+```csv
+type,value,source,tags,severity,meta_json
+hash_sha256,d2b...,feed-1,mware,HIGH,"{}"
+domain,evil-c2.com,feed-1,c2,CRITICAL,"{}"
+```
+
+---
+
+## Updating rules from upstream
+
+```bash
+vindex update-rules --kind all
+vindex update-rules --kind yara  --yara-dest rules/yara
+vindex update-rules --kind sigma --sigma-url https://example.org/sigma.zip
+```
+
+Defaults point at the official archives:
+
+- `https://github.com/Yara-Rules/rules`
+- `https://github.com/SigmaHQ/sigma`
+
+Archives are extracted, nested directories flattened, and Sigma's `rules/`
+folder promoted to the destination root.
+
+---
+
+## Resume and checkpoints
+
+Every table's progress is stored in `~/.cache/vindex/checkpoints.db`. To
+continue an interrupted scan, keep the same `scan.scan_id` and enable resume:
+
+```yaml
+scan:
+  scan_id: "case-2026-001"
+  resume: true
+```
+
+Inspect or clear stored progress:
+
+```bash
+vindex list-scans
+vindex list-scans --scan-id case-2026-001 --clear
+```
+
+---
+
+## Configuration
+
+`config.example.yaml` documents every option. `database.uri` accepts:
+
+- `sqlite:///path/to.db`
+- `mysql://user:pass@host/db`
+- `postgresql://user:pass@host/db`
+
+Structured credentials are supported too, with `${ENV:VAR}` interpolation:
+
+```yaml
+database:
+  type: postgresql
+  host: db.internal
+  username: vindex
+  password: ${ENV:DB_PASSWORD}
+  database: app
+```
+
+See [`docs/configuration.md`](docs/configuration.md) for the full reference.
+
+---
+
+## Output
+
+Multiple handlers can run at once with `--output` or `output.handlers`:
+
+- `jsonl` — one JSON object per match, streamed and flushed per line
+- `sarif` — SARIF 2.1.0 log written on completion
+- `console` — Rich-formatted matches and per-table summary
+- `table` — matches inserted into a `scan_results` table (name configurable)
+
+---
+
+## Architecture
 
 ```
-vindex scan [OPTIONS]
-vindex init-config
-vindex test-rules
-vindex list-tables
+vindex/
+├── run.py                 # CLI launcher (root)
+├── vindex/
+│   ├── cli.py             # Typer commands
+│   ├── config.py          # Pydantic settings + env interpolation
+│   ├── models.py          # RuleMatch, RowBatch, TableSpec, ...
+│   ├── core/scanner.py    # Orchestration, batching, concurrency
+│   ├── db/                # AbstractDatabase + SQLite implementation
+│   ├── rules/             # YARA, Sigma, DSL, Python engines + cache/updater
+│   ├── ioc/               # Loaders (CSV/MISP/STIX) + matcher
+│   ├── checkpoint/        # SQLite checkpoint store and manager
+│   ├── output/            # JSONL, SARIF, console, table handlers
+│   └── utils/             # Sigma field mapping
+├── tests/                 # Unit + SQLite integration tests
+└── docs/                  # Configuration, rules and usage guides
 ```
 
-See `.kilo/plans/db-scanner-sigma-yara.md` for the full design.
+Scan flow:
+
+1. load configuration (YAML + environment)
+2. connect to the database and discover tables
+3. compile rules (with disk cache) and build IOC matchers
+4. stream each table in batches; run every eligible engine per batch
+5. emit matches to all output handlers and update the checkpoint
+6. finalise outputs and print a per-table summary
+
+---
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest                 # 56+ tests, SQLite integration included
+ruff check vindex tests
+```
+
+Continuous integration runs lint, tests (Python 3.11–3.13) and a wheel build
+via GitHub Actions.
+
+---
+
+## Security notes
+
+- Python rules execute in a restricted namespace; still, only run rule sets
+  you trust.
+- Credentials are never logged; prefer `${ENV:VAR}` or a secret manager.
+- YARA scans only designated columns and enforces a configurable blob limit.
+- SQL identifiers come from schema introspection, never from rule input.
+
+---
+
+## License
+
+GNU General Public License v3.0 — see [LICENSE](LICENSE).

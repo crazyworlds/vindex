@@ -60,8 +60,13 @@ class RuleCache:
                 json.dumps({"source": source_path, "mtime": mtime}, indent=2),
                 encoding="utf-8",
             )
-        except OSError:
-            pass  # cache is best-effort
+        except Exception:
+            # Caching is best-effort: unpicklable rules are simply not cached.
+            for path in (cache_path, meta_path):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def invalidate(self, source_path: str, config_hash: str) -> None:
         """Remove a cached rule."""

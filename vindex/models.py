@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -26,6 +26,7 @@ class RowBatch:
     table: str
     schema: str | None = None
     offset: int = 0
+    pk_values: list[Any] | None = None
 
 
 @dataclass
@@ -51,7 +52,7 @@ class RuleMatch:
     matched_data: dict[str, Any] = field(default_factory=dict)
     row_pk: Any = None
     table: str = ""
-    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 @dataclass

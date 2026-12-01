@@ -31,9 +31,21 @@ Rule names are prefixed with the source filename to avoid collisions.
 
 Place Sigma YAML files in `rules.sigma_dirs`. Two modes are available:
 
-- `sql`: translate Sigma detection to SQL and push filtering to the database.
+- `sql`: translate the detection to SQL and push filtering to the database.
 - `memory`: evaluate rules in Python over row dictionaries.
 - `auto`: try SQL translation, fall back to memory.
+
+SQL translation requires `pysigma` (`pip install -e ".[sigma]"`). When no
+translation is produced, rules are always evaluated in memory, so matches are
+never lost.
+
+Supported detection features:
+
+- field modifiers: `contains`, `startswith`, `endswith`, `re`, `base64`, `all`
+- lists are OR-ed unless `|all` is used
+- unmodified values support `*` and `?` wildcards
+- conditions: `and`, `or`, `not`, parentheses, `1 of selection*`,
+  `all of them`, `any of them`
 
 Example (`rules/sigma/powershell_encoded_command.yml`):
 
@@ -43,7 +55,9 @@ level: high
 tags: [attack.t1059.001, powershell]
 detection:
   selection:
-    CommandLine: "|enc|"
+    CommandLine|contains:
+      - " -enc "
+      - " -EncodedCommand "
   condition: selection
 ```
 

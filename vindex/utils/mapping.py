@@ -42,10 +42,9 @@ class SigmaFieldMapper:
         return mapped
 
     def _reverse_lookup(self, column: str, columns: list[str]) -> str | None:
+        """Return the Sigma field name configured for a column, if any."""
+
         for field, mapped_column in self.overrides.items():
             if mapped_column == column:
                 return field
-        if self.auto_discover:
-            for field in list(self.overrides.keys()) + [c for c in columns]:
-                pass
         return None

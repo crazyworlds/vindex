@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
 from vindex.db.base import RowBatch
-from vindex.models import RuleMatch
 from vindex.rules.python_engine import PythonEngine
 
 

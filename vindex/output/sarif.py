@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from vindex.exceptions import OutputError
 from vindex.models import RuleMatch, ScanResult
 from vindex.output.base import AbstractOutputHandler
-from vindex.exceptions import OutputError
 
 
 class SARIFHandler(AbstractOutputHandler):

@@ -5,60 +5,87 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vindex"
 version = "0.1.0"
-description = "Vindex — Database scanner with Sigma, YARA, and IOC support"
+description = "Database scanner with Sigma, YARA, and IOC support for incident response"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "GPL-3.0-only"}
 authors = [{name = "Vindex Contributors"}]
+keywords = ["dfir", "incident-response", "yara", "sigma", "ioc", "database", "scanner"]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
     "Intended Audience :: Information Technology",
     "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Security",
     "Topic :: Database",
 ]
+
+# Minimal install: the CLI runs with SQLite + DSL/Python rules.
 dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "pyyaml>=6.0",
     "typer>=0.12",
     "rich>=13.7",
-    "asyncmy>=0.2.5",
-    "asyncpg>=0.29",
     "aiosqlite>=0.19",
-    "yara-python>=4.3",
-    "sigma-py>=0.1.0",
-    "stix2>=3.1",
-    "misp-stix>=1.0",
-    "pyahocorasick>=2.1",
-    "joblib>=1.4",
-    "python-dateutil>=2.9",
-    "tqdm>=4.66",
 ]
 
 [project.optional-dependencies]
+mysql = ["asyncmy>=0.2.5"]
+postgresql = ["asyncpg>=0.29"]
+yara = ["yara-python>=4.3"]
+sigma = ["pysigma>=0.11"]
+stix = ["stix2>=3.1"]
+fast = ["pyahocorasick>=2.1"]
+all = [
+    "asyncmy>=0.2.5",
+    "asyncpg>=0.29",
+    "yara-python>=4.3",
+    "pysigma>=0.11",
+    "stix2>=3.1",
+    "pyahocorasick>=2.1",
+]
 dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
-    "testcontainers>=4.8",
     "ruff>=0.5",
     "mypy>=1.10",
-    "pre-commit>=3.7",
 ]
 
 [project.scripts]
 vindex = "vindex.cli:app"
 
+[project.urls]
+Homepage = "https://github.com/crazyworlds/vindex"
+Issues = "https://github.com/crazyworlds/vindex/issues"
+
+[tool.setuptools.packages.find]
+include = ["vindex*"]
+exclude = ["tests*", "docs*"]
+
+[tool.setuptools.package-data]
+vindex = ["py.typed"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008"]  # Typer uses function calls in argument defaults
 
 [tool.mypy]
 python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
+ignore_missing_imports = true
+exclude = ["tests/"]
 
-
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

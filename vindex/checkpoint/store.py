@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,13 +55,16 @@ class CheckpointStore:
     ) -> None:
         """Upsert a checkpoint row."""
 
-        last_pk_json = json.dumps(last_pk, default=str, sort_keys=True) if last_pk is not None else None
-        now = datetime.now(timezone.utc).isoformat()
+        last_pk_json = (
+            json.dumps(last_pk, default=str, sort_keys=True) if last_pk is not None else None
+        )
+        now = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO checkpoints
-                    (scan_id, table_name, schema_name, last_pk, last_offset, rows_processed, updated_at)
+                    (scan_id, table_name, schema_name, last_pk, last_offset,
+                     rows_processed, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(scan_id, table_name, schema_name) DO UPDATE SET
                     last_pk = excluded.last_pk,

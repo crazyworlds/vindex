@@ -1,19 +1,18 @@
 # Usage — Vindex
 
-Vindex is a CLI tool to scan database contents against Sigma rules, YARA
+Vindex is a CLI tool that scans database contents against Sigma rules, YARA
 rules, custom DSL rules, Python callables, and IOCs.
 
 ## Install
 
 ```bash
-pip install -e .
+pip install -e .            # minimal: SQLite + DSL/Python rules
+pip install -e ".[all]"     # YARA, Sigma, MySQL, PostgreSQL, STIX2
 ```
 
-This installs the `vindex` console script.
+The `vindex` console script is installed. Alternatively run `python run.py`.
 
 ## Configuration
-
-Generate a starter configuration:
 
 ```bash
 vindex init-config --out config.yaml
@@ -22,19 +21,27 @@ vindex init-config --out config.yaml
 Edit `config.yaml` and set at least `database.uri`. Supported URI schemes:
 
 - `sqlite:///path/to/db.sqlite`
-- `mysql://user:pass@host/db` (asyncmy / PyMySQL)
-- `postgresql://user:pass@host/db` (asyncpg)
+- `mysql://user:pass@host/db`
+- `postgresql://user:pass@host/db`
 
-Environment interpolation is supported in structured config values using
-`${ENV:VAR_NAME}`.
+`${ENV:VAR}` placeholders in the YAML file are resolved from the environment.
+
+## Update rules from upstream
+
+```bash
+vindex update-rules --kind all
+vindex update-rules --kind yara  --yara-dest rules/yara
+vindex update-rules --kind sigma --sigma-dest rules/sigma
+```
+
+Downloads the official YARA-Rules and SigmaHQ archives and flattens them into
+the destination directories.
 
 ## Scan a database
 
 ```bash
 vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 ```
-
-Common options:
 
 | Option | Description |
 |--------|-------------|
@@ -43,11 +50,10 @@ Common options:
 | `--tables` | Comma-separated table list (supports `schema.*`) |
 | `--exclude-tables` | Comma-separated table exclusions |
 | `--batch-size` | Rows per batch (default: 10000) |
-| `--workers` | Parallel workers (default: 4) |
-| `--processes` | Use processes instead of threads |
-| `--resume [SCAN_ID]` | Resume from a checkpoint |
-| `--output HANDLER[:PATH]` | Output handler: jsonl, sarif, console, table |
-| `--sigma-mode` | sql \| memory \| auto (default: sql) |
+| `--workers` | Parallel table workers (default: 4) |
+| `--resume / --no-resume` | Resume from a checkpoint (defaults to config) |
+| `--output TYPE[:PATH]` | Output handler: jsonl, sarif, console, table |
+| `--no-cache` | Ignore the compiled-rule cache |
 | `--dry-run` | Show the scan plan without scanning |
 
 ## List tables
@@ -61,6 +67,16 @@ vindex list-tables --db-uri "sqlite:///target.db"
 ```bash
 vindex test-rules --rules-dir rules
 ```
+
+## Manage checkpoints
+
+```bash
+vindex list-scans
+vindex list-scans --scan-id case-001 --clear
+```
+
+Checkpoints live in `~/.cache/vindex/checkpoints.db`. To resume, keep the same
+`scan.scan_id` and set `scan.resume: true` (or pass `--resume`).
 
 ## Version
 

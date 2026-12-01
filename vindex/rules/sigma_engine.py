@@ -1,14 +1,27 @@
-"""Sigma rule engine: SQL translation and in-memory evaluation."""
+"""Sigma rule engine: in-memory evaluation with optional SQL translation.
+
+The in-memory evaluator implements the commonly used Sigma detection subset:
+
+* selection maps of ``field`` / ``field|modifier`` -> literal, list or wildcard
+* modifiers: ``contains``, ``startswith``, ``endswith``, ``re``, ``base64``,
+  ``all`` (require every list value) and ``any`` (default for lists)
+* conditions: identifiers, ``and`` / ``or`` / ``not``, parentheses,
+  ``1 of selection*``, ``all of selection*``, ``any of them`` / ``them``
+"""
 
 from __future__ import annotations
 
+import base64
+import re
+from collections.abc import Callable
 from typing import Any
 
-from vindex.db.base import RowBatch  # noqa: F401
+from vindex.db.base import RowBatch  # noqa: F401  (used in type hints)
+from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
-from vindex.utils.mapping import SigmaFieldMapper
-from vindex.exceptions import RuleError
+
+Predicate = Callable[[dict[str, Any]], bool]
 
 
 class SigmaCompiledRule(CompiledRule):
@@ -22,6 +35,7 @@ class SigmaCompiledRule(CompiledRule):
         level: str,
         tags: list[str],
         detection: Any,
+        predicate: Predicate | None = None,
         sql_where: str | None = None,
     ) -> None:
         self._rule_id = rule_id
@@ -30,6 +44,7 @@ class SigmaCompiledRule(CompiledRule):
         self._level = level
         self._tags = list(tags)
         self._detection = detection
+        self._predicate = predicate
         self._sql_where = sql_where
 
     @property
@@ -57,234 +72,378 @@ class SigmaCompiledRule(CompiledRule):
         return self._detection
 
     @property
+    def predicate(self) -> Predicate | None:
+        """Detection predicate, rebuilt lazily after unpickling."""
+
+        if self._predicate is None:
+            self._predicate = SigmaEngine()._build_predicate(
+                self._detection, self._source_path
+            )
+        return self._predicate
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Compiled predicates are lambdas and cannot be pickled: drop them."""
+
+        state = self.__dict__.copy()
+        state["_predicate"] = None
+        return state
+
+    @property
     def sql_where(self) -> str | None:
-        """Translated SQL WHERE clause (None if SQL translation unavailable)."""
+        """Translated SQL WHERE clause, if a translation was produced."""
 
         return self._sql_where
 
 
 class SigmaEngine(AbstractRuleEngine):
-    """Sigma rules: SQL push-down or in-memory evaluation via sigma-py."""
+    """Sigma rules evaluated in memory, with optional SQL translation."""
 
-    def __init__(self, mode: str = "auto", mapper: SigmaFieldMapper | None = None) -> None:
+    def __init__(self, mode: str = "auto", mapper: Any | None = None) -> None:
         self.mode = mode  # sql | memory | auto
-        self.mapper = mapper or SigmaFieldMapper()
+        self.mapper = mapper
 
     # -- AbstractRuleEngine -------------------------------------------------
 
     def compile(self, rule_source: Any) -> CompiledRule:
-        """Compile a Sigma YAML source file into a :class:`SigmaCompiledRule`."""
-
-        import yaml  # always available
+        """Compile a Sigma YAML file or pre-parsed mapping."""
 
         source_path = str(rule_source)
-        try:
-            with open(source_path, "r", encoding="utf-8") as fh:
-                raw = yaml.safe_load(fh) or {}
-        except OSError as exc:
-            raise RuleError(f"Cannot read Sigma rule {source_path}: {exc}") from exc
+        raw: dict[str, Any]
+
+        if isinstance(rule_source, dict):
+            raw = rule_source
+            source_path = str(raw.get("_source", "inline"))
+        else:
+            import yaml
+
+            try:
+                with open(source_path, encoding="utf-8") as fh:
+                    raw = yaml.safe_load(fh) or {}
+            except OSError as exc:
+                raise RuleError(f"Cannot read Sigma rule {source_path}: {exc}") from exc
+
+        if not isinstance(raw, dict) or "detection" not in raw:
+            raise RuleError(f"Invalid Sigma rule (no detection block): {source_path}")
+
+        detection = raw.get("detection") or {}
+        predicate = self._build_predicate(detection, source_path)
 
         rule_id = f"sigma:{source_path}"
-        title = str(raw.get("title", source_path))
-        level = str(raw.get("level", "MEDIUM")).upper()
-        tags = list(raw.get("tags", []) or [])
-        detection = raw.get("detection")
-
-        sql_where: str | None = None
-        if self.mode in ("sql", "auto"):
-            sql_where = self._translate_to_sql(raw)
-
         return SigmaCompiledRule(
             rule_id=rule_id,
             source_path=source_path,
-            title=title,
-            level=level,
-            tags=tags,
+            title=str(raw.get("title", source_path)),
+            level=str(raw.get("level", "MEDIUM")).upper(),
+            tags=[str(t) for t in (raw.get("tags") or [])],
             detection=detection,
-            sql_where=sql_where,
+            predicate=predicate,
+            sql_where=self._translate_to_sql(raw) if self.mode in ("sql", "auto") else None,
         )
 
-    async def scan_batch(
-        self, batch: RowBatch, compiled: CompiledRule
-    ) -> list[RuleMatch]:
-        """Evaluate a compiled Sigma rule in memory over a row batch."""
+    async def scan_batch(self, batch: RowBatch, compiled: CompiledRule) -> list[RuleMatch]:
+        """Evaluate a compiled Sigma rule over a row batch."""
 
         if not isinstance(compiled, SigmaCompiledRule):
             raise RuleError("SigmaEngine received a non-Sigma compiled rule")
 
-        sigma_rule: SigmaCompiledRule = compiled
-        matches: list[RuleMatch] = []
+        predicate = compiled.predicate
+        if predicate is None:
+            return []
 
-        for row in batch.rows:
-            if self._evaluate(row, sigma_rule.detection, batch):
+        matches: list[RuleMatch] = []
+        for index, row in enumerate(batch.rows):
+            try:
+                hit = predicate(row)
+            except Exception:
+                hit = False
+            if hit:
                 matches.append(
                     RuleMatch(
-                        rule_id=sigma_rule.rule_id,
+                        rule_id=compiled.rule_id,
                         rule_type="SIGMA_MEMORY",
-                        rule_name=sigma_rule.title,
-                        severity=sigma_rule.level,
-                        tags=sigma_rule.tags,
-                        meta={"source": sigma_rule.source_path},
+                        rule_name=compiled.title,
+                        severity=compiled.level,
+                        tags=compiled.tags,
+                        meta={"source": compiled.rule_id.removeprefix("sigma:")},
                         matched_data={},
-                        row_pk=row.get("id"),
+                        row_pk=batch.pk_values[index] if batch.pk_values else row.get("id"),
                         table=batch.table,
                     )
                 )
         return matches
 
     def get_applicable_columns(self, columns: list[ColumnInfo]) -> list[str]:
-        """Sigma applies to any column that can be mapped from a field name."""
+        """Sigma can match on any column referenced by the rule."""
 
         return [c.name for c in columns]
 
-    # -- internals ----------------------------------------------------------
+    # -- detection compilation ----------------------------------------------
+
+    def _build_predicate(self, detection: dict[str, Any], source: str) -> Predicate:
+        """Compile a Sigma detection block into a row predicate."""
+
+        condition = detection.get("condition")
+        if condition is None:
+            # No condition: selections evaluate with OR semantics.
+            selections = {
+                k: v for k, v in detection.items() if k not in ("condition", "timeframe")
+            }
+            if not selections:
+                raise RuleError(f"Sigma rule has empty detection: {source}")
+            predicates = {name: self._build_selection(value) for name, value in selections.items()}
+            return lambda row, preds=predicates: any(p(row) for p in preds.values())
+
+        if not isinstance(condition, str):
+            raise RuleError(f"Sigma condition must be a string: {source}")
+
+        selections: dict[str, Predicate] = {}
+        for name, value in detection.items():
+            if name in ("condition", "timeframe"):
+                continue
+            selections[name] = self._build_selection(value)
+
+        tokens = condition.replace("(", " ( ").replace(")", " ) ").split()
+        try:
+            predicate, pos = self._parse_or(tokens, 0, selections)
+        except IndexError as exc:  # pragma: no cover - malformed condition
+            raise RuleError(f"Malformed Sigma condition {condition!r}: {exc}") from exc
+        if pos != len(tokens):
+            raise RuleError(f"Unparsed tokens in Sigma condition: {condition!r}")
+        return predicate
+
+    def _build_selection(self, selection: Any) -> Predicate:
+        """Compile one selection block into a row predicate."""
+
+        if isinstance(selection, list):
+            # A list of maps: OR between maps.
+            predicates = [self._build_selection(item) for item in selection]
+            return lambda row, preds=predicates: any(p(row) for p in preds)
+
+        if not isinstance(selection, dict):
+            raise RuleError(f"Unsupported Sigma selection: {selection!r}")
+
+        field_predicates: list[Predicate] = []
+        for raw_key, raw_value in selection.items():
+            field, modifiers = self._split_modifiers(str(raw_key))
+            field_predicates.append(self._build_field(field, modifiers, raw_value))
+
+        return lambda row, preds=field_predicates: all(p(row) for p in preds)
+
+    @staticmethod
+    def _split_modifiers(key: str) -> tuple[str, list[str]]:
+        parts = key.split("|")
+        return parts[0], [p.lower() for p in parts[1:]]
+
+    def _build_field(self, field: str, modifiers: list[str], value: Any) -> Predicate:
+        match_all = "all" in modifiers
+        modifiers = [m for m in modifiers if m != "all"]
+        values = value if isinstance(value, list) else [value]
+
+        matchers = [self._value_matcher(modifiers, v) for v in values]
+        if not matchers:
+            return lambda row: False
+
+        if match_all:
+            return lambda row, ms=matchers, f=field: all(m(_get(row, f)) for m in ms)
+        return lambda row, ms=matchers, f=field: any(m(_get(row, f)) for m in ms)
+
+    def _value_matcher(self, modifiers: list[str], value: Any) -> Callable[[Any], bool]:
+        """Build a single-value matcher from Sigma field modifiers."""
+
+        if "base64" in modifiers and isinstance(value, str):
+            encoded = base64.b64encode(value.encode()).decode()
+            return lambda cell, v=encoded: _cell_str(cell) == v
+
+        if "re" in modifiers:
+            pattern = str(value)
+            try:
+                compiled = re.compile(pattern)
+            except re.error as exc:
+                raise RuleError(f"Invalid Sigma regex {pattern!r}: {exc}") from exc
+            return lambda cell, rx=compiled: rx.search(_cell_str(cell)) is not None
+
+        contains = "contains" in modifiers
+        startswith = "startswith" in modifiers
+        endswith = "endswith" in modifiers
+        literal = str(value)
+        has_wildcard = "*" in literal or "?" in literal
+
+        if has_wildcard and not (contains or startswith or endswith):
+            rx = re.compile(_glob_to_regex(literal))
+            return lambda cell, rx=rx: rx.fullmatch(_cell_str(cell)) is not None
+
+        if not (contains or startswith or endswith):
+            return lambda cell, v=literal: _equals(cell, v)
+
+        def _match(cell: Any, v: str = literal, c=contains, s=startswith, e=endswith) -> bool:
+            text = _cell_str(cell)
+            if c and s and e:
+                return text == v
+            if c and s:
+                return text.startswith(v) and v in text
+            if c and e:
+                return text.endswith(v) and v in text
+            if s and e:
+                return text.startswith(v) and text.endswith(v)
+            if c:
+                return v in text
+            if s:
+                return text.startswith(v)
+            return text.endswith(v)
+
+        return _match
+
+    # -- condition parser ----------------------------------------------------
+
+    def _parse_or(
+        self, tokens: list[str], pos: int, selections: dict[str, Predicate]
+    ) -> tuple[Predicate, int]:
+        left, pos = self._parse_and(tokens, pos, selections)
+        while pos < len(tokens) and tokens[pos].lower() == "or":
+            right, pos = self._parse_and(tokens, pos + 1, selections)
+            left = _or(left, right)
+        return left, pos
+
+    def _parse_and(
+        self, tokens: list[str], pos: int, selections: dict[str, Predicate]
+    ) -> tuple[Predicate, int]:
+        left, pos = self._parse_unary(tokens, pos, selections)
+        while pos < len(tokens) and tokens[pos].lower() == "and":
+            right, pos = self._parse_unary(tokens, pos + 1, selections)
+            left = _and(left, right)
+        return left, pos
+
+    def _parse_unary(
+        self, tokens: list[str], pos: int, selections: dict[str, Predicate]
+    ) -> tuple[Predicate, int]:
+        token = tokens[pos]
+        if token == "(":
+            predicate, pos = self._parse_or(tokens, pos + 1, selections)
+            if pos < len(tokens) and tokens[pos] == ")":
+                return predicate, pos + 1
+            raise RuleError("Unbalanced parentheses in Sigma condition")
+        if token.lower() == "not":
+            predicate, pos = self._parse_unary(tokens, pos + 1, selections)
+            return (lambda row, p=predicate: not p(row)), pos
+        return self._parse_quantifier(tokens, pos, selections)
+
+    def _parse_quantifier(
+        self, tokens: list[str], pos: int, selections: dict[str, Predicate]
+    ) -> tuple[Predicate, int]:
+        """Handle ``1 of X*``, ``all of X*``, ``any of them`` forms."""
+
+        token = tokens[pos]
+        lowered = token.lower()
+        is_quantifier = (
+            lowered in ("1", "any", "all")
+            and pos + 2 < len(tokens)
+            and tokens[pos + 1].lower() == "of"
+        )
+        if is_quantifier:
+            target = tokens[pos + 2]
+            names = _expand_target(target, selections)
+            if not names:
+                raise RuleError(f"Sigma condition references unknown selection: {target}")
+            predicates = [selections[n] for n in names]
+            if lowered in ("1", "any"):
+                return (lambda row, ps=predicates: any(p(row) for p in ps)), pos + 3
+            return (lambda row, ps=predicates: all(p(row) for p in ps)), pos + 3
+
+        if lowered == "all" and pos + 1 < len(tokens) and tokens[pos + 1].lower() == "of":
+            raise RuleError("Malformed 'all of' in Sigma condition")
+
+        if token not in selections:
+            # Unknown identifier: fail closed rather than silently matching.
+            raise RuleError(f"Sigma condition references unknown selection: {token}")
+        return selections[token], pos + 1
+
+    # -- optional SQL translation -------------------------------------------
 
     def _translate_to_sql(self, raw: dict[str, Any]) -> str | None:
-        """Translate a Sigma rule to a SQL WHERE clause using sigma-py if available.
-
-        Returns None when sigma-py is not installed or translation fails.
-        """
+        """Best-effort Sigma -> SQL translation using sigma-py, if installed."""
 
         try:
-            from sigma import Sigma  # type: ignore
+            from sigma.backends.sqlite import sqliteBackend  # type: ignore
+            from sigma.collection import SigmaCollection  # type: ignore
         except ImportError:
             return None
 
         try:
-            engine = Sigma()
-            # sigma-py API is version-dependent; attempt common entry points.
-            result = engine.convert(raw)  # type: ignore[attr-defined]
-            if isinstance(result, str):
-                return result
-            if isinstance(result, dict):
-                return result.get("query") or result.get("where")
+            collection = SigmaCollection.from_dicts([raw])
+            queries = sqliteBackend().convert(collection)
+            return queries[0] if queries else None
         except Exception:
             return None
-        return None
 
-    def _evaluate(
-        self, row: dict[str, Any], detection: Any, batch: RowBatch
-    ) -> bool:
-        """Evaluate Sigma detection expressions against a single row.
 
-        Supports a small, safe subset: selection keys with comparison expressions
-        combined by AND/OR/NOT in the ``condition`` string.
-        """
+# -- helpers ----------------------------------------------------------------
 
-        if not isinstance(detection, dict):
-            return False
 
-        condition = str(detection.get("condition", "") or "")
-        selections = detection.get("selection", {})
+def _get(row: dict[str, Any], field: str) -> Any:
+    """Fetch a field from a row, supporting dotted paths and case-insensitivity."""
 
-        if not condition or not selections:
-            return False
+    if field in row:
+        return row[field]
+    if "." in field:
+        node: Any = row
+        for part in field.split("."):
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            else:
+                node = None
+                break
+        if node is not None:
+            return node
+    lowered = field.lower()
+    for key, value in row.items():
+        if key.lower() == lowered:
+            return value
+    return None
 
-        # Map row keys to Sigma field names for comparison.
-        eval_row: dict[str, Any] = {}
-        for key, value in row.items():
-            eval_row[key] = value
 
-        # Evaluate simple expressions: field operator value.
-        # Supported: column == value, column != value, column contains value,
-        # column in (v1, v2), column matches regex /pattern/.
+def _cell_str(cell: Any) -> str:
+    if isinstance(cell, bytes):
+        return cell.decode("utf-8", errors="ignore")
+    if cell is None:
+        return ""
+    return str(cell)
+
+
+def _equals(cell: Any, value: str) -> bool:
+    if isinstance(cell, bool):
+        return value.lower() in ("true", str(cell).lower())
+    if isinstance(cell, (int, float)) and not isinstance(cell, bool):
         try:
-            return self._eval_condition(condition, selections, eval_row)
-        except Exception:
-            return False
-
-    def _eval_condition(
-        self,
-        condition: str,
-        selections: dict[str, Any],
-        row: dict[str, Any],
-    ) -> bool:
-        """Very small, safe boolean expression evaluator for Sigma conditions."""
-
-        # Tokenise condition into selection refs and operators.
-        tokens = condition.replace("(", " ( ").replace(")", " ) ").split()
-        return self._parse_or(tokens, selections, row, 0)[0]
-
-    def _parse_or(
-        self, tokens: list[str], selections: dict[str, Any], row: dict[str, Any], i: int
-    ) -> tuple[bool, int]:
-        left, i = self._parse_and(tokens, selections, row, i)
-        while i < len(tokens) and tokens[i] in ("or", "OR"):
-            right, i = self._parse_and(tokens, selections, row, i + 1)
-            left = left or right
-        return left, i
-
-    def _parse_and(
-        self, tokens: list[str], selections: dict[str, Any], row: dict[str, Any], i: int
-    ) -> tuple[bool, int]:
-        left, i = self._parse_primary(tokens, selections, row, i)
-        while i < len(tokens) and tokens[i] in ("and", "AND"):
-            right, i = self._parse_primary(tokens, selections, row, i + 1)
-            left = left and right
-        return left, i
-
-    def _parse_primary(
-        self, tokens: list[str], selections: dict[str, Any], row: dict[str, Any], i: int
-    ) -> tuple[bool, int]:
-        if i >= len(tokens):
-            return False, i
-        if tokens[i] == "(":
-            value, i = self._parse_or(tokens, selections, row, i + 1)
-            if i < len(tokens) and tokens[i] == ")":
-                i += 1
-            return value, i
-        if tokens[i] in ("not", "NOT"):
-            value, i = self._parse_primary(tokens, selections, row, i + 1)
-            return not value, i
-        # selection reference
-        ref = tokens[i]
-        sel = selections.get(ref)
-        if sel is None:
-            return False, i + 1
-        return self._eval_selection(sel, row), i + 1
-
-    def _eval_selection(self, sel: Any, row: dict[str, Any]) -> bool:
-        if isinstance(sel, dict):
-            return all(self._cmp(field, op, value, row) for field, (op, value) in sel.items())
-        return False
-
-    def _cmp(
-        self, field: str, op: str, value: Any, row: dict[str, Any]
-    ) -> bool:
-        cell = row.get(field)
-        op = op.lower()
-        if op == "eq" or op == "=":
-            return cell == value
-        if op == "ne" or op == "!=":
-            return cell != value
-        if op == "contains":
-            return isinstance(cell, str) and str(value) in cell
-        if op == "startswith":
-            return isinstance(cell, str) and cell.startswith(str(value))
-        if op == "endswith":
-            return isinstance(cell, str) and cell.endswith(str(value))
-        if op == "in":
-            return cell in list(value) if isinstance(value, (list, tuple)) else False
-        if op == "matches" or op == "regex":
-            import re
-
-            try:
-                return isinstance(cell, str) and re.search(str(value), cell) is not None
-            except re.error:
-                return False
-        if op in ("gt", ">"):
-            return _cmp_order(cell, value, lambda a, b: a > b)
-        if op in ("lt", "<"):
-            return _cmp_order(cell, value, lambda a, b: a < b)
-        if op in ("gte", ">="):
-            return _cmp_order(cell, value, lambda a, b: a >= b)
-        if op in ("lte", "<="):
-            return _cmp_order(cell, value, lambda a, b: a <= b)
-        return False
+            return float(cell) == float(value)
+        except (TypeError, ValueError):
+            return str(cell) == value
+    return _cell_str(cell) == value
 
 
-def _cmp_order(cell: Any, value: Any, fn) -> bool:
-    try:
-        return fn(cell, value)  # type: ignore[misc]
-    except TypeError:
-        return False
+def _glob_to_regex(pattern: str) -> str:
+    parts = []
+    for char in pattern:
+        if char == "*":
+            parts.append(".*")
+        elif char == "?":
+            parts.append(".")
+        else:
+            parts.append(re.escape(char))
+    return "".join(parts)
+
+
+def _expand_target(target: str, selections: dict[str, Predicate]) -> list[str]:
+    if target.lower() in ("them", "all"):
+        return list(selections)
+    if "*" in target:
+        prefix = target[:-1] if target.endswith("*") else target
+        return [name for name in selections if name.startswith(prefix)]
+    return [target] if target in selections else []
+
+
+def _and(left: Predicate, right: Predicate) -> Predicate:
+    return lambda row: left(row) and right(row)
+
+
+def _or(left: Predicate, right: Predicate) -> Predicate:
+    return lambda row: left(row) or right(row)

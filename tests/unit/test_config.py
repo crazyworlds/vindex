@@ -1,0 +1,65 @@
+"""Unit tests for configuration loading and env interpolation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from vindex.config import interpolate_env, load_config
+
+
+def test_interpolate_simple(monkeypatch):
+    monkeypatch.setenv("DB_PASSWORD", "s3cret")
+    assert interpolate_env("${ENV:DB_PASSWORD}") == "s3cret"
+
+
+def test_interpolate_nested_and_missing(monkeypatch):
+    monkeypatch.delenv("MISSING_VAR", raising=False)
+    data = {
+        "a": "${ENV:MISSING_VAR}",
+        "b": ["x", "${ENV:MISSING_VAR}"],
+        "c": {"d": "${ENV:MISSING_VAR}"},
+        "e": 5,
+    }
+    assert interpolate_env(data) == {"a": "", "b": ["x", ""], "c": {"d": ""}, "e": 5}
+
+
+def test_load_config_from_yaml(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("DB_PASS", "hunter2")
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+database:
+  uri: "sqlite:///{tmp_path}/x.db"
+  password: "${{ENV:DB_PASS}}"
+scan:
+  batch_size: 123
+  tables: ["users"]
+rules:
+  sigma_mode: "memory"
+output:
+  handlers:
+    - type: "jsonl"
+      path: "{tmp_path}/out.jsonl"
+""",
+        encoding="utf-8",
+    )
+    settings = load_config(config_file)
+    assert settings.scan.batch_size == 123
+    assert settings.scan.tables == ["users"]
+    assert settings.rules.sigma_mode == "memory"
+    assert settings.database.password == "hunter2"
+    assert settings.output.handlers[0].type == "jsonl"
+
+
+def test_load_config_missing_file_raises(tmp_path: Path):
+    with pytest.raises(FileNotFoundError):
+        load_config(tmp_path / "nope.yaml")
+
+
+def test_defaults_are_usable():
+    settings = load_config(None)
+    assert settings.scan.batch_size == 10_000
+    assert settings.rules.sigma_mode == "sql"
+    assert settings.scan.tables == ["*"]

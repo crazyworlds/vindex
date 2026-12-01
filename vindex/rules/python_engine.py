@@ -7,9 +7,9 @@ import types
 from typing import Any
 
 from vindex.db.base import RowBatch  # noqa: F401
+from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
-from vindex.exceptions import RuleError
 
 
 class PythonCompiledRule(CompiledRule):
@@ -105,12 +105,12 @@ class PythonEngine(AbstractRuleEngine):
         rule: PythonCompiledRule = compiled
         matches: list[RuleMatch] = []
 
-        for row in batch.rows:
+        for index, row in enumerate(batch.rows):
             try:
                 result = rule.call(row)
             except Exception:
                 continue
-            match = self._result_to_match(rule, row, batch, result)
+            match = self._result_to_match(rule, row, batch, result, index)
             if match is not None:
                 matches.append(match)
         return matches
@@ -128,7 +128,9 @@ class PythonEngine(AbstractRuleEngine):
         row: dict[str, Any],
         batch: RowBatch,
         result: Any,
+        index: int,
     ) -> RuleMatch | None:
+        pk = batch.pk_values[index] if batch.pk_values else row.get("id")
         if result is None or result is False:
             return None
         if result is True:
@@ -139,11 +141,11 @@ class PythonEngine(AbstractRuleEngine):
                 severity="MEDIUM",
                 meta={"source": rule.source_path},
                 matched_data={},
-                row_pk=row.get("id"),
+                row_pk=pk,
                 table=batch.table,
             )
         if isinstance(result, RuleMatch):
-            result.row_pk = result.row_pk or row.get("id")
+            result.row_pk = result.row_pk if result.row_pk is not None else pk
             result.table = result.table or batch.table
             return result
         return None

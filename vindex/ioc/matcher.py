@@ -7,7 +7,6 @@ from typing import Any
 from vindex.db.base import RowBatch  # noqa: F401
 from vindex.ioc.models import IOCEntry, IOCType
 from vindex.models import RuleMatch
-from vindex.exceptions import IOCError
 
 
 class IOCMatcher:

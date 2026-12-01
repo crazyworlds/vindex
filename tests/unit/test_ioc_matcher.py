@@ -1,0 +1,87 @@
+"""Unit tests for the IOC loader and matcher."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from vindex.ioc.loader import IOCLoader
+from vindex.ioc.matcher import IOCMatcher
+from vindex.ioc.models import IOCEntry, IOCType
+
+
+def test_exact_hash_match():
+    matcher = IOCMatcher(
+        [IOCEntry(type=IOCType.HASH_SHA256, value="abc123", source="test")]
+    )
+    matches = matcher.match_row({"hash": "abc123"}, ["hash"])
+    assert len(matches) == 1
+    assert matches[0].rule_type == "IOC"
+
+
+def test_exact_hash_does_not_substring_match():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.HASH_MD5, value="abc", source="test")])
+    assert matcher.match_row({"hash": "abcdef"}, ["hash"]) == []
+
+
+def test_domain_substring_match():
+    matcher = IOCMatcher(
+        [IOCEntry(type=IOCType.DOMAIN, value="evil-c2.com", source="feed", severity="CRITICAL")]
+    )
+    matches = matcher.match_row({"note": "beacon to evil-c2.com now"}, ["note"])
+    assert len(matches) == 1
+    assert matches[0].severity == "CRITICAL"
+    assert matches[0].matched_data == {"note": "beacon to evil-c2.com now"}
+
+
+def test_regex_ioc():
+    matcher = IOCMatcher(
+        [IOCEntry(type=IOCType.REGEX, value=r"AKIA[0-9A-Z]{16}", source="rules")]
+    )
+    matches = matcher.match_row({"key": "AKIAIOSFODNN7EXAMPLE"}, ["key"])
+    assert len(matches) == 1
+
+
+def test_empty_columns_or_values_are_ignored():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="evil.com", source="s")])
+    assert matcher.match_row({"note": None}, ["note"]) == []
+    assert matcher.match_row({"other": "evil.com"}, ["note"]) == []
+
+
+def test_load_csv(tmp_path: Path):
+    csv_file = tmp_path / "iocs.csv"
+    csv_file.write_text(
+        "type,value,source,tags,severity,meta_json\n"
+        'domain,evil-c2.com,feed1,c2,CRITICAL,"{}"\n'
+        'hash_sha256,deadbeef,feed1,mware,HIGH,"{}"\n',
+        encoding="utf-8",
+    )
+    entries = IOCLoader.load_csv(csv_file)
+    assert len(entries) == 2
+    assert entries[0].type == IOCType.DOMAIN
+    assert entries[0].tags == ["c2"]
+    assert entries[0].severity == "CRITICAL"
+
+
+def test_load_misp_json(tmp_path: Path):
+    misp_file = tmp_path / "misp.json"
+    misp_file.write_text(
+        '{"Event": [{"id": "42", "Attribute": ['
+        '{"type": "domain", "value": "evil.com", "tags": "c2"},'
+        '{"type": "sha256", "value": "abc"}'
+        "]}]}",
+        encoding="utf-8",
+    )
+    entries = IOCLoader.load_misp_json(misp_file)
+    assert len(entries) == 2
+    assert entries[0].source == "misp:/event/42"
+    assert entries[1].type == IOCType.HASH_SHA256
+
+
+def test_load_directory_ignores_unknown_files(tmp_path: Path):
+    (tmp_path / "a.csv").write_text(
+        "type,value,source,tags,severity,meta_json\ndomain,evil.com,s,,MEDIUM,\"{}\"\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "notes.txt").write_text("ignore me", encoding="utf-8")
+    entries = IOCLoader.load_directory(tmp_path)
+    assert len(entries) == 1

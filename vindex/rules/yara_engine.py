@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from vindex.db.base import RowBatch  # noqa: F401  (re-exported for type hints)
+from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
-from vindex.exceptions import RuleError
 
 
 class YaraCompiledRule(CompiledRule):
@@ -78,7 +78,7 @@ class YaraEngine(AbstractRuleEngine):
         matches: list[RuleMatch] = []
         yara_rule: YaraCompiledRule = compiled
 
-        for row in batch.rows:
+        for index, row in enumerate(batch.rows):
             for column, value in row.items():
                 if value is None:
                     continue
@@ -101,7 +101,7 @@ class YaraEngine(AbstractRuleEngine):
                             tags=list(getattr(ym, "tags", []) or []),
                             meta={"source": yara_rule.source_path, "column": column},
                             matched_data={column: _truncate(value)},
-                            row_pk=row.get("id"),
+                            row_pk=batch.pk_values[index] if batch.pk_values else row.get("id"),
                             table=batch.table,
                         )
                     )

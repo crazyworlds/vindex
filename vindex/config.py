@@ -2,12 +2,32 @@
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_ENV_PATTERN = re.compile(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def interpolate_env(value: Any) -> Any:
+    """Recursively replace ``${ENV:VAR}`` placeholders with environment values.
+
+    Missing variables interpolate to an empty string so that optional
+    credentials do not break loading.
+    """
+
+    if isinstance(value, str):
+        return _ENV_PATTERN.sub(lambda m: os.environ.get(m.group(1), ""), value)
+    if isinstance(value, list):
+        return [interpolate_env(item) for item in value]
+    if isinstance(value, dict):
+        return {key: interpolate_env(item) for key, item in value.items()}
+    return value
 
 
 class DatabaseConfig(BaseModel):
@@ -85,14 +105,20 @@ class VindexSettings(BaseSettings):
 
 
 def load_config(path: str | Path | None = None) -> VindexSettings:
-    """Load configuration from an optional YAML file, merged over defaults/env."""
+    """Load configuration from an optional YAML file, merged over defaults/env.
 
-    settings = VindexSettings()
-    if path is not None:
-        p = Path(path)
-        if not p.exists():
-            raise FileNotFoundError(f"Config file not found: {p}")
-        with p.open("r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
-        settings = VindexSettings.model_validate(data)
-    return settings
+    ``${ENV:VAR}`` placeholders in the YAML file are resolved from the
+    environment before validation.
+    """
+
+    if path is None:
+        return VindexSettings()
+
+    config_path = Path(path).expanduser()
+    if not config_path.exists():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+
+    with config_path.open("r", encoding="utf-8") as fh:
+        data = interpolate_env(yaml.safe_load(fh) or {})
+
+    return VindexSettings.model_validate(data)

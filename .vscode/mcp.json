@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "codebase-memo": {
+      "type": "stdio",
+      "command": "/home/crazy/.local/bin/codebase-memory-mcp",
+      "args": []
+    }
+  }
+}

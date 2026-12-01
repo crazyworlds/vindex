@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
-
 from vindex.rules.registry import RuleRegistry, discover_rule_files
 
 

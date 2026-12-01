@@ -6,9 +6,9 @@ import re
 from typing import Any
 
 from vindex.db.base import RowBatch  # noqa: F401
+from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
-from vindex.exceptions import RuleError
 
 
 class DslCompiledRule(CompiledRule):
@@ -130,7 +130,7 @@ class DslEngine(AbstractRuleEngine):
         matches: list[RuleMatch] = []
         fn = self._OPS[rule.op]
 
-        for row in batch.rows:
+        for index, row in enumerate(batch.rows):
             cell = row.get(rule.column)
             try:
                 hit = fn(cell, rule.value)
@@ -146,7 +146,7 @@ class DslEngine(AbstractRuleEngine):
                         tags=rule.tags,
                         meta={"source": rule.source_path},
                         matched_data={rule.column: cell},
-                        row_pk=row.get("id"),
+                        row_pk=batch.pk_values[index] if batch.pk_values else row.get("id"),
                         table=batch.table,
                     )
                 )

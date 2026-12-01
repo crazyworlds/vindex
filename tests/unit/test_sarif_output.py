@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from vindex.models import RuleMatch
 from vindex.output.sarif import SARIFHandler

@@ -10,19 +10,16 @@ import typer
 from rich.console import Console
 
 from vindex import __version__
-from vindex.config import load_config
+from vindex.checkpoint.store import CheckpointStore
+from vindex.config import OutputHandlerConfig, load_config
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
-from vindex.rules.compiler_cache import RuleCache
-from vindex.rules.registry import discover_rule_files
-from vindex.rules.yara_engine import YaraEngine
-from vindex.rules.sigma_engine import SigmaEngine
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
-from vindex.utils.mapping import SigmaFieldMapper
-from vindex.ioc.loader import IOCLoader
-from vindex.ioc.matcher import IOCMatcher
+from vindex.rules.sigma_engine import SigmaEngine
+from vindex.rules.updater import RuleUpdater
+from vindex.rules.yara_engine import YaraEngine
 
 app = typer.Typer(
     name="vindex",
@@ -33,24 +30,22 @@ console = Console()
 
 
 def _run_async(coro) -> None:
-    """Run an async coroutine from a sync Typer command."""
+    """Run an async coroutine from a synchronous Typer command."""
 
     try:
         asyncio.run(coro)
     except KeyboardInterrupt:
         console.print("[yellow]Interrupted by user[/yellow]")
-        raise typer.Exit(code=130)
-    except VindexError as exc:
+        raise typer.Exit(code=130) from None
+    except (VindexError, FileNotFoundError) as exc:
         console.print(f"[red]Error: {exc}[/red]")
-        raise typer.Exit(code=1)
-    except Exception as exc:  # pragma: no cover - runtime
-        console.print(f"[red]Unexpected error: {exc}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
 
 @app.command()
 def version() -> None:
     """Show the Vindex version."""
+
     console.print(f"vindex {__version__}")
 
 
@@ -58,14 +53,27 @@ def version() -> None:
 def scan(
     config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
     db_uri: Annotated[str | None, typer.Option("--db-uri", help="Override database URI")] = None,
-    tables: Annotated[str | None, typer.Option("--tables", help="Comma-separated tables (schema.table)")] = None,
+    tables: Annotated[str | None, typer.Option("--tables", help="Comma-separated tables")] = None,
+    exclude_tables: Annotated[
+        str | None, typer.Option("--exclude-tables", help="Comma-separated table patterns to skip")
+    ] = None,
     batch_size: Annotated[int, typer.Option("--batch-size", help="Rows per batch")] = 10_000,
-    workers: Annotated[int, typer.Option("--workers", help="Parallel workers")] = 4,
-    resume: Annotated[bool, typer.Option("--resume", help="Resume from checkpoint")] = False,
-    output: Annotated[list[str], typer.Option("--output", help="Output handler (jsonl, sarif, console, table)")] = [],
-    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show plan without scanning")] = False,
+    workers: Annotated[int, typer.Option("--workers", help="Parallel table workers")] = 4,
+    resume: Annotated[
+        bool | None,
+        typer.Option("--resume/--no-resume", help="Resume from the last checkpoint"),
+    ] = None,
+    output: Annotated[
+        list[str] | None, typer.Option("--output", help="Output handler: type[:path]")
+    ] = None,
+    no_cache: Annotated[
+        bool, typer.Option("--no-cache", help="Ignore the compiled-rule cache")
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show the plan without scanning")
+    ] = False,
 ) -> None:
-    """Run a database scan against configured rules and IOCs."""
+    """Scan database contents against the configured rules and IOCs."""
 
     async def _scan() -> None:
         settings = load_config(config)
@@ -73,29 +81,36 @@ def scan(
             settings.database.uri = db_uri
         if tables:
             settings.scan.tables = [t.strip() for t in tables.split(",") if t.strip()]
+        if exclude_tables:
+            settings.scan.exclude_tables = [
+                t.strip() for t in exclude_tables.split(",") if t.strip()
+            ]
         settings.scan.batch_size = batch_size
         settings.scan.max_workers = workers
-        settings.scan.resume = resume
+        if resume is not None:
+            settings.scan.resume = resume
 
-        # Override output handlers if --output was passed
         if output:
-            from vindex.config import OutputHandlerConfig, OutputConfig
             handlers = []
             for spec in output:
-                parts = spec.split(":", 1)
-                htype = parts[0]
-                hpath = parts[1] if len(parts) > 1 else None
-                handlers.append(OutputHandlerConfig(type=htype, path=hpath))
+                handler_type, _, handler_path = spec.partition(":")
+                handlers.append(
+                    OutputHandlerConfig(type=handler_type, path=handler_path or None)
+                )
             settings.output.handlers = handlers
 
-        scanner = Scanner(settings)
+        scanner = Scanner(settings, use_cache=not no_cache)
         await scanner.connect()
 
         if dry_run:
             specs = await scanner.discover_tables()
             console.print(f"[bold]Dry run[/bold] — {len(specs)} table(s) to scan:")
-            for s in specs:
-                console.print(f"  - {s.schema + '.' if s.schema else ''}{s.name} (~{s.row_count} rows, {len(s.columns)} columns)")
+            for spec in specs:
+                prefix = f"{spec.schema}." if spec.schema else ""
+                console.print(
+                    f"  - {prefix}{spec.name}: ~{spec.row_count} rows, "
+                    f"{len(spec.columns)} columns"
+                )
             await scanner.close()
             return
 
@@ -103,14 +118,21 @@ def scan(
 
         total_matches = sum(len(r.matches) for r in results)
         total_rows = sum(r.rows_scanned for r in results)
-        console.print(f"\n[bold green]Scan complete[/bold green]: {total_rows} rows scanned, {total_matches} matches")
-        for r in results:
-            if r.errors:
-                console.print(f"[red]{r.table}: {len(r.errors)} error(s)[/red]")
-                for e in r.errors:
-                    console.print(f"  - {e}")
+        console.print(
+            f"\n[bold green]Scan complete[/bold green]: "
+            f"{total_rows} rows scanned, {total_matches} matches"
+        )
+        for result in results:
+            prefix = f"{result.schema}." if result.schema else ""
+            if result.errors:
+                console.print(f"[red]{prefix}{result.table}: {len(result.errors)} error(s)[/red]")
+                for error in result.errors:
+                    console.print(f"  - {error}")
             else:
-                console.print(f"  {r.schema + '.' if r.schema else ''}{r.table}: {r.rows_scanned} rows, {len(r.matches)} matches")
+                console.print(
+                    f"  {prefix}{result.table}: {result.rows_scanned} rows, "
+                    f"{len(result.matches)} matches"
+                )
 
     _run_async(_scan())
 
@@ -119,73 +141,56 @@ def scan(
 def init_config(
     out: Annotated[str, typer.Option("--out", "-o", help="Output config path")] = "config.yaml",
 ) -> None:
-    """Generate an example configuration file."""
+    """Generate a starter configuration file."""
 
-    src = Path("config.example.yaml")
-    if not src.exists():
+    source = Path("config.example.yaml")
+    if not source.exists():
         console.print("[red]config.example.yaml not found[/red]")
         raise typer.Exit(code=1)
-    Path(out).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    Path(out).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     console.print(f"[green]Config written to {out}[/green]")
 
 
 @app.command()
 def test_rules(
-    rules_dir: Annotated[str, typer.Option("--rules-dir", help="Rules directory to validate")] = "rules",
+    rules_dir: Annotated[
+        str, typer.Option("--rules-dir", help="Rules directory to validate")
+    ] = "rules",
 ) -> None:
     """Validate rule syntax without scanning."""
 
     async def _test() -> None:
-        from vindex.rules.base import AbstractRuleEngine  # noqa: F401
-
-        base = Path(rules_dir)
+        base = Path(rules_dir).expanduser()
         if not base.exists():
-            console.print(f"[yellow]Rules directory {rules_dir} does not exist[/yellow]")
-            raise typer.Exit(code=0)
+            console.print(f"[yellow]Rules directory {base} does not exist[/yellow]")
+            return
 
         errors = 0
         checked = 0
 
-        # YARA
-        yara_engine = YaraEngine()
-        for f in sorted(base.rglob("*.yar")) + sorted(base.rglob("*.yara")):
+        def check(kind: str, path: Path, loader) -> None:
+            nonlocal errors, checked
             checked += 1
             try:
-                yara_engine.compile(str(f))
-                console.print(f"[green]OK[/green]   yara: {f}")
-            except Exception as exc:
+                loader(path)
+                console.print(f"[green]OK[/green]   {kind:<6} {path}")
+            except Exception as exc:  # rule errors are user-facing
                 errors += 1
-                console.print(f"[red]FAIL[/red] yara: {f} — {exc}")
+                console.print(f"[red]FAIL[/red] {kind:<6} {path} — {exc}")
 
-        # Sigma
-        sigma_engine = SigmaEngine()
-        for f in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):
-            checked += 1
-            try:
-                sigma_engine.compile(str(f))
-                console.print(f"[green]OK[/green]   sigma: {f}")
-            except Exception as exc:
-                errors += 1
-                console.print(f"[red]FAIL[/red] sigma: {f} — {exc}")
+        yara = YaraEngine()
+        sigma = SigmaEngine()
+        dsl = DslEngine()
+        python = PythonEngine()
 
-        # DSL / Python — best effort
-        for f in sorted(base.rglob("*.json")):
-            checked += 1
-            try:
-                DslEngine().compile(f.read_text(encoding="utf-8"))
-                console.print(f"[green]OK[/green]   dsl:   {f}")
-            except Exception as exc:
-                errors += 1
-                console.print(f"[red]FAIL[/red] dsl:   {f} — {exc}")
-
-        for f in sorted(base.rglob("*.py")):
-            checked += 1
-            try:
-                PythonEngine().compile(str(f))
-                console.print(f"[green]OK[/green]   python:{f}")
-            except Exception as exc:
-                errors += 1
-                console.print(f"[red]FAIL[/red] python:{f} — {exc}")
+        for path in sorted(base.rglob("*.yar")) + sorted(base.rglob("*.yara")):
+            check("yara", path, lambda p: yara.compile(str(p)))
+        for path in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):
+            check("sigma", path, lambda p: sigma.compile(str(p)))
+        for path in sorted(base.rglob("*.json")):
+            check("dsl", path, lambda p: dsl.compile(p.read_text(encoding="utf-8")))
+        for path in sorted(base.rglob("*.py")):
+            check("python", path, lambda p: python.compile(str(p)))
 
         console.print(f"\n{checked} rule(s) checked, {errors} error(s)")
         if errors:
@@ -198,27 +203,103 @@ def test_rules(
 def list_tables(
     db_uri: Annotated[str, typer.Option("--db-uri", help="Database URI")],
 ) -> None:
-    """Show discovered tables and columns."""
+    """Show tables and columns in a database."""
 
     async def _list() -> None:
         database = create_database(db_uri)
-        conn = await database.connect(db_uri)
+        connection = await database.connect(db_uri)
         try:
-            tables = await database.list_tables(conn, None)
+            tables = await database.list_tables(connection, None)
             if not tables:
                 console.print("[yellow]No tables found[/yellow]")
                 return
             for table in tables:
-                columns = await database.get_columns(conn, table, None)
+                columns = await database.get_columns(connection, table, None)
                 console.print(f"\n[bold]{table}[/bold] ({len(columns)} column(s))")
-                for c in columns:
-                    pk = " [PK]" if c.is_primary_key else ""
-                    null = " NULL" if c.is_nullable else ""
-                    console.print(f"  {c.name} ({c.type}){pk}{null}")
+                for column in columns:
+                    flags = ""
+                    if column.is_primary_key:
+                        flags += " [PK]"
+                    if column.is_nullable:
+                        flags += " NULL"
+                    console.print(f"  {column.name} ({column.type}){flags}")
         finally:
-            await conn.close()
+            await connection.close()
 
     _run_async(_list())
+
+
+@app.command()
+def update_rules(
+    kind: Annotated[
+        str, typer.Option("--kind", help="Which rule set to update: yara, sigma or all")
+    ] = "all",
+    yara_dest: Annotated[
+        str, typer.Option("--yara-dest", help="YARA destination directory")
+    ] = "rules/yara",
+    sigma_dest: Annotated[
+        str, typer.Option("--sigma-dest", help="Sigma destination directory")
+    ] = "rules/sigma",
+    yara_url: Annotated[
+        str | None, typer.Option("--yara-url", help="Override YARA archive URL")
+    ] = None,
+    sigma_url: Annotated[
+        str | None, typer.Option("--sigma-url", help="Override Sigma archive URL")
+    ] = None,
+) -> None:
+    """Download the official YARA and Sigma rule sets from upstream repositories."""
+
+    kind = kind.lower()
+    if kind not in ("yara", "sigma", "all"):
+        console.print("[red]--kind must be one of: yara, sigma, all[/red]")
+        raise typer.Exit(code=2)
+
+    updater = RuleUpdater()
+
+    if kind in ("yara", "all"):
+        with console.status("Downloading YARA rules..."):
+            destination = updater.update_yara(source_url=yara_url, dest_dir=yara_dest)
+        console.print(f"[green]YARA rules updated[/green] → {destination}")
+
+    if kind in ("sigma", "all"):
+        with console.status("Downloading Sigma rules..."):
+            destination = updater.update_sigma(source_url=sigma_url, dest_dir=sigma_dest)
+        console.print(f"[green]Sigma rules updated[/green] → {destination}")
+
+
+@app.command()
+def list_scans(
+    scan_id: Annotated[str | None, typer.Option("--scan-id", help="Filter by scan id")] = None,
+    clear: Annotated[
+        bool, typer.Option("--clear", help="Delete checkpoints for the given scan")
+    ] = False,
+    db_path: Annotated[
+        str, typer.Option("--db-path", help="Checkpoint database path")
+    ] = "~/.cache/vindex/checkpoints.db",
+) -> None:
+    """List or clear resumable scan checkpoints."""
+
+    store = CheckpointStore(db_path)
+
+    if clear:
+        if not scan_id:
+            console.print("[red]--clear requires --scan-id[/red]")
+            raise typer.Exit(code=2)
+        removed = store.delete(scan_id)
+        console.print(f"[green]Deleted {removed} checkpoint row(s) for {scan_id}[/green]")
+        return
+
+    rows = store.list_scans(scan_id)
+    if not rows:
+        console.print("[yellow]No checkpoints found[/yellow]")
+        return
+    for row in rows:
+        schema = f"{row['schema_name']}." if row["schema_name"] else ""
+        console.print(
+            f"{row['scan_id']}  {schema}{row['table_name']}  "
+            f"offset={row['last_offset']}  rows={row['rows_processed']}  "
+            f"updated={row['updated_at']}"
+        )
 
 
 if __name__ == "__main__":

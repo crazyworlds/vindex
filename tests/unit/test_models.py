@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from vindex.models import ColumnInfo, RowBatch, TableSpec, RuleMatch, ScanResult
+from vindex.models import ColumnInfo, RowBatch, RuleMatch, ScanResult, TableSpec
 
 
 def test_column_info():

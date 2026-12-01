@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from vindex.db.base import RowBatch
-from vindex.models import ColumnInfo
+from vindex.exceptions import RuleError
 from vindex.rules.dsl_engine import DslEngine
 
 
@@ -36,11 +38,8 @@ def test_compile_and_scan_regex():
 
 def test_compile_invalid_operator():
     engine = DslEngine()
-    try:
+    with pytest.raises(RuleError):
         engine.compile({"column": "x", "op": "bogus", "value": 1})
-        assert False, "should have raised"
-    except Exception:
-        pass
 
 
 def test_missing_column():
