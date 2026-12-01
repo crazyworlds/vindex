@@ -11,16 +11,16 @@ def _quote(name: str) -> str:
     return '"' + name + '"'
 
 
-def _to_sql(detection, columns=None, mapper=None):
+def _to_sql(detection, columns=None, mapper=None, quote=None):
     engine = SigmaEngine(mapper=mapper)
-    return engine.to_sql(detection, columns or ["note", "email", "EventID"], _quote)
+    return engine.to_sql(detection, columns or ["note", "email", "EventID"], quote or _quote)
 
 
 def test_contains_becomes_like():
     sql, params = _to_sql(
         {"selection": {"note|contains": "evil"}, "condition": "selection"}
     )
-    assert sql == '"note" LIKE ? ESCAPE \'!\''
+    assert sql == "LOWER(\"note\") LIKE ? ESCAPE '!'"
     assert params == ["%evil%"]
 
 
@@ -36,9 +36,8 @@ def test_startswith_and_endswith():
 
 
 def test_equality_with_numeric_literal():
-    sql, params = _to_sql(
-        {"selection": {"EventID": 4624}, "condition": "selection"}
-    )
+    sql, params = _to_sql({"selection": {"EventID": 4624}, "condition": "selection"})
+    # Numeric literals compare directly, without LOWER().
     assert sql == '"EventID" = ?'
     assert params == [4624]
 
@@ -47,8 +46,8 @@ def test_list_values_are_or_ed():
     sql, params = _to_sql(
         {"selection": {"note|contains": ["beacon", "exfil"]}, "condition": "selection"}
     )
-    assert '"note" LIKE ?' in sql
     assert sql.count(" OR ") == 1
+    assert sql.startswith("(")
     assert params == ["%beacon%", "%exfil%"]
 
 
@@ -59,14 +58,12 @@ def test_all_modifier_is_and_ed():
             "condition": "selection",
         }
     )
-    assert " AND " in sql
+    assert sql.count(" AND ") == 1
     assert params == ["%alpha%", "%beta%"]
 
 
 def test_wildcards_become_like():
-    sql, params = _to_sql(
-        {"selection": {"note": "*evil?"}, "condition": "selection"}
-    )
+    sql, params = _to_sql({"selection": {"note": "*evil?"}, "condition": "selection"})
     assert "LIKE" in sql
     assert params == ["%evil_"]
 
@@ -88,7 +85,7 @@ def test_condition_referencing_unknown_selection_is_not_translatable():
     assert result is None
 
 
-def test_nested_boolean_condition():
+def test_nested_boolean_condition_precedence():
     sql, params = _to_sql(
         {
             "sel_a": {"note|contains": "a"},
@@ -97,9 +94,10 @@ def test_nested_boolean_condition():
             "condition": "(sel_a or sel_b) and not filter",
         }
     )
+    # The OR group must be parenthesised, otherwise AND binds to the last term.
     assert sql == (
-        '(("note" LIKE ? ESCAPE \'!\' OR "note" LIKE ? ESCAPE \'!\') '
-        'AND (NOT ("email" LIKE ? ESCAPE \'!\')))'
+        "((LOWER(\"note\") LIKE ? ESCAPE '!' OR LOWER(\"note\") LIKE ? ESCAPE '!') "
+        "AND (NOT (LOWER(\"email\") LIKE ? ESCAPE '!')))"
     )
     assert params == ["%a%", "%b%", "%@good.com"]
 
@@ -154,7 +152,7 @@ def test_mysql_quoting_is_used():
         ["note"],
         lambda name: f"`{name}`",
     )
-    assert sql == "`note` LIKE ? ESCAPE '!'"
+    assert sql == "LOWER(`note`) LIKE ? ESCAPE '!'"
     assert params == ["%x%"]
 
 
@@ -166,3 +164,22 @@ def test_all_modifier_without_values_is_none():
 def test_numeric_strings_are_scalars(value):
     sql, params = _to_sql({"selection": {"EventID": value}, "condition": "selection"})
     assert isinstance(params[0], (int, float))
+
+
+def test_null_becomes_is_null():
+    sql, params = _to_sql(
+        {"selection": {"cs-referer": None}, "condition": "selection"},
+        columns=["cs-referer"],
+    )
+    assert sql == '"cs-referer" IS NULL'
+    assert params == []
+
+
+def test_keywords_are_not_translatable():
+    assert _to_sql({"keywords": ["a", "b"], "condition": "keywords"}) is None
+
+
+def test_untranslatable_modifiers_fall_back_to_memory():
+    assert _to_sql({"s": {"ip|cidr": "10.0.0.0/8"}, "condition": "s"}) is None
+    assert _to_sql({"s": {"a|fieldref": "b"}, "condition": "s"}) is None
+    assert _to_sql({"s": {"p|windash": " -d "}, "condition": "s"}) is None

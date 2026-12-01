@@ -12,6 +12,7 @@ The in-memory evaluator implements the commonly used Sigma detection subset:
 from __future__ import annotations
 
 import base64
+import ipaddress
 import re
 from collections.abc import Callable
 from typing import Any
@@ -22,6 +23,24 @@ from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
 
 Predicate = Callable[[dict[str, Any]], bool]
+
+# Modifiers understood by the in-memory evaluator. Anything else is rejected so
+# a rule is never silently matched with the wrong semantics.
+KNOWN_MODIFIERS = {
+    "all",
+    "base64",
+    "base64offset",
+    "cased",
+    "cidr",
+    "contains",
+    "endswith",
+    "exists",
+    "fieldref",
+    "i",
+    "re",
+    "startswith",
+    "windash",
+}
 
 
 class SigmaCompiledRule(CompiledRule):
@@ -355,7 +374,7 @@ class SigmaEngine(AbstractRuleEngine):
             for node in nodes:
                 if node:
                     params.extend(node[1])
-            return f"({sql})", params
+            return (sql if len(nodes) == 1 else f"({sql})"), params
 
         if not isinstance(selection, dict):
             return None
@@ -378,7 +397,7 @@ class SigmaEngine(AbstractRuleEngine):
             return None
         if len(clauses) == 1:
             return clauses[0], params
-        return " AND ".join(f"({c})" for c in clauses), params
+        return "(" + " AND ".join(f"({c})" for c in clauses) + ")", params
 
     def _field_sql(
         self,
@@ -410,7 +429,7 @@ class SigmaEngine(AbstractRuleEngine):
         if len(clauses) == 1:
             return clauses[0], params
         joiner = " AND " if match_all else " OR "
-        return joiner.join(f"({c})" for c in clauses), params
+        return "(" + joiner.join(f"({c})" for c in clauses) + ")", params
 
     def _value_sql(
         self,
@@ -418,6 +437,10 @@ class SigmaEngine(AbstractRuleEngine):
         modifiers: list[str],
         value: Any,
     ) -> tuple[str, list[Any]] | None:
+        if value is None:
+            # Sigma ``null``: the field is absent or NULL.
+            return f"{quoted_column} IS NULL", []
+
         if "base64" in modifiers:
             if not isinstance(value, str):
                 return None
@@ -430,20 +453,31 @@ class SigmaEngine(AbstractRuleEngine):
         endswith = "endswith" in modifiers
         has_wildcard = "*" in literal or "?" in literal
 
+        # Memory matching is case-insensitive unless |cased: mirror that in SQL.
+        cased = "cased" in modifiers
+        column_expr = quoted_column if cased else f"LOWER({quoted_column})"
+        like_value = (lambda text: text) if cased else str.lower
+
         if has_wildcard and not (contains or startswith or endswith):
-            return f"{quoted_column} LIKE ? ESCAPE '!'", [_glob_to_like(literal)]
+            return (
+                f"{column_expr} LIKE ? ESCAPE '!'",
+                [like_value(_glob_to_like(literal))],
+            )
 
         escaped = _escape_like(literal)
         if contains and startswith and endswith:
-            return f"{quoted_column} = ?", [literal]
+            return f"{column_expr} = ?", [like_value(literal)]
         if contains:
-            return f"{quoted_column} LIKE ? ESCAPE '!'", [f"%{escaped}%"]
+            return f"{column_expr} LIKE ? ESCAPE '!'", [like_value(f"%{escaped}%")]
         if startswith:
-            return f"{quoted_column} LIKE ? ESCAPE '!'", [f"{escaped}%"]
+            return f"{column_expr} LIKE ? ESCAPE '!'", [like_value(f"{escaped}%")]
         if endswith:
-            return f"{quoted_column} LIKE ? ESCAPE '!'", [f"%{escaped}"]
+            return f"{column_expr} LIKE ? ESCAPE '!'", [like_value(f"%{escaped}")]
 
-        return f"{quoted_column} = ?", [_sql_scalar(literal)]
+        scalar = _sql_scalar(literal)
+        if isinstance(scalar, str):
+            return f"{column_expr} = ?", [like_value(scalar)]
+        return f"{quoted_column} = ?", [scalar]
 
     def _resolve_column(self, field: str, columns: list[str]) -> str | None:
         """Resolve a Sigma field to an existing database column."""
@@ -498,9 +532,18 @@ class SigmaEngine(AbstractRuleEngine):
         return predicate
 
     def _build_selection(self, selection: Any) -> Predicate:
-        """Compile one selection block into a row predicate."""
+        """Compile one selection block into a row predicate.
+
+        Supports three shapes from the Sigma specification:
+
+        * a mapping of ``field`` / ``field|modifier`` to value(s)
+        * a list of mappings (OR between them)
+        * a list of keywords: matched, case-insensitively, against any value
+        """
 
         if isinstance(selection, list):
+            if all(isinstance(item, (str, int, float)) for item in selection):
+                return self._build_keywords([str(item) for item in selection])
             # A list of maps: OR between maps.
             predicates = [self._build_selection(item) for item in selection]
             return lambda row, preds=predicates: any(p(row) for p in preds)
@@ -520,12 +563,77 @@ class SigmaEngine(AbstractRuleEngine):
         parts = key.split("|")
         return parts[0], [p.lower() for p in parts[1:]]
 
+    def _build_fieldref(
+        self, field: str, modifiers: list[str], value: Any
+    ) -> Predicate:
+        """Compare a field with another field instead of a literal."""
+
+        references = value if isinstance(value, list) else [value]
+        references = [str(reference) for reference in references]
+        contains = "contains" in modifiers
+        startswith = "startswith" in modifiers
+        endswith = "endswith" in modifiers
+
+        def _compare(left: Any, right: Any) -> bool:
+            left_text = _cell_str(left)
+            right_text = _cell_str(right)
+            if contains:
+                return right_text in left_text
+            if startswith:
+                return left_text.startswith(right_text)
+            if endswith:
+                return left_text.endswith(right_text)
+            return left_text == right_text
+
+        return lambda row, f=field, refs=references: any(
+            _compare(_get(row, f), _get(row, reference))
+            for reference in refs
+            if _get(row, reference) is not None
+        )
+
+    def _build_keywords(self, keywords: list[str]) -> Predicate:
+        """Match keywords against any value in the row (Sigma keyword search)."""
+
+        lowered = [keyword.lower() for keyword in keywords]
+
+        def _predicate(row: dict[str, Any]) -> bool:
+            for value in row.values():
+                if value is None:
+                    continue
+                text = _cell_str(value).lower()
+                if any(keyword in text for keyword in lowered):
+                    return True
+            return False
+
+        return _predicate
+
     def _build_field(self, field: str, modifiers: list[str], value: Any) -> Predicate:
+        unknown = set(modifiers) - KNOWN_MODIFIERS
+        if unknown:
+            raise RuleError(
+                f"Unsupported Sigma modifier(s): {', '.join(sorted(unknown))}"
+            )
+
+        # ``fieldref`` compares a field against another field of the same row.
+        if "fieldref" in modifiers:
+            return self._build_fieldref(field, modifiers, value)
+
+        # ``exists`` tests field presence rather than its value.
+        if "exists" in modifiers:
+            expected = bool(value)
+            return lambda row, f=field, e=expected: (_get(row, f) is not None) is e
+
+        # ``field: null`` matches rows where the field is absent or NULL.
+        if value is None:
+            return lambda row, f=field: _get(row, f) is None
+
         match_all = "all" in modifiers
         modifiers = [m for m in modifiers if m != "all"]
         values = value if isinstance(value, list) else [value]
 
-        matchers = [self._value_matcher(modifiers, v) for v in values]
+        # Sigma string comparisons are case-insensitive unless |cased is used.
+        cased = "cased" in modifiers
+        matchers = [self._value_matcher(modifiers, v, cased) for v in values]
         if not matchers:
             return lambda row: False
 
@@ -533,20 +641,46 @@ class SigmaEngine(AbstractRuleEngine):
             return lambda row, ms=matchers, f=field: all(m(_get(row, f)) for m in ms)
         return lambda row, ms=matchers, f=field: any(m(_get(row, f)) for m in ms)
 
-    def _value_matcher(self, modifiers: list[str], value: Any) -> Callable[[Any], bool]:
+    def _value_matcher(
+        self, modifiers: list[str], value: Any, cased: bool = False
+    ) -> Callable[[Any], bool]:
         """Build a single-value matcher from Sigma field modifiers."""
 
         if "base64" in modifiers and isinstance(value, str):
             encoded = base64.b64encode(value.encode()).decode()
             return lambda cell, v=encoded: _cell_str(cell) == v
 
+        # Sigma regexes are case-sensitive unless the |i modifier is given.
         if "re" in modifiers:
             pattern = str(value)
+            flags = re.IGNORECASE if "i" in modifiers else 0
             try:
-                compiled = re.compile(pattern)
+                compiled = re.compile(pattern, flags)
             except re.error as exc:
                 raise RuleError(f"Invalid Sigma regex {pattern!r}: {exc}") from exc
             return lambda cell, rx=compiled: rx.search(_cell_str(cell)) is not None
+
+        if "cidr" in modifiers:
+            try:
+                network = ipaddress.ip_network(str(value), strict=False)
+            except ValueError as exc:
+                raise RuleError(f"Invalid Sigma CIDR {value!r}: {exc}") from exc
+            return lambda cell, net=network: _ip_in_network(cell, net)
+
+        if "base64offset" in modifiers:
+            variants = _base64offset_variants(str(value))
+            return lambda cell, vs=variants: any(
+                variant in _cell_str(cell) for variant in vs
+            )
+
+        if "windash" in modifiers:
+            return _windash_matcher(
+                str(value),
+                contains="contains" in modifiers,
+                startswith="startswith" in modifiers,
+                endswith="endswith" in modifiers,
+                cased=cased,
+            )
 
         contains = "contains" in modifiers
         startswith = "startswith" in modifiers
@@ -555,25 +689,36 @@ class SigmaEngine(AbstractRuleEngine):
         has_wildcard = "*" in literal or "?" in literal
 
         if has_wildcard and not (contains or startswith or endswith):
-            rx = re.compile(_glob_to_regex(literal))
+            flags = 0 if cased else re.IGNORECASE
+            rx = re.compile(_glob_to_regex(literal), flags)
             return lambda cell, rx=rx: rx.fullmatch(_cell_str(cell)) is not None
 
         if not (contains or startswith or endswith):
-            return lambda cell, v=literal: _equals(cell, v)
+            return lambda cell, v=literal, cs=cased: _equals(cell, v, cs)
 
-        def _match(cell: Any, v: str = literal, c=contains, s=startswith, e=endswith) -> bool:
+        def _match(
+            cell: Any,
+            v: str = literal,
+            c: bool = contains,
+            st: bool = startswith,
+            e: bool = endswith,
+            cs: bool = cased,
+        ) -> bool:
             text = _cell_str(cell)
-            if c and s and e:
+            if not cs:
+                text = text.lower()
+                v = v.lower()
+            if c and st and e:
                 return text == v
-            if c and s:
+            if c and st:
                 return text.startswith(v) and v in text
             if c and e:
                 return text.endswith(v) and v in text
-            if s and e:
+            if st and e:
                 return text.startswith(v) and text.endswith(v)
             if c:
                 return v in text
-            if s:
+            if st:
                 return text.startswith(v)
             return text.endswith(v)
 
@@ -695,7 +840,7 @@ def _cell_str(cell: Any) -> str:
     return str(cell)
 
 
-def _equals(cell: Any, value: str) -> bool:
+def _equals(cell: Any, value: str, cased: bool = False) -> bool:
     if isinstance(cell, bool):
         return value.lower() in ("true", str(cell).lower())
     if isinstance(cell, (int, float)) and not isinstance(cell, bool):
@@ -703,7 +848,59 @@ def _equals(cell: Any, value: str) -> bool:
             return float(cell) == float(value)
         except (TypeError, ValueError):
             return str(cell) == value
-    return _cell_str(cell) == value
+    if cased:
+        return _cell_str(cell) == value
+    return _cell_str(cell).lower() == value.lower()
+
+
+def _ip_in_network(cell: Any, network: ipaddress._BaseNetwork) -> bool:
+    try:
+        address = ipaddress.ip_address(_cell_str(cell).strip())
+    except ValueError:
+        return False
+    return address in network
+
+
+# Characters Sigma treats as interchangeable command-line switches.
+_WINDASH_CLASS = "[-/\u2013\u2014\u2015]"
+
+
+def _windash_matcher(
+    literal: str, contains: bool, startswith: bool, endswith: bool, cased: bool
+) -> Callable[[Any], bool]:
+    """Match Windows switch variants: ``-flag`` also matches ``/flag``."""
+
+    pattern = re.escape(literal).replace(r"\-", _WINDASH_CLASS)
+    if contains and not (startswith or endswith):
+        regex = pattern
+    elif startswith and not endswith:
+        regex = "^" + pattern
+    elif endswith and not startswith:
+        regex = pattern + "$"
+    elif startswith and endswith:
+        regex = "^" + pattern + "$"
+    else:
+        regex = "^" + pattern + "$"
+
+    flags = 0 if cased else re.IGNORECASE
+    compiled = re.compile(regex, flags)
+    return lambda cell: compiled.search(_cell_str(cell)) is not None
+
+
+def _base64offset_variants(value: str) -> list[str]:
+    """Base64 encodings of a value at byte offsets 0, 1 and 2.
+
+    Only the substring that does not depend on the unknown surrounding bytes is
+    kept, so it can be searched inside a larger encoded blob.
+    """
+
+    payload = value.encode()
+    variants: list[str] = []
+    for offset in range(3):
+        encoded = base64.b64encode(b"\x00" * offset + payload).decode()
+        leading = offset * 4 // 3
+        variants.append(encoded[leading:])
+    return variants
 
 
 def _glob_to_regex(pattern: str) -> str:

@@ -187,11 +187,32 @@ rule suspicious_macro
 `.yml`/`.yaml` rules are evaluated in memory. The supported detection subset
 covers real-world rules:
 
-- field modifiers: `contains`, `startswith`, `endswith`, `re`, `base64`, `all`
+- field modifiers: `contains`, `startswith`, `endswith`, `re` (+`i`), `base64`,
+  `base64offset`, `cidr`, `fieldref`, `windash`, `cased`, `exists`, `all`
+- keyword selections (lists of strings matched against any field)
+- `field: null` matches missing/NULL values; `|exists` tests presence
+- string comparisons are case-insensitive (Sigma default), `|cased` opts out
 - list values are OR-ed unless `|all` is used
 - unmodified string values support `*` and `?` wildcards
 - conditions: `and`, `or`, `not`, parentheses, `1 of selection*`,
   `all of them`, `any of them`
+
+Rules downloaded with `vindex update-rules` are used as-is; no conversion is
+needed. All 3164 rules of the current SigmaHQ archive compile, and detection
+fields are resolved against database columns through `sigma_mapping.overrides`:
+
+```yaml
+sigma_mapping:
+  overrides:
+    cs-uri-query: uri_query      # official webserver rule -> access_log table
+    cs-referer: referer
+    cs-user-agent: user_agent
+    cs-method: method
+```
+
+That is how an official rule such as `web_webshell_regeorg.yml` matches a
+table that stores web access logs. Unknown modifiers make the rule fail to
+compile instead of silently matching with the wrong semantics.
 
 ```yaml
 title: Encoded PowerShell Command

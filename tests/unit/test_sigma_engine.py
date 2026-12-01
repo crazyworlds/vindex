@@ -218,3 +218,175 @@ def test_compiled_rule_is_picklable_after_rebuild():
     restored = pickle.loads(pickle.dumps(rule))
     assert restored.predicate is not None
     assert len(asyncio.run(engine.scan_batch(_batch([{"a": "xyz"}]), restored))) == 1
+
+
+def test_keyword_selection_matches_any_field_case_insensitively():
+    """Official rules use `keywords:` lists matched against the whole event."""
+
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "keywords",
+            "detection": {
+                "keywords": ["monitor capture point", "set span"],
+                "condition": "keywords",
+            },
+        }
+    )
+    rows = [
+        {"a": "nothing"},
+        {"b": "Set SPAN session 1"},
+        {"c": None},
+    ]
+    matches = asyncio.run(engine.scan_batch(_batch(rows), rule))
+    assert len(matches) == 1
+
+
+def test_null_value_matches_missing_field():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "null",
+            "detection": {
+                "selection": {"cs-referer": None},
+                "condition": "selection",
+            },
+        }
+    )
+    rows = [
+        {"cs-referer": "-"},
+        {"cs-referer": None},
+        {},
+    ]
+    matches = asyncio.run(engine.scan_batch(_batch(rows), rule))
+    assert len(matches) == 2
+
+
+def test_exists_modifier():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "exists",
+            "detection": {
+                "present": {"user_agent|exists": True},
+                "condition": "present",
+            },
+        }
+    )
+    rows = [{"user_agent": "curl"}, {}]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 1
+
+
+def test_comparisons_are_case_insensitive_by_default():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "case",
+            "detection": {
+                "selection": {"Image|endswith": "\\CMD.EXE"},
+                "condition": "selection",
+            },
+        }
+    )
+    rows = [{"Image": "C:\\Windows\\System32\\cmd.exe"}]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 1
+
+
+def test_cased_modifier_keeps_case_sensitivity():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "cased",
+            "detection": {
+                "selection": {"Image|endswith|cased": "\\CMD.EXE"},
+                "condition": "selection",
+            },
+        }
+    )
+    rows = [
+        {"Image": "C:\\Windows\\System32\\cmd.exe"},
+        {"Image": "C:\\Windows\\System32\\CMD.EXE"},
+    ]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 1
+
+
+def test_windash_matches_slash_variants():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "windash",
+            "detection": {
+                "selection": {"CommandLine|contains|windash": " -d "},
+                "condition": "selection",
+            },
+        }
+    )
+    rows = [
+        {"CommandLine": "tool -d payload"},
+        {"CommandLine": "tool /d payload"},
+        {"CommandLine": "tool -e payload"},
+    ]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 2
+
+
+def test_cidr_modifier():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "cidr",
+            "detection": {"selection": {"ip|cidr": "10.0.0.0/8"}, "condition": "selection"},
+        }
+    )
+    rows = [{"ip": "10.1.2.3"}, {"ip": "192.168.0.1"}, {"ip": "not-an-ip"}]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 1
+
+
+def test_fieldref_compares_two_fields():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "fieldref",
+            "detection": {"selection": {"a|fieldref": "b"}, "condition": "selection"},
+        }
+    )
+    rows = [{"a": "x", "b": "x"}, {"a": "x", "b": "y"}, {"a": "x"}]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 1
+
+
+def test_base64offset_matches_shifted_encoding():
+    import base64
+
+    payload = "cmd.exe /c whoami"
+    encoded = base64.b64encode(b"\x00" + payload.encode()).decode()
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "base64offset",
+            "detection": {
+                "selection": {"blob|base64offset|contains": payload},
+                "condition": "selection",
+            },
+        }
+    )
+    rows = [{"blob": "junk" + encoded}, {"blob": "nothing"}]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 1
+
+
+def test_regex_is_case_sensitive_unless_i_modifier():
+    engine = SigmaEngine()
+    lower = engine.compile(
+        {"title": "re", "detection": {"s": {"p|re": "cmd"}, "condition": "s"}}
+    )
+    insensitive = engine.compile(
+        {"title": "re i", "detection": {"s": {"p|re|i": "cmd"}, "condition": "s"}}
+    )
+    rows = [{"p": "CMD"}, {"p": "cmd"}]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), lower))) == 1
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), insensitive))) == 2
+
+
+def test_unknown_modifier_is_rejected():
+    with pytest.raises(RuleError):
+        SigmaEngine().compile(
+            {"title": "x", "detection": {"s": {"a|bogus": 1}, "condition": "s"}}
+        )
