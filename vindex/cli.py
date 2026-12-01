@@ -22,6 +22,7 @@ from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
 from vindex.rules.updater import RuleUpdater
 from vindex.rules.yara_engine import YaraEngine
+from vindex.updater import UpdateRunner
 
 app = typer.Typer(
     name="vindex",
@@ -279,6 +280,67 @@ def update_rules(
         with console.status("Downloading Sigma rules..."):
             destination = updater.update_sigma(source_url=sigma_url, dest_dir=sigma_dest)
         console.print(f"[green]Sigma rules updated[/green] → {destination}")
+
+
+@app.command()
+def update(
+    config: Annotated[
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+    ] = None,
+    only: Annotated[
+        str,
+        typer.Option("--only", help="What to update: base, sources, feeds or all"),
+    ] = "all",
+    abusech_key: Annotated[
+        str | None,
+        typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
+    ] = None,
+    list_sources: Annotated[
+        bool, typer.Option("--list", help="Show configured sources and feeds")
+    ] = False,
+) -> None:
+    """Update base rule sets, extra repositories and IOC feeds in one run."""
+
+    try:
+        settings = load_config(config)
+    except (OSError, ValueError, VindexError) as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1) from None
+
+    if only not in ("all", "base", "sources", "feeds"):
+        console.print("[red]--only must be one of: base, sources, feeds, all[/red]")
+        raise typer.Exit(code=2)
+
+    if list_sources:
+        update_config = settings.update
+        console.print(
+            f"[bold]base[/bold] sigma={update_config.sigma_dest} "
+            f"yara={update_config.yara_dest}"
+        )
+        console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
+        console.print(f"[bold]feeds[/bold] {', '.join(update_config.feeds) or '(none)'}")
+        for source in update_config.sources:
+            state = "on" if source.enabled else "off"
+            console.print(
+                f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
+            )
+        return
+
+    results = UpdateRunner(settings).run(only=only, auth_key=abusech_key)
+    failures = 0
+    for result in results:
+        if result.ok:
+            detail = f"{result.count} item(s)" if result.count else "done"
+            console.print(
+                f"[green]{result.name}[/green] ({result.kind}): {detail} → {result.path}"
+            )
+        else:
+            failures += 1
+            console.print(f"[yellow]skip[/yellow] {result.name}: {result.error}")
+
+    if results and failures == len(results):
+        console.print("[red]Nothing could be updated.[/red]")
+        raise typer.Exit(code=1)
 
 
 @app.command()

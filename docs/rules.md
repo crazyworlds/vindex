@@ -146,3 +146,43 @@ web shell, obfuscated JavaScript, SQL injection, reverse shell and credential
 detection. Add the pack directories to `rules.sigma_dirs` and
 `rules.python_dirs`; see `packs/README.md` for the catalog and interpretation
 guidance.
+
+## THOR / Nextron signatures
+
+THOR Lite ships a signature package (`sigrev`, `changes.log`, `sigma/*.yms`,
+`yara/*.yas`, `iocs/*.dat`, `misc/*.dat`). It is not a public rule repository:
+the files are encrypted/packed in Nextron's signature format (a common header,
+no readable YAML/YARA) and are updated by the THOR updater under its license.
+The `sigma/` tree mirrors SigmaHQ (`windows`, `linux`, `macos`, `web`,
+`emerging-threats`), so those rules are SigmaHQ-derived and are available
+directly from the upstream project; the rest are Nextron's own APT signatures
+and IOCs. Do not redistribute or attempt to convert them.
+
+To get equivalent coverage, point `update.sources` at the public upstreams:
+
+| Kind | Source | Notes |
+|---|---|---|
+| Sigma | `SigmaHQ/sigma` (base) | downloaded by `vindex update-rules`/`update`, includes `rules-emerging-threats` |
+| YARA | `Yara-Rules/rules` | GPL-2.0 |
+| YARA | `Neo23x0/signature-base` | Detection Rule License 1.1 |
+| YARA | `elastic/protections-artifacts` | check the upstream license |
+| IOC | `Neo23x0/signature-base/iocs` | `mixed` / `regex_list` parsers |
+| IOC | abuse.ch URLhaus/ThreatFox | free Auth-Key since Oct 2026 |
+| IOC | C2IntelFeeds, TweetFeed, OpenPhish, Spamhaus, ET | built-in feed presets |
+
+```yaml
+update:
+  sources:
+    - name: yara-rules
+      kind: yara
+      url: https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip
+      include: ["**/*.yar"]
+    - name: signature-base
+      kind: yara
+      url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
+      include: ["yara/**/*.yar"]
+    - name: signature-base-c2
+      kind: ioc
+      url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
+      parser: mixed
+```

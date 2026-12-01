@@ -39,6 +39,41 @@ Edit `config.yaml` and set at least `database.uri`. Supported URI schemes:
 
 `${ENV:VAR}` placeholders in the YAML file are resolved from the environment.
 
+## Update everything
+
+```bash
+vindex update --config config.yaml
+vindex update --only sources
+vindex update --only feeds
+vindex update --list
+```
+
+`vindex update` refreshes the official YARA and SigmaHQ archives, every
+repository/IOC list declared under `update.sources`, and the feeds listed under
+`update.feeds`. Extra rules land in `rules/extra/sigma/<name>` or
+`rules/extra/yara/<name>`; IOC sources become one CSV per source in
+`iocs/feeds/`.
+
+```yaml
+update:
+  sources:
+    - name: signature-base
+      kind: yara
+      url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
+      include: ["yara/**/*.yar"]
+    - name: signature-base-c2
+      kind: ioc
+      url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
+      parser: mixed
+    - name: internal-sigma
+      kind: sigma
+      url: https://intranet.example/rules.zip
+```
+
+`kind: auto` infers sigma/yara/ioc from the URL; archives need `kind` when the
+URL does not contain "sigma"/"yara". IOC parsers: `auto`, `urls`, `domains`,
+`plain_ip`, `cidr`, `mixed`, `regex_list`, `csv`, `misp`, `stix`.
+
 ## Update rules from upstream
 
 ```bash

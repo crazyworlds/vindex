@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from vindex.exceptions import IOCError
-from vindex.ioc.feeds import FEEDS, parse_feed, resolve_url, write_csv
+from vindex.ioc.feeds import FEEDS, parse_feed, parse_text, resolve_url, write_csv
 from vindex.ioc.loader import IOCLoader
 from vindex.ioc.models import IOCType
 
@@ -55,6 +55,10 @@ OPENPHISH = """https://phish.example/login
 not-a-url
 https://phish.example/login
 """
+
+
+def parse_feed_for_parser(parser: str, text: str):
+    return parse_text(parser, text, name="test", tags=("test",))
 
 
 def test_urlhaus_url_and_domain_are_extracted():
@@ -142,3 +146,31 @@ def test_write_csv_roundtrips_through_loader(tmp_path):
     assert {(entry.type, entry.value) for entry in loaded} == {
         (entry.type, entry.value) for entry in entries
     }
+
+
+MIXED = """# mixed indicators
+evil.example
+1.2.3.4
+10.0.0.0/8
+d41d8cd98f00b204e9800998ecf8427e
+"""
+
+FILENAME_RULES = """# regex;score
+\\\\usbclass\\.sys;80
+\\\\adpu160\\.sys;80
+"""
+
+
+def test_mixed_parser_classifies_each_line():
+    entries = parse_feed_for_parser("mixed", MIXED)
+    types = {(entry.type, entry.value) for entry in entries}
+    assert (IOCType.DOMAIN, "evil.example") in types
+    assert (IOCType.IPV4, "1.2.3.4") in types
+    assert (IOCType.CIDR, "10.0.0.0/8") in types
+    assert (IOCType.HASH_MD5, "d41d8cd98f00b204e9800998ecf8427e") in types
+
+
+def test_regex_list_parser():
+    entries = parse_feed_for_parser("regex_list", FILENAME_RULES)
+    assert len(entries) == 2
+    assert all(entry.type == IOCType.REGEX for entry in entries)

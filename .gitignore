@@ -36,6 +36,7 @@ results/
 iocs/feeds/
 rules/sigma/
 rules/yara/
+rules/extra/
 
 # Local agent / editor configuration (machine-specific)
 AGENTS.md

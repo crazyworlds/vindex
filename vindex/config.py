@@ -111,6 +111,47 @@ class LoggingConfig(BaseModel):
     format: str = "json"  # json | console
 
 
+class SourceConfig(BaseModel):
+    """An additional upstream repository or feed to install with ``vindex update``.
+
+    ``kind`` selects what is downloaded: ``sigma`` and ``yara`` accept single
+    rule files or archives (ZIP/TAR); ``ioc`` accepts text, CSV, MISP or STIX
+    files. ``auto`` infers the kind from the URL/extension.
+    """
+
+    name: str
+    url: str
+    kind: str = "auto"  # auto | sigma | yara | ioc
+    dest: str | None = None
+    parser: str | None = None  # IOC parser: auto, urls, domains, ips, cidr, csv, misp, stix, ...
+    include: list[str] = Field(default_factory=list)  # fnmatch patterns for archives
+    tags: list[str] = Field(default_factory=list)
+    severity: str = "MEDIUM"
+    enabled: bool = True
+
+
+class UpdateConfig(BaseModel):
+    """Settings for ``vindex update``: base sets, extra sources and IOC feeds."""
+
+    yara_url: str | None = None
+    sigma_url: str | None = None
+    yara_dest: str = "rules/yara"
+    sigma_dest: str = "rules/sigma"
+    extra_rules_dir: str = "rules/extra"
+    ioc_dir: str = "iocs/feeds"
+    feeds: list[str] = Field(
+        default_factory=lambda: [
+            "tweetfeed",
+            "c2intel-domains",
+            "c2intel-ips",
+            "et-compromised",
+            "spamhaus-drop",
+            "openphish",
+        ]
+    )
+    sources: list[SourceConfig] = Field(default_factory=list)
+
+
 class VindexSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="VINDEX_", env_file=".env", extra="ignore")
 
@@ -118,6 +159,7 @@ class VindexSettings(BaseSettings):
     scan: ScanConfig = Field(default_factory=ScanConfig)
     rules: RulesConfig = Field(default_factory=RulesConfig)
     iocs: IOCConfig = Field(default_factory=IOCConfig)
+    update: UpdateConfig = Field(default_factory=UpdateConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     sigma_mapping: SigmaMappingConfig = Field(default_factory=SigmaMappingConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)

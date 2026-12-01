@@ -15,6 +15,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -362,6 +363,123 @@ def _parse_openphish(text: str, spec: FeedSpec) -> list[IOCEntry]:
     return entries
 
 
+def _parse_plain_urls(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    entries: list[IOCEntry] = []
+    for line in _data_lines(text):
+        url = line.strip()
+        if not url.lower().startswith(("http://", "https://")):
+            continue
+        entries.append(_entry(spec, IOCType.URL, url))
+        host = _hostname(url)
+        if host:
+            entries.append(_entry(spec, IOCType.DOMAIN, host))
+    return entries
+
+
+def _parse_plain_domains(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    entries: list[IOCEntry] = []
+    for line in _data_lines(text):
+        domain = line.strip().lower()
+        if not domain or " " in domain or "." not in domain:
+            continue
+        entries.append(_entry(spec, IOCType.DOMAIN, domain))
+    return entries
+
+
+def _parse_plain_cidr(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    entries: list[IOCEntry] = []
+    for line in _data_lines(text):
+        token = line.split(";")[0].split()[0].strip()
+        try:
+            ipaddress.ip_network(token, strict=False)
+        except ValueError:
+            continue
+        entry = _entry(spec, IOCType.CIDR, token)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def _classify_token(token: str) -> str | None:
+    lowered = token.lower()
+    if lowered.startswith(("http://", "https://")):
+        return IOCType.URL
+    if re.fullmatch(r"[0-9a-f]{32}", lowered):
+        return IOCType.HASH_MD5
+    if re.fullmatch(r"[0-9a-f]{40}", lowered):
+        return IOCType.HASH_SHA1
+    if re.fullmatch(r"[0-9a-f]{64}", lowered):
+        return IOCType.HASH_SHA256
+    try:
+        address = ipaddress.ip_address(token)
+    except ValueError:
+        address = None
+    if address is not None:
+        return IOCType.IPV4 if address.version == 4 else IOCType.IPV6
+    if "/" in token:
+        try:
+            ipaddress.ip_network(token, strict=False)
+        except ValueError:
+            return None
+        return IOCType.CIDR
+    if "." in lowered and not any(char.isspace() for char in token):
+        return IOCType.DOMAIN
+    return None
+
+
+def _parse_mixed(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    """One indicator per line, type detected line by line (IPs, domains, hashes)."""
+
+    entries: list[IOCEntry] = []
+    for line in _data_lines(text):
+        token = line.split(";")[0].split()[0].strip()
+        ioc_type = _classify_token(token)
+        if ioc_type is None:
+            continue
+        entry = _entry(spec, ioc_type, token)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def _parse_regex_list(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    """Each line is a regex, optionally followed by ';description'."""
+
+    entries: list[IOCEntry] = []
+    for line in _data_lines(text):
+        pattern = line.split(";")[0].strip()
+        if not pattern:
+            continue
+        entry = _entry(spec, IOCType.REGEX, pattern)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def _parse_ioc_csv(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    entries: list[IOCEntry] = []
+    reader = csv.DictReader(io.StringIO(text))
+    if "value" not in (reader.fieldnames or []):
+        return entries
+    for row in reader:
+        ioc_type = str(row.get("type", "")).strip()
+        value = str(row.get("value", "")).strip()
+        if not ioc_type or not value:
+            continue
+        tags = [tag.strip() for tag in str(row.get("tags", "")).split(",") if tag.strip()]
+        entry = _entry(
+            spec,
+            ioc_type,
+            value,
+            tags=tags,
+            severity=str(row.get("severity") or spec.severity).upper(),
+            meta={"original_source": row.get("source", "")},
+        )
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
 _PARSERS: dict[str, Callable[[str, FeedSpec], list[IOCEntry]]] = {
     "urlhaus": _parse_urlhaus,
     "threatfox": _parse_threatfox,
@@ -371,7 +489,25 @@ _PARSERS: dict[str, Callable[[str, FeedSpec], list[IOCEntry]]] = {
     "plain_ip": _parse_plain_ip,
     "spamhaus_drop": _parse_spamhaus,
     "openphish": _parse_openphish,
+    "urls": _parse_plain_urls,
+    "domains": _parse_plain_domains,
+    "cidr": _parse_plain_cidr,
+    "mixed": _parse_mixed,
+    "regex_list": _parse_regex_list,
+    "csv": _parse_ioc_csv,
 }
+
+
+def _dedupe(entries: list[IOCEntry]) -> list[IOCEntry]:
+    seen: set[tuple[str, str]] = set()
+    result: list[IOCEntry] = []
+    for entry in entries:
+        key = (entry.type, entry.value.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(entry)
+    return result
 
 
 def parse_feed(name: str, text: str) -> list[IOCEntry]:
@@ -383,16 +519,32 @@ def parse_feed(name: str, text: str) -> list[IOCEntry]:
     parser = _PARSERS.get(spec.parser)
     if parser is None:
         raise IOCError(f"Feed {name!r} has no parser: {spec.parser}")
+    return _dedupe(parser(text, spec))
 
-    seen: set[tuple[str, str]] = set()
-    entries: list[IOCEntry] = []
-    for entry in parser(text, spec):
-        key = (entry.type, entry.value.lower())
-        if key in seen:
-            continue
-        seen.add(key)
-        entries.append(entry)
-    return entries
+
+def parse_text(
+    parser: str,
+    text: str,
+    *,
+    name: str = "custom",
+    tags: tuple[str, ...] | list[str] = (),
+    severity: str = "MEDIUM",
+) -> list[IOCEntry]:
+    """Parse arbitrary text with one of the feed parsers (used by custom sources)."""
+
+    handler = _PARSERS.get(parser)
+    if handler is None:
+        raise IOCError(
+            f"Unknown IOC parser {parser!r}. Available: {', '.join(sorted(_PARSERS))}"
+        )
+    spec = FeedSpec(
+        name=name,
+        url="",
+        parser=parser,
+        tags=tuple(tags) or (name,),
+        severity=severity.upper(),
+    )
+    return _dedupe(handler(text, spec))
 
 
 def write_csv(entries: list[IOCEntry], path: str | Path) -> Path:
@@ -417,13 +569,9 @@ def write_csv(entries: list[IOCEntry], path: str | Path) -> Path:
     return destination
 
 
-def fetch_feed(name: str, auth_key: str | None = None, timeout: int = 60) -> str:
-    """Download a feed and return its decoded text (ZIP archives supported)."""
+def fetch_url_text(url: str, timeout: int = 60, label: str = "URL") -> str:
+    """Download a URL and return its decoded text (single-member ZIP supported)."""
 
-    spec = FEEDS.get(name)
-    if spec is None:
-        raise IOCError(f"Unknown feed: {name}")
-    url = resolve_url(spec, auth_key)
     request = urllib.request.Request(
         url, headers={"User-Agent": "vindex/1.0 (+https://github.com/crazyworlds/vindex)"}
     )
@@ -431,7 +579,7 @@ def fetch_feed(name: str, auth_key: str | None = None, timeout: int = 60) -> str
         with urllib.request.urlopen(request, timeout=timeout) as response:
             payload = response.read()
     except Exception as exc:
-        raise IOCError(f"Failed to download feed {name!r}: {exc}") from exc
+        raise IOCError(f"Failed to download {label!r}: {exc}") from exc
 
     if payload[:2] == b"PK" or url.lower().endswith(".zip"):
         try:
@@ -441,12 +589,21 @@ def fetch_feed(name: str, auth_key: str | None = None, timeout: int = 60) -> str
                     None,
                 )
                 if member is None:
-                    raise IOCError(f"Feed {name!r}: empty ZIP archive")
+                    raise IOCError(f"{label}: empty ZIP archive")
                 payload = archive.read(member)
         except zipfile.BadZipFile as exc:
-            raise IOCError(f"Feed {name!r}: invalid ZIP archive: {exc}") from exc
+            raise IOCError(f"{label}: invalid ZIP archive: {exc}") from exc
 
     return payload.decode("utf-8", "replace")
+
+
+def fetch_feed(name: str, auth_key: str | None = None, timeout: int = 60) -> str:
+    """Download a feed and return its decoded text (ZIP archives supported)."""
+
+    spec = FEEDS.get(name)
+    if spec is None:
+        raise IOCError(f"Unknown feed: {name}")
+    return fetch_url_text(resolve_url(spec, auth_key), timeout=timeout, label=name)
 
 
 def update_feed(

@@ -26,6 +26,13 @@ required. Rules use only the Sigma subset supported by Vindex (see
 | wordpress | `wp_dangerous_options.py` | Python | critical | `siteurl`/`home` hijack, `default_role=administrator`, web shells in `active_plugins`, droppers in option values |
 | wordpress | `wp_injected_content.yml` | Sigma | high | Scripts, iframes, PHP and obfuscated JS in `post_content`/`post_excerpt` |
 | drupal | `drupal_injected_content.yml` | Sigma | high | Scripts, iframes, PHP and obfuscated JS in `body_value`/`body_summary` |
+| drupal | `drupal_php_filter.yml` | Sigma | high | PHP input filter enabled (`filter_format.format = php_code`) |
+| magento | `magento_config_hijack.yml` | Sigma | high | `core_config_data` base URL hijack and script injection in head/footer |
+| prestashop | `prestashop_config_hijack.yml` | Sigma | high | Script injection in `PS_SHOP_DOMAIN*` and configuration values |
+| moodle | `moodle_siteurl_hijack.yml` | Sigma | high | `siteurl`/`wwwroot` pointing outside http(s) |
+| phpmyadmin | `phpmyadmin_dangerous_sql.yml` | Sigma | high | `pma__history` SQL using `INTO OUTFILE`, `LOAD_FILE`, `general_log`, `sys_exec` |
+| web-logs | `web_exploit_attempts.yml` | Sigma | high | Log4Shell, traversal, SQLi, webshell and `.env`/`.git` probes in log tables |
+| web-logs | `web_scanner_user_agents.yml` | Sigma | low | sqlmap, nikto, nuclei, wpscan and other scanners |
 
 ## Usage
 
@@ -41,6 +48,11 @@ rules:
     - packs/joomla
     - packs/wordpress
     - packs/drupal
+    - packs/magento
+    - packs/prestashop
+    - packs/moodle
+    - packs/phpmyadmin
+    - packs/web-logs
   sigma_mode: memory
   python_dirs:
     - packs/generic
@@ -77,6 +89,41 @@ every active Sigma rule is translatable, and these rules are not.
   kind of credential and a four-character preview. Rotate anything it finds.
 - **Configuration evidence is not file evidence.** JCE profiles prove the upload
   path existed; check `images/`, `tmp/` and `media/` for `.php` files separately.
+
+## Additional sources
+
+Extra Sigma/YARA repositories and IOC lists are declared under `update.sources`
+and installed by `vindex update`:
+
+```yaml
+update:
+  extra_rules_dir: rules/extra
+  ioc_dir: iocs/feeds
+  sources:
+    - name: signature-base
+      kind: yara
+      url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
+      include: ["yara/**/*.yar"]
+    - name: signature-base-c2
+      kind: ioc
+      url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
+      parser: mixed
+```
+
+Add the installed directories to the scan configuration:
+
+```yaml
+rules:
+  sigma_dirs: ["rules/sigma", "rules/extra/sigma"]
+  yara_dirs: ["rules/yara", "rules/extra/yara"]
+iocs:
+  dirs: ["iocs", "iocs/feeds"]
+```
+
+IOC parsers: `auto`, `urls`, `domains`, `plain_ip`, `cidr`, `mixed`,
+`regex_list`, `csv`, `misp`, `stix`, plus the feed-specific parsers. `mixed`
+classifies each line (domain, IP, CIDR, URL, hash), which fits lists such as
+signature-base. Check the license of every source before redistributing it.
 
 ## Feeds
 

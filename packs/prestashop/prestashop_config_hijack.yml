@@ -1,0 +1,35 @@
+title: PrestaShop configuration script injection
+id: 8e2b6d41-3a75-4c19-9f08-5b7e1d4a2c93
+status: experimental
+description: >
+  Injects script payloads into PrestaShop configuration values such as
+  PS_SHOP_DOMAIN, or into theme/module settings stored in the configuration
+  table. Used for redirects, card skimming and malware delivery.
+references:
+  - https://attack.mitre.org/techniques/T1059/007/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.persistence
+  - attack.t1059.007
+  - prestashop
+logsource:
+  product: prestashop
+  service: configuration
+detection:
+  shop_setting:
+    name|contains:
+      - 'PS_SHOP_DOMAIN'
+      - 'PS_SHOP_DOMAIN_SSL'
+      - 'PS_SSL_ENABLED'
+  injected:
+    value|contains:
+      - '<script'
+      - 'javascript:'
+      - 'data:text/html'
+      - 'onerror='
+      - 'document.write'
+  condition: shop_setting and injected
+falsepositives:
+  - A module that legitimately stores an HTML snippet in a configuration value
+level: high

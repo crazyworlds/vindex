@@ -1,0 +1,39 @@
+title: Vulnerability scanner user agent
+id: 9c4e1a67-2b85-4d30-8f91-3a6d5c8e0b27
+status: experimental
+description: >
+  Detects automated vulnerability scanners in log tables. On its own this is
+  reconnaissance, but it is useful to scope an intrusion: find the first scan,
+  then check which requests returned 200 and what followed.
+references:
+  - https://attack.mitre.org/techniques/T1595/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.reconnaissance
+  - attack.t1595
+  - web
+logsource:
+  product: web
+  service: access-log
+detection:
+  keywords:
+    - 'sqlmap'
+    - 'nikto'
+    - 'nuclei'
+    - 'dirbuster'
+    - 'gobuster'
+    - 'wpscan'
+    - 'joomscan'
+    - 'droopescan'
+    - 'masscan'
+    - 'zgrab'
+    - 'acunetix'
+    - 'netsparker'
+    - 'openvas'
+    - 'whatweb'
+  condition: keywords
+falsepositives:
+  - Authorised penetration tests
+  - Content that discusses these tools
+level: low

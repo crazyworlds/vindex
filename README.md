@@ -145,6 +145,7 @@ output:
 | `vindex list-tables` | Show tables and columns of a database |
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update-rules` | Download official YARA / Sigma rule sets |
+| `vindex update` | Update base rule sets, configured extra sources and IOC feeds |
 | `vindex update-iocs` | Download and normalise public IOC feeds |
 | `vindex list-scans` | List or clear resumable checkpoints |
 | `vindex init-config` | Write a starter configuration file |
@@ -296,13 +297,19 @@ content, stored web shells, credentials and attack artifacts.
 | `packs/generic` | web shell markers, obfuscated JavaScript, SQL injection fragments, reverse shells, API/private keys (redacted) |
 | `packs/joomla` | CVE-2026-48907: vulnerable JCE versions, PHP-upload profiles, generated profile names, injected article content |
 | `packs/wordpress` | `siteurl`/`home` hijack, `default_role=administrator`, web shells in `active_plugins`, injected post content |
-| `packs/drupal` | scripts, iframes, PHP and obfuscated JS in body fields |
+| `packs/drupal` | injected body content and PHP input filter enabled |
+| `packs/magento`, `packs/prestashop`, `packs/moodle` | store URL and configuration hijack, script injection |
+| `packs/phpmyadmin` | `pma__history` SQL writing files or enabling server-side execution |
+| `packs/web-logs` | Log4Shell, traversal, SQLi, webshell probes and scanner user agents in log tables |
 
 ```yaml
 scan:
   tables: ["*"]
 rules:
-  sigma_dirs: ["packs/generic", "packs/joomla", "packs/wordpress", "packs/drupal"]
+  sigma_dirs:
+    ["packs/generic", "packs/joomla", "packs/wordpress", "packs/drupal",
+     "packs/magento", "packs/prestashop", "packs/moodle", "packs/phpmyadmin",
+     "packs/web-logs"]
   sigma_mode: memory
   python_dirs: ["packs/generic", "packs/joomla", "packs/wordpress"]
 iocs:

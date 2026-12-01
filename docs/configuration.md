@@ -75,6 +75,7 @@ logging:
 | `scan` | Table selection, batching, parallelism (one DB connection per worker), YARA limits |
 | `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
+| `update` | Base rule URLs, extra Sigma/YARA/IOC sources, IOC feeds |
 | `output` | Enabled output handlers (jsonl, sarif, console, table) |
 | `sigma_mapping` | Sigma field → column overrides and auto-discovery |
 | `logging` | Log level and format |
@@ -144,3 +145,41 @@ database:
 
 `sqlite:///` follows SQLAlchemy conventions: three slashes mean a relative
 path, four an absolute one.
+
+## Update sources
+
+`vindex update` reads the `update` section:
+
+```yaml
+update:
+  sigma_dest: rules/sigma
+  yara_dest: rules/yara
+  extra_rules_dir: rules/extra
+  ioc_dir: iocs/feeds
+  feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
+  sources:
+    - name: signature-base
+      kind: yara           # auto | sigma | yara | ioc
+      url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
+      include: ["yara/**/*.yar"]   # fnmatch on archive paths
+    - name: signature-base-c2
+      kind: ioc
+      url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
+      parser: mixed        # auto | urls | domains | plain_ip | cidr | mixed | regex_list | csv | misp | stix
+      severity: HIGH
+      tags: [apt]
+```
+
+* `kind: sigma|yara` accepts an archive (ZIP/TAR) or a single rule file.
+  `include` selects files by shell-style glob; by default only rule extensions
+  are installed.
+* `kind: ioc` downloads text/CSV/JSON and normalises it to
+  `type,value,source,tags,severity,meta_json`. `parser: auto` inspects the
+  content and picks `urls`, `domains`, `plain_ip`, `cidr`, `mixed` or the
+  structured loaders.
+* `dest` overrides the install path for one source. `enabled: false` keeps it
+  configured but skipped.
+* Add the resulting directories to `rules.sigma_dirs`, `rules.yara_dirs` and
+  `iocs.dirs` to use them during a scan.
+
+Always check the upstream license before redistributing downloaded rules.

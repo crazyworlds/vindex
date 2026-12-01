@@ -1,0 +1,37 @@
+title: Magento configuration hijack or script injection
+id: 4c1e9a73-6f28-4d05-a9b7-3e8c5f2d1b64
+status: experimental
+description: >
+  Magento keeps store URLs and injected HTML in core_config_data. Attackers
+  change web/unsecure/base_url or web/secure/base_url to redirect traffic, or
+  inject scripts into design/head/includes and the footer to serve malware.
+references:
+  - https://attack.mitre.org/techniques/T1059/007/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.persistence
+  - attack.t1059.007
+  - magento
+logsource:
+  product: magento
+  service: core_config_data
+detection:
+  base_url:
+    path|contains:
+      - 'web/unsecure/base_url'
+      - 'web/secure/base_url'
+  valid_url:
+    value|startswith:
+      - 'http://'
+      - 'https://'
+  injected:
+    value|contains:
+      - '<script'
+      - 'javascript:'
+      - 'document.write'
+      - 'eval('
+  condition: (base_url and not valid_url) or injected
+falsepositives:
+  - A store intentionally using a protocol-relative base URL
+level: high

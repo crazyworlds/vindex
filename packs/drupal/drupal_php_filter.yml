@@ -1,0 +1,28 @@
+title: Drupal PHP input filter enabled
+id: 6b3d8f24-1e59-4a7c-9d02-4f8b6e1a3c57
+status: experimental
+description: >
+  Drupal's PHP filter lets content authors embed PHP that the server executes.
+  It is disabled by default and is a common step after an administrator account
+  is taken over. A filter_format row with format php_code and status 1 means
+  the filter is enabled.
+references:
+  - https://attack.mitre.org/techniques/T1505/003/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - drupal
+logsource:
+  product: drupal
+  service: filter_format
+detection:
+  php_format:
+    format: php_code
+  enabled:
+    status: 1
+  condition: php_format and enabled
+falsepositives:
+  - Sites that intentionally let trusted editors use PHP in content
+level: high
