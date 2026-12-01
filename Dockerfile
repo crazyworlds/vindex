@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir --upgrade pip
 COPY pyproject.toml README.md ./
 RUN pip install --no-cache-dir -e .
 
-COPY src ./src
+COPY vindex ./vindex
 COPY config.example.yaml ./
 
 ENV VINDEX_CONFIG=config.example.yaml
