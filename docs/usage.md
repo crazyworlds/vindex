@@ -5,12 +5,25 @@ rules, custom DSL rules, Python callables, and IOCs.
 
 ## Install
 
+Always install inside a virtual environment; installing into the system Python
+is discouraged and blocked by default on modern distributions (PEP 668).
+
 ```bash
-pip install -e .            # minimal: SQLite + DSL/Python rules
-pip install -e ".[all]"     # YARA, Sigma, MySQL, PostgreSQL, STIX2
+git clone https://github.com/crazyworlds/vindex.git
+cd vindex
+
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+python -m pip install --upgrade pip
+
+pip install .                  # minimal: SQLite + DSL/Python rules
+# pip install ".[all]"         # YARA, Sigma, MySQL, PostgreSQL, STIX2
+# pip install -e ".[dev]"      # development (editable + pytest + ruff)
 ```
 
-The `vindex` console script is installed. Alternatively run `python run.py`.
+The `vindex` console script is installed into the environment. Alternatively
+run `python run.py`. Remember to `deactivate` when finished, and delete
+`.venv/` to start over.
 
 ## Configuration
 

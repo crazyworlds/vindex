@@ -201,3 +201,25 @@ def test_pushdown_is_disabled_when_other_engines_are_active(tmp_path: Path):
     # Full table read: the DSL rule matched a row that has no C2 indicator.
     assert results[0].rows_scanned == 3
     assert len(results[0].matches) == 4  # 2 sigma + 2 dsl
+
+
+def test_parallel_workers_use_separate_connections(tmp_path: Path):
+    """Each worker checks out its own connection; drivers are not concurrency-safe."""
+
+    _make_db(tmp_path / "target.db")
+    conn = sqlite3.connect(tmp_path / "target.db")
+    for index in range(3):
+        conn.execute(f"CREATE TABLE extra_{index} (id INTEGER PRIMARY KEY, note TEXT)")
+        conn.execute(f"INSERT INTO extra_{index} (note) VALUES ('evil-c2.com')")
+    conn.commit()
+    conn.close()
+
+    settings = _sigma_settings(tmp_path, sigma_mode="memory")
+    settings.scan.tables = ["users", "extra_0", "extra_1", "extra_2"]
+    settings.scan.max_workers = 4
+
+    results = asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    assert {r.table for r in results} == {"users", "extra_0", "extra_1", "extra_2"}
+    assert all(r.errors == [] for r in results)
+    assert sum(r.rows_scanned for r in results) == 6

@@ -57,8 +57,12 @@ def scan(
     exclude_tables: Annotated[
         str | None, typer.Option("--exclude-tables", help="Comma-separated table patterns to skip")
     ] = None,
-    batch_size: Annotated[int, typer.Option("--batch-size", help="Rows per batch")] = 10_000,
-    workers: Annotated[int, typer.Option("--workers", help="Parallel table workers")] = 4,
+    batch_size: Annotated[
+        int | None, typer.Option("--batch-size", help="Rows per batch (default: from config)")
+    ] = None,
+    workers: Annotated[
+        int | None, typer.Option("--workers", help="Parallel table workers (default: from config)")
+    ] = None,
     resume: Annotated[
         bool | None,
         typer.Option("--resume/--no-resume", help="Resume from the last checkpoint"),
@@ -85,8 +89,10 @@ def scan(
             settings.scan.exclude_tables = [
                 t.strip() for t in exclude_tables.split(",") if t.strip()
             ]
-        settings.scan.batch_size = batch_size
-        settings.scan.max_workers = workers
+        if batch_size is not None:
+            settings.scan.batch_size = batch_size
+        if workers is not None:
+            settings.scan.max_workers = workers
         if resume is not None:
             settings.scan.resume = resume
 

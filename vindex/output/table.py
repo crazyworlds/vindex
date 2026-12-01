@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from vindex.db.base import AbstractConnection, AbstractDatabase
@@ -55,6 +56,7 @@ class TableHandler(AbstractOutputHandler):
         self.table = table
         self.scan_id = scan_id
         self._initialized = False
+        self._lock = asyncio.Lock()
 
     def _sqlite_connection(self):
         sqlite_conn = getattr(self.connection, "_conn", None)
@@ -75,26 +77,27 @@ class TableHandler(AbstractOutputHandler):
     async def write_match_async(self, match: RuleMatch) -> None:
         """Insert a single match into the results table."""
 
-        if not self._initialized:
-            await self.initialize()
         conn = self._sqlite_connection()
-        await conn.execute(
-            _INSERT.format(table=self.table),
-            (
-                self.scan_id,
-                match.rule_id,
-                match.rule_type,
-                match.rule_name,
-                match.severity,
-                ",".join(match.tags),
-                json.dumps(match.matched_data, default=str),
-                str(match.row_pk) if match.row_pk is not None else None,
-                match.table,
-                match.timestamp.isoformat() if match.timestamp else None,
-                match.meta.get("source", ""),
-            ),
-        )
-        await conn.commit()
+        async with self._lock:
+            if not self._initialized:
+                await self.initialize()
+            await conn.execute(
+                _INSERT.format(table=self.table),
+                (
+                    self.scan_id,
+                    match.rule_id,
+                    match.rule_type,
+                    match.rule_name,
+                    match.severity,
+                    ",".join(match.tags),
+                    json.dumps(match.matched_data, default=str),
+                    str(match.row_pk) if match.row_pk is not None else None,
+                    match.table,
+                    match.timestamp.isoformat() if match.timestamp else None,
+                    match.meta.get("source", ""),
+                ),
+            )
+            await conn.commit()
 
     def write_match(self, match: RuleMatch) -> None:
         raise OutputError(

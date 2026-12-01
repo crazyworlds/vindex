@@ -72,7 +72,7 @@ logging:
 | Section | Purpose |
 |---------|---------|
 | `database` | Connection URI and/or structured settings (SQLite, MySQL, PostgreSQL) |
-| `scan` | Table selection, batching, parallelism, YARA limits |
+| `scan` | Table selection, batching, parallelism (one DB connection per worker), YARA limits |
 | `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
 | `output` | Enabled output handlers (jsonl, sarif, console, table) |

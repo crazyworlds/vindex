@@ -21,7 +21,7 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
 | IOCs | CSV, MISP JSON, STIX2 bundles; exact matching for hashes/IPs, substring/regex for domains, URLs, filenames |
 | Rule updates | `vindex update-rules` downloads the official *YARA-Rules* and *SigmaHQ* rule sets |
-| Scale | Per-table workers, configurable batching, streamed rows and Sigma SQL push-down |
+| Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
 | Output | JSONL, SARIF 2.1.0, console and results-table writers, combinable |
 | Safety | Parameterised DB access, restricted Python namespace, blob-size limits |
@@ -30,25 +30,53 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 
 ## Installation
 
+> **Use a virtual environment.** Installing into the system Python is no longer
+> recommended: it conflicts with OS packages, needs `--break-system-packages`
+> on modern distributions, and makes upgrades unmanageable.
+
+### 1. Create and activate a virtual environment
+
+```bash
+git clone https://github.com/crazyworlds/vindex.git
+cd vindex
+
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+
+python -m pip install --upgrade pip
+```
+
+### 2. Install Vindex
+
 Minimal install (SQLite + DSL/Python rules):
 
 ```bash
-pip install -e .
+pip install .
 ```
 
 With every backend (YARA, Sigma translation, MySQL, PostgreSQL, STIX2):
 
 ```bash
-pip install -e ".[all]"
+pip install ".[all]"
 ```
 
 Individual extras: `mysql`, `postgresql`, `yara`, `sigma`, `stix`, `fast`.
 
-For development:
+For development (editable install plus test and lint tooling):
 
 ```bash
 pip install -e ".[dev]"
 ```
+
+### 3. Verify
+
+```bash
+vindex version
+vindex --help
+```
+
+Deactivate the environment with `deactivate` when done. To recreate it later,
+delete `.venv/` and repeat the steps above.
 
 ### Run without installing
 

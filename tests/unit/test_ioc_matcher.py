@@ -47,6 +47,38 @@ def test_empty_columns_or_values_are_ignored():
     assert matcher.match_row({"other": "evil.com"}, ["note"]) == []
 
 
+def test_multiple_indicators_in_one_cell_are_all_reported():
+    matcher = IOCMatcher(
+        [
+            IOCEntry(type=IOCType.DOMAIN, value="evil-c2.com", source="a"),
+            IOCEntry(type=IOCType.DOMAIN, value="pastebin.com", source="b"),
+        ]
+    )
+    matches = matcher.match_row(
+        {"note": "beacon evil-c2.com then pastebin.com"}, ["note"]
+    )
+    assert {m.rule_name for m in matches} == {"evil-c2.com", "pastebin.com"}
+
+
+def test_large_cells_are_truncated():
+    matcher = IOCMatcher(
+        [IOCEntry(type=IOCType.DOMAIN, value="evil.com", source="a")],
+        max_cell_length=10,
+    )
+    assert matcher.match_row({"note": "x" * 50 + "evil.com"}, ["note"]) == []
+
+
+def test_regex_and_substring_coexist():
+    matcher = IOCMatcher(
+        [
+            IOCEntry(type=IOCType.DOMAIN, value="evil.com", source="a"),
+            IOCEntry(type=IOCType.REGEX, value=r"AKIA[0-9A-Z]{16}", source="b"),
+        ]
+    )
+    matches = matcher.match_row({"note": "evil.com AKIAIOSFODNN7EXAMPLE"}, ["note"])
+    assert len(matches) == 2
+
+
 def test_load_csv(tmp_path: Path):
     csv_file = tmp_path / "iocs.csv"
     csv_file.write_text(

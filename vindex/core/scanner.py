@@ -35,6 +35,7 @@ class Scanner:
         self.settings = settings or load_config()
         self.database: AbstractDatabase | None = None
         self.connection: AbstractConnection | None = None
+        self._connections: list[AbstractConnection] = []
         self.registry: RuleRegistry | None = None
         self.ioc_matcher: IOCMatcher | None = None
         self.checkpoint: CheckpointManager | None = None
@@ -60,13 +61,28 @@ class Scanner:
             raise DatabaseError("No database.uri or database.type configured")
         self.database = create_database(db_config.uri, db_config)
         self.connection = await self.database.connect(db_config.uri, db_config)
+        self._connections = [self.connection]
+
+    async def _new_connection(self) -> AbstractConnection:
+        """Open an additional connection (drivers are not concurrency-safe)."""
+
+        if self.database is None:
+            raise DatabaseError("Not connected to a database")
+        db_config = self.settings.database
+        connection = await self.database.connect(db_config.uri, db_config)
+        self._connections.append(connection)
+        return connection
 
     async def close(self) -> None:
-        """Close the database connection."""
+        """Close every connection opened by the scanner."""
 
-        if self.connection is not None:
-            await self.connection.close()
-            self.connection = None
+        for connection in reversed(self._connections):
+            try:
+                await connection.close()
+            except Exception:  # pragma: no cover - best effort on teardown
+                pass
+        self._connections = []
+        self.connection = None
 
     # -- setup -------------------------------------------------------------
 
@@ -154,10 +170,12 @@ class Scanner:
             elif handler.type == "table":
                 if self.database is None or self.connection is None:
                     raise VindexError("The 'table' output handler requires a database connection")
+                # Dedicated connection: the worker pool must not share it.
+                table_connection = await self._new_connection()
                 self.output_handlers.append(
                     TableHandler(
                         self.database,
-                        self.connection,
+                        table_connection,
                         table=handler.table or "scan_results",
                         scan_id=scan_id,
                     )
@@ -282,12 +300,19 @@ class Scanner:
             else:
                 handler.write_match(match)
 
-    async def scan_table(self, spec: TableSpec) -> ScanResult:
-        """Scan a single table end-to-end."""
+    async def scan_table(
+        self, spec: TableSpec, connection: AbstractConnection | None = None
+    ) -> ScanResult:
+        """Scan a single table end-to-end.
+
+        ``connection`` lets each worker use its own database connection: the
+        supported drivers are not safe for concurrent use of a single one.
+        """
 
         result = ScanResult(table=spec.name, schema=spec.schema, rows_scanned=0)
 
-        if self.database is None or self.connection is None:
+        active_connection = connection or self.connection
+        if self.database is None or active_connection is None:
             result.errors.append("Not connected to a database")
             return result
         if self.registry is None:
@@ -315,7 +340,7 @@ class Scanner:
 
         try:
             async for batch in self.database.stream_table(
-                self.connection,
+                active_connection,
                 spec.name,
                 self.settings.scan.batch_size,
                 columns=None,
@@ -391,11 +416,19 @@ class Scanner:
 
             specs = await self.discover_tables()
 
-            semaphore = asyncio.Semaphore(max(1, self.settings.scan.max_workers))
+            pool_size = max(1, min(self.settings.scan.max_workers, len(specs) or 1))
+            extra_connections = [await self._new_connection() for _ in range(pool_size - 1)]
+            available: asyncio.Queue[AbstractConnection] = asyncio.Queue()
+            for connection in [self.connection, *extra_connections]:
+                if connection is not None:
+                    available.put_nowait(connection)
 
             async def _scan_one(spec: TableSpec) -> ScanResult:
-                async with semaphore:
-                    return await self.scan_table(spec)
+                connection = await available.get()
+                try:
+                    return await self.scan_table(spec, connection)
+                finally:
+                    available.put_nowait(connection)
 
             raw_results = await asyncio.gather(
                 *(_scan_one(spec) for spec in specs), return_exceptions=True
