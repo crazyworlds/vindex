@@ -1,0 +1,11 @@
+# Dependencies
+node_modules/
+
+# Lock files
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+bun.lock
+
+# Kilo agent state (session-specific, not project code)
+.kilo/agent-manager.json
