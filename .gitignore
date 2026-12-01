@@ -33,3 +33,10 @@ firebase-debug.log
 # Local scan outputs
 results/
 *.log
+
+# Local agent / editor configuration (machine-specific)
+AGENTS.md
+.claude/
+.cursor/
+.vscode/
+.zed/

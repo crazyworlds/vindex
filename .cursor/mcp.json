@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "codebase-memo": {
-      "command": "/home/crazy/.local/bin/codebase-memory-mcp",
-      "args": []
-    }
-  }
-}
