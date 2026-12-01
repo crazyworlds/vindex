@@ -9,3 +9,6 @@ bun.lock
 
 # Kilo agent state (session-specific, not project code)
 .kilo/agent-manager.json
+
+# codebase-memory MCP index (not project code)
+.codebase-memory/
