@@ -101,6 +101,10 @@ class SigmaEngine(AbstractRuleEngine):
     def __init__(self, mode: str = "auto", mapper: Any | None = None) -> None:
         self.mode = mode  # sql | memory | auto
         self.mapper = mapper
+        # field -> column overrides from sigma_mapping.overrides
+        self._field_map: dict[str, str] = dict(
+            getattr(mapper, "overrides", {}) or {} if mapper is not None else {}
+        )
 
     # -- AbstractRuleEngine -------------------------------------------------
 
@@ -152,8 +156,9 @@ class SigmaEngine(AbstractRuleEngine):
 
         matches: list[RuleMatch] = []
         for index, row in enumerate(batch.rows):
+            eval_row = self._apply_overrides(row)
             try:
-                hit = predicate(row)
+                hit = predicate(eval_row)
             except Exception:
                 hit = False
             if hit:
@@ -176,6 +181,26 @@ class SigmaEngine(AbstractRuleEngine):
         """Sigma can match on any column referenced by the rule."""
 
         return [c.name for c in columns]
+
+    def _apply_overrides(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Expose configured Sigma field names on top of the raw row.
+
+        ``sigma_mapping.overrides`` maps a Sigma field (e.g. ``EventID``) to a
+        database column (e.g. ``audit_logs.event_id``). The original row is
+        left untouched.
+        """
+
+        if not self._field_map:
+            return row
+        view = dict(row)
+        for field, column in self._field_map.items():
+            if column in row:
+                view[field] = row[column]
+            elif "." in column:
+                segment = column.rsplit(".", 1)[-1]
+                if segment in row:
+                    view[field] = row[segment]
+        return view
 
     # -- detection compilation ----------------------------------------------
 

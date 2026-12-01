@@ -179,6 +179,25 @@ def test_unknown_selection_in_condition_raises():
         )
 
 
+def test_mapping_overrides_are_applied():
+    """sigma_mapping.overrides maps Sigma field names onto real columns."""
+
+    from vindex.utils.mapping import SigmaFieldMapper
+
+    mapper = SigmaFieldMapper(
+        overrides={"EventID": "audit_event_id"}, auto_discover=False
+    )
+    engine = SigmaEngine(mapper=mapper)
+    rule = engine.compile(
+        {
+            "title": "override",
+            "detection": {"selection": {"EventID": 4624}, "condition": "selection"},
+        }
+    )
+    rows = [{"audit_event_id": 4624}, {"audit_event_id": 1}]
+    assert len(asyncio.run(engine.scan_batch(_batch(rows), rule))) == 1
+
+
 def test_rule_without_detection_raises():
     with pytest.raises(RuleError):
         SigmaEngine().compile({"title": "no detection"})

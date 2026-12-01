@@ -17,7 +17,7 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 
 | Area | What you get |
 |------|--------------|
-| Databases | SQLite (built in), MySQL and PostgreSQL via optional drivers |
+| Databases | SQLite (built in), MySQL (asyncmy) and PostgreSQL (asyncpg) via optional extras |
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
 | IOCs | CSV, MISP JSON, STIX2 bundles; exact matching for hashes/IPs, substring/regex for domains, URLs, filenames |
 | Rule updates | `vindex update-rules` downloads the official *YARA-Rules* and *SigmaHQ* rule sets |
@@ -179,6 +179,15 @@ detection:
 
 `rules.sigma_mode` accepts `memory`, `sql` or `auto`. SQL push-down requires
 `pysigma`; when a translation is unavailable the rule is evaluated in memory.
+`sigma_mapping.overrides` maps Sigma field names onto real columns:
+
+```yaml
+sigma_mapping:
+  auto_discover: true
+  overrides:
+    EventID: audit_logs.event_id
+    Image: processes.image_path
+```
 
 ### DSL (JSON/YAML)
 

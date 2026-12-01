@@ -1,0 +1,171 @@
+"""PostgreSQL database implementation (asyncpg)."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+from vindex.db.base import AbstractConnection, AbstractDatabase
+from vindex.db.types import map_generic_type
+from vindex.db.uri import parse_uri
+from vindex.exceptions import DatabaseError
+from vindex.models import ColumnInfo, RowBatch
+
+_DSN_KEYS = {
+    "sslmode",
+    "sslcert",
+    "sslkey",
+    "sslrootcert",
+    "application_name",
+    "connect_timeout",
+    "statement_cache_size",
+}
+
+
+class PostgresConnection(AbstractConnection):
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    async def close(self) -> None:
+        await self._conn.close()
+
+
+class PostgresDatabase(AbstractDatabase):
+    """PostgreSQL support through asyncpg."""
+
+    async def connect(self, uri: str) -> AbstractConnection:
+        try:
+            import asyncpg  # type: ignore
+        except ImportError as exc:
+            raise DatabaseError(
+                "asyncpg is not installed. Install it with `pip install vindex[postgresql]`."
+            ) from exc
+
+        parsed = parse_uri(uri)
+        # asyncpg understands libpq DSN keywords, so rebuild a safe DSN.
+        parts = ["postgresql://"]
+        if parsed.username:
+            parts.append(parsed.username)
+            if parsed.password:
+                parts.append(f":{parsed.password}")
+            parts.append("@")
+        parts.append(parsed.host or "localhost")
+        if parsed.port:
+            parts.append(f":{parsed.port}")
+        parts.append(f"/{parsed.database}")
+
+        params = {k: v for k, v in parsed.params.items() if k in _DSN_KEYS}
+        if params:
+            query = "&".join(f"{k}={v}" for k, v in params.items())
+            parts.append(f"?{query}")
+
+        try:
+            connection = await asyncpg.connect("".join(parts))
+        except Exception as exc:  # pragma: no cover - driver specific
+            raise DatabaseError(f"PostgreSQL connection failed: {exc}") from exc
+        return PostgresConnection(connection)
+
+    async def list_tables(
+        self, conn: AbstractConnection, schema: str | None
+    ) -> list[str]:
+        postgres_conn = conn._conn  # type: ignore[attr-defined]
+        if schema:
+            rows = await postgres_conn.fetch(
+                """
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema = $1 AND table_type = 'BASE TABLE'
+                ORDER BY table_name
+                """,
+                schema,
+            )
+        else:
+            rows = await postgres_conn.fetch(
+                """
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                  AND table_type = 'BASE TABLE'
+                ORDER BY table_name
+                """
+            )
+        return [row["table_name"] for row in rows]
+
+    async def get_columns(
+        self, conn: AbstractConnection, table: str, schema: str | None
+    ) -> list[ColumnInfo]:
+        postgres_conn = conn._conn  # type: ignore[attr-defined]
+        rows = await postgres_conn.fetch(
+            """
+            SELECT c.column_name,
+                   c.data_type,
+                   c.udt_name,
+                   c.is_nullable,
+                   EXISTS (
+                       SELECT 1
+                       FROM information_schema.table_constraints tc
+                       JOIN information_schema.key_column_usage kcu
+                         ON tc.constraint_name = kcu.constraint_name
+                        AND tc.table_schema = kcu.table_schema
+                       WHERE tc.constraint_type = 'PRIMARY KEY'
+                         AND tc.table_name = c.table_name
+                         AND tc.table_schema = c.table_schema
+                         AND kcu.column_name = c.column_name
+                   ) AS is_pk
+            FROM information_schema.columns c
+            WHERE c.table_name = $1 AND c.table_schema = COALESCE($2, 'public')
+            ORDER BY c.ordinal_position
+            """,
+            table,
+            schema,
+        )
+        return [
+            ColumnInfo(
+                name=row["column_name"],
+                type=row["data_type"],
+                generic_type=map_generic_type("postgresql", row["data_type"]),
+                is_nullable=row["is_nullable"] == "YES",
+                is_primary_key=bool(row["is_pk"]),
+            )
+            for row in rows
+        ]
+
+    async def stream_table(
+        self,
+        conn: AbstractConnection,
+        table: str,
+        batch_size: int,
+        columns: list[str] | None = None,
+        schema: str | None = None,
+        checkpoint: Any | None = None,
+    ) -> AsyncIterator[RowBatch]:
+        postgres_conn = conn._conn  # type: ignore[attr-defined]
+        qualified = f'"{schema}"."{table}"' if schema else f'"{table}"'
+        column_list = ", ".join(f'"{c}"' for c in columns) if columns else "*"
+        offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
+
+        while True:
+            try:
+                rows = await postgres_conn.fetch(
+                    f"SELECT {column_list} FROM {qualified} "
+                    "ORDER BY ctid LIMIT $1 OFFSET $2",
+                    batch_size,
+                    offset,
+                )
+            except Exception as exc:  # pragma: no cover - driver specific
+                raise DatabaseError(f"Failed to stream table {table}: {exc}") from exc
+            if not rows:
+                break
+            yield RowBatch(
+                rows=[dict(row) for row in rows],
+                table=table,
+                schema=schema,
+                offset=offset,
+            )
+            offset += len(rows)
+
+    async def estimate_row_count(
+        self, conn: AbstractConnection, table: str, schema: str | None
+    ) -> int:
+        postgres_conn = conn._conn  # type: ignore[attr-defined]
+        qualified = f'"{schema}"."{table}"' if schema else f'"{table}"'
+        value = await postgres_conn.fetchval(f"SELECT count(*) FROM {qualified}")
+        return int(value or 0)

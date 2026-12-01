@@ -22,10 +22,11 @@ class SQLiteConnection(AbstractConnection):
 
 class SQLiteDatabase(AbstractDatabase):
     async def connect(self, uri: str) -> AbstractConnection:
-        # Strip the sqlite:// scheme prefix to obtain the file path.
-        path = uri
-        if "://" in uri:
-            path = uri.split("://", 1)[1]
+        # Strip the sqlite:// scheme using the same rules as the URI parser so
+        # `sqlite:///relative.db` and `sqlite:////absolute.db` both behave.
+        from vindex.db.uri import parse_uri
+
+        path = parse_uri(uri).database
         conn = await aiosqlite.connect(path)
         conn.row_factory = aiosqlite.Row
         return SQLiteConnection(conn)

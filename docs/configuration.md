@@ -67,7 +67,7 @@ logging:
 
 | Section | Purpose |
 |---------|---------|
-| `database` | Connection URI or structured DB config |
+| `database` | Connection URI or structured DB config (SQLite, MySQL, PostgreSQL) |
 | `scan` | Table selection, batching, parallelism, YARA limits |
 | `rules` | Rule directories per engine, Sigma mode, cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
