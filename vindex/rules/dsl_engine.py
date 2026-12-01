@@ -41,6 +41,10 @@ class DslCompiledRule(CompiledRule):
         return "DSL"
 
     @property
+    def source_path(self) -> str:
+        return self._source_path
+
+    @property
     def column(self) -> str:
         return self._column
 

@@ -20,7 +20,7 @@ class CheckpointStore:
     CREATE TABLE IF NOT EXISTS checkpoints (
         scan_id TEXT NOT NULL,
         table_name TEXT NOT NULL,
-        schema_name TEXT,
+        schema_name TEXT NOT NULL DEFAULT '',
         last_pk TEXT,
         last_offset INTEGER DEFAULT 0,
         rows_processed INTEGER DEFAULT 0,
@@ -69,7 +69,15 @@ class CheckpointStore:
                     rows_processed = excluded.rows_processed,
                     updated_at = excluded.updated_at
                 """,
-                (scan_id, table_name, schema_name, last_pk_json, last_offset, rows_processed, now),
+                (
+                    scan_id,
+                    table_name,
+                    schema_name or "",  # NULL never compares equal in SQL; normalize
+                    last_pk_json,
+                    last_offset,
+                    rows_processed,
+                    now,
+                ),
             )
             conn.commit()
 
@@ -85,7 +93,7 @@ class CheckpointStore:
                 FROM checkpoints
                 WHERE scan_id = ? AND table_name = ? AND schema_name = ?
                 """,
-                (scan_id, table_name, schema_name),
+                (scan_id, table_name, schema_name or ""),
             ).fetchone()
 
         if row is None:

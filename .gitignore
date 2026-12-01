@@ -7,12 +7,29 @@ pnpm-lock.yaml
 yarn.lock
 bun.lock
 
-# Kilo agent state (session-specific, not project code)
-.kilo/agent-manager.json
-
-# codebase-memory MCP index (not project code)
-.codebase-memory/
-
-# Python bytecode
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+
+# Test / tooling artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local / agent state (not project code)
+.kilo/
+.codebase-memory/
+firebase-debug.log
+
+# Local scan outputs
+results/
+*.log
