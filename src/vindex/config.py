@@ -1,0 +1,98 @@
+"""Vindex configuration: YAML + env + CLI overrides."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class DatabaseConfig(BaseModel):
+    uri: str | None = None
+    type: str | None = None  # mysql | postgresql | sqlite
+    host: str | None = None
+    port: int | None = None
+    username: str | None = None
+    password: str | None = None
+    database: str | None = None
+    ssl_ca: str | None = None
+    extra_params: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScanConfig(BaseModel):
+    tables: list[str] = Field(default_factory=lambda: ["*"])
+    exclude_tables: list[str] = Field(default_factory=list)
+    batch_size: int = 10_000
+    max_workers: int = 4
+    use_processes: bool = False
+    resume: bool = False
+    scan_id: str | None = None
+    yara_max_blob_size: int = 67_108_864
+    yara_chunk_size: int = 1_048_576
+
+
+class RulesConfig(BaseModel):
+    yara_dirs: list[str] = Field(default_factory=lambda: ["rules/yara"])
+    sigma_dirs: list[str] = Field(default_factory=lambda: ["rules/sigma"])
+    sigma_mode: str = "sql"  # sql | memory | auto
+    dsl_dirs: list[str] = Field(default_factory=lambda: ["rules/dsl"])
+    python_dirs: list[str] = Field(default_factory=lambda: ["rules/python"])
+    cache_dir: str = "~/.cache/vindex/rules"
+
+
+class IOCConfig(BaseModel):
+    dirs: list[str] = Field(default_factory=lambda: ["iocs"])
+    misp_files: list[str] = Field(default_factory=list)
+    stix_files: list[str] = Field(default_factory=list)
+    csv_files: list[str] = Field(default_factory=list)
+
+
+class OutputHandlerConfig(BaseModel):
+    type: str  # jsonl | sarif | console | table
+    path: str | None = None
+    level: str = "info"
+    database_uri: str | None = None
+    table: str | None = None
+
+
+class OutputConfig(BaseModel):
+    handlers: list[OutputHandlerConfig] = Field(default_factory=list)
+
+
+class SigmaMappingConfig(BaseModel):
+    auto_discover: bool = True
+    overrides: dict[str, str] = Field(default_factory=dict)
+
+
+class LoggingConfig(BaseModel):
+    level: str = "INFO"
+    format: str = "json"  # json | console
+
+
+class VindexSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="VINDEX_", env_file=".env", extra="ignore")
+
+    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    scan: ScanConfig = Field(default_factory=ScanConfig)
+    rules: RulesConfig = Field(default_factory=RulesConfig)
+    iocs: IOCConfig = Field(default_factory=IOCConfig)
+    output: OutputConfig = Field(default_factory=OutputConfig)
+    sigma_mapping: SigmaMappingConfig = Field(default_factory=SigmaMappingConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+
+
+def load_config(path: str | Path | None = None) -> VindexSettings:
+    """Load configuration from an optional YAML file, merged over defaults/env."""
+
+    settings = VindexSettings()
+    if path is not None:
+        p = Path(path)
+        if not p.exists():
+            raise FileNotFoundError(f"Config file not found: {p}")
+        with p.open("r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+        settings = VindexSettings.model_validate(data)
+    return settings

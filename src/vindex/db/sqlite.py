@@ -1,0 +1,120 @@
+"""SQLite database implementation (aiosqlite)."""
+
+from __future__ import annotations
+
+from typing import AsyncIterator, Any
+
+import aiosqlite
+
+from vindex.db.base import AbstractConnection, AbstractDatabase
+from vindex.models import ColumnInfo, RowBatch
+
+
+class SQLiteConnection(AbstractConnection):
+    def __init__(self, conn: aiosqlite.Connection) -> None:
+        self._conn = conn
+
+    async def close(self) -> None:
+        await self._conn.close()
+
+
+class SQLiteDatabase(AbstractDatabase):
+    async def connect(self, uri: str) -> AbstractConnection:
+        # Strip the sqlite:// scheme prefix to obtain the file path.
+        path = uri
+        if "://" in uri:
+            path = uri.split("://", 1)[1]
+        conn = await aiosqlite.connect(path)
+        conn.row_factory = aiosqlite.Row
+        return SQLiteConnection(conn)
+
+    async def list_tables(
+        self, conn: AbstractConnection, schema: str | None
+    ) -> list[str]:
+        sqlite_conn = conn._conn  # type: ignore[attr-defined]
+        if schema:
+            cursor = await sqlite_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND rootpage>0 ORDER BY name"
+            )
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
+        cursor = await sqlite_conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND rootpage>0 ORDER BY name"
+        )
+        rows = await cursor.fetchall()
+        return [r[0] for r in rows]
+
+    async def get_columns(
+        self, conn: AbstractConnection, table: str, schema: str | None
+    ) -> list[ColumnInfo]:
+        sqlite_conn = conn._conn  # type: ignore[attr-defined]
+        cursor = await sqlite_conn.execute(f'PRAGMA table_info("{table}")')
+        rows = await cursor.fetchall()
+        columns: list[ColumnInfo] = []
+        for row in rows:
+            cid, name, ctype, notnull, default_val, pk = row
+            columns.append(
+                ColumnInfo(
+                    name=name,
+                    type=ctype,
+                    generic_type=_map_sqlite_type(ctype),
+                    is_nullable=notnull == 0,
+                    is_primary_key=bool(pk),
+                )
+            )
+        return columns
+
+    async def stream_table(
+        self,
+        conn: AbstractConnection,
+        table: str,
+        batch_size: int,
+        columns: list[str] | None = None,
+        schema: str | None = None,
+        checkpoint: Any | None = None,
+    ) -> AsyncIterator[RowBatch]:
+        sqlite_conn = conn._conn  # type: ignore[attr-defined]
+        col_list = ", ".join(columns) if columns else "*"
+        offset = 0
+        while True:
+            cursor = await sqlite_conn.execute(
+                f'SELECT {col_list} FROM "{table}" LIMIT ? OFFSET ?',
+                (batch_size, offset),
+            )
+            rows = await cursor.fetchall()
+            if not rows:
+                break
+            yield RowBatch(
+                rows=[dict(r) for r in rows],
+                table=table,
+                schema=schema,
+                offset=offset,
+            )
+            offset += len(rows)
+
+    async def estimate_row_count(
+        self, conn: AbstractConnection, table: str, schema: str | None
+    ) -> int:
+        sqlite_conn = conn._conn  # type: ignore[attr-defined]
+        cursor = await sqlite_conn.execute(f'SELECT COUNT(*) FROM "{table}"')
+        row = await cursor.fetchone()
+        return int(row[0]) if row else 0
+
+
+def _map_sqlite_type(ctype: str) -> str:
+    c = (ctype or "").upper()
+    if c in ("INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT"):
+        return "NUMERIC"
+    if c in ("TEXT", "VARCHAR", "CHAR", "CLOB"):
+        return "TEXT"
+    if c in ("BLOB", "BINARY", "VARBINARY"):
+        return "BINARY"
+    if c in ("REAL", "FLOAT", "DOUBLE", "NUMERIC", "DECIMAL"):
+        return "NUMERIC"
+    if c in ("BOOLEAN", "BOOL"):
+        return "BOOLEAN"
+    if c in ("DATETIME", "DATE", "TIME", "TIMESTAMP"):
+        return "TEMPORAL"
+    if c == "JSON":
+        return "JSON"
+    return "OTHER"

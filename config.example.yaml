@@ -1,0 +1,58 @@
+database:
+  # Option 1: URI (simple)
+  uri: "sqlite:///target.db"
+
+  # Option 2: Structured (complex)
+  # type: mysql | postgresql | sqlite
+  # host: localhost
+  # port: 3306
+  # username: user
+  # password: ${ENV:DB_PASSWORD}  # env var interpolation
+  # database: mydb
+  # ssl_ca: /path/ca.pem
+  # extra_params: {}
+
+scan:
+  tables: ["*"]              # or ["schema.table", "other_schema.*"]
+  exclude_tables: ["tmp_*"]
+  batch_size: 10000
+  max_workers: 4
+  use_processes: false       # true for CPU-heavy rules
+  resume: false
+  scan_id: null              # auto-generate if null
+  yara_max_blob_size: 67108864   # 64MB, 0 = no limit
+  yara_chunk_size: 1048576       # 1MB streaming chunks
+
+rules:
+  yara_dirs: ["rules/yara"]
+  sigma_dirs: ["rules/sigma"]
+  sigma_mode: "sql"          # "sql" | "memory" | "auto"
+  dsl_dirs: ["rules/dsl"]
+  python_dirs: ["rules/python"]
+  cache_dir: "~/.cache/vindex/rules"
+
+iocs:
+  dirs: ["iocs"]
+  misp_files: ["iocs/misp_export.json"]
+  stix_files: ["iocs/stix_bundle.json"]
+  csv_files: ["iocs/hashes.csv", "iocs/ips.csv"]
+
+output:
+  handlers:
+    - type: jsonl
+      path: "results/scan_${TIMESTAMP}.jsonl"
+    - type: sarif
+      path: "results/scan_${TIMESTAMP}.sarif"
+    - type: console
+      level: "info"
+    # - type: table
+    #   database_uri: "sqlite:///results.db"
+    #   table: "scan_results"
+
+sigma_mapping:
+  auto_discover: true
+  overrides: {}
+
+logging:
+  level: "INFO"
+  format: "json"             # "json" | "console"

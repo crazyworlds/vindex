@@ -1,0 +1,48 @@
+"""Abstract database interfaces."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import AsyncIterator, Any
+
+from vindex.models import ColumnInfo, RowBatch
+
+
+class AbstractConnection(ABC):
+    """A single database connection."""
+
+    @abstractmethod
+    async def close(self) -> None: ...
+
+
+class AbstractDatabase(ABC):
+    """Vendor-specific database implementation."""
+
+    @abstractmethod
+    async def connect(self, uri: str) -> AbstractConnection: ...
+
+    @abstractmethod
+    async def list_tables(
+        self, conn: AbstractConnection, schema: str | None
+    ) -> list[str]: ...
+
+    @abstractmethod
+    async def get_columns(
+        self, conn: AbstractConnection, table: str, schema: str | None
+    ) -> list[ColumnInfo]: ...
+
+    @abstractmethod
+    async def stream_table(
+        self,
+        conn: AbstractConnection,
+        table: str,
+        batch_size: int,
+        columns: list[str] | None = None,
+        schema: str | None = None,
+        checkpoint: Any | None = None,
+    ) -> AsyncIterator[RowBatch]: ...
+
+    @abstractmethod
+    async def estimate_row_count(
+        self, conn: AbstractConnection, table: str, schema: str | None
+    ) -> int: ...
