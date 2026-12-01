@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -15,6 +16,7 @@ from vindex.config import OutputHandlerConfig, load_config
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
+from vindex.ioc.feeds import FEEDS, KEYLESS_FEEDS, update_feed
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
@@ -277,6 +279,64 @@ def update_rules(
         with console.status("Downloading Sigma rules..."):
             destination = updater.update_sigma(source_url=sigma_url, dest_dir=sigma_dest)
         console.print(f"[green]Sigma rules updated[/green] → {destination}")
+
+
+@app.command()
+def update_iocs(
+    feed: Annotated[
+        str, typer.Option("--feed", help="Feed name, comma-separated list, or 'all'")
+    ] = "all",
+    dest: Annotated[
+        str, typer.Option("--dest", help="Destination directory for normalized CSV files")
+    ] = "iocs/feeds",
+    abusech_key: Annotated[
+        str | None,
+        typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
+    ] = None,
+    list_feeds: Annotated[
+        bool, typer.Option("--list", help="List available feeds and exit")
+    ] = False,
+) -> None:
+    """Download public IOC feeds (abuse.ch, C2IntelFeeds, OpenPhish, ...)."""
+
+    if list_feeds:
+        for name, spec in FEEDS.items():
+            marker = "key" if spec.requires_key else "free"
+            console.print(f"[bold]{name:16}[/bold] [{marker}] {spec.description}")
+        return
+
+    selection = feed.strip().lower()
+    if selection == "all":
+        names = list(KEYLESS_FEEDS)
+        names.extend(name for name, spec in FEEDS.items() if spec.requires_key)
+    else:
+        names = [name.strip() for name in selection.split(",") if name.strip()]
+
+    unknown = [name for name in names if name not in FEEDS]
+    if unknown:
+        console.print(f"[red]Unknown feed(s): {', '.join(unknown)}[/red]")
+        raise typer.Exit(code=2)
+
+    updated = 0
+    for name in names:
+        spec = FEEDS[name]
+        if spec.requires_key and not (abusech_key or os.environ.get("ABUSECH_AUTH_KEY")):
+            console.print(
+                f"[yellow]skip[/yellow] {name}: set ABUSECH_AUTH_KEY or pass --abusech-key"
+            )
+            continue
+        try:
+            with console.status(f"Downloading {name}..."):
+                path, count = update_feed(name, dest, auth_key=abusech_key)
+        except VindexError as exc:
+            console.print(f"[yellow]skip[/yellow] {name}: {exc}")
+            continue
+        console.print(f"[green]{name}[/green]: {count} indicators → {path}")
+        updated += 1
+
+    if updated == 0:
+        console.print("[red]No feed could be updated.[/red]")
+        raise typer.Exit(code=1)
 
 
 @app.command()

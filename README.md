@@ -19,8 +19,10 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 |------|--------------|
 | Databases | SQLite (built in), MySQL (asyncmy) and PostgreSQL (asyncpg) via optional extras |
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
-| IOCs | CSV, MISP JSON, STIX2 bundles; exact matching for hashes/IPs, substring/regex for domains, URLs, filenames |
+| IOCs | CSV, MISP JSON, STIX2 bundles; exact hashes, IP/CIDR in text, Aho-Corasick substring matching |
+| IOC feeds | `vindex update-iocs` pulls URLhaus, ThreatFox, TweetFeed, C2IntelFeeds, ET, Spamhaus, OpenPhish and normalises them |
 | Rule updates | `vindex update-rules` downloads the official *YARA-Rules* and *SigmaHQ* rule sets |
+| Detection packs | `packs/` ships curated database post-exploitation rules (Joomla/JCE, WordPress, Drupal, generic) |
 | Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
 | Output | JSONL, SARIF 2.1.0, console and results-table writers, combinable |
@@ -143,6 +145,7 @@ output:
 | `vindex list-tables` | Show tables and columns of a database |
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update-rules` | Download official YARA / Sigma rule sets |
+| `vindex update-iocs` | Download and normalise public IOC feeds |
 | `vindex list-scans` | List or clear resumable checkpoints |
 | `vindex init-config` | Write a starter configuration file |
 | `vindex version` | Print the version |
@@ -282,34 +285,57 @@ def rule(row: dict):
     return False
 ```
 
-### Bundled example rules
+### Post-exploitation packs
 
-`examples/rules/joomla/` contains detection for the JCE editor vulnerability
-[CVE-2026-48907](https://nvd.nist.gov/vuln/detail/CVE-2026-48907) (CVSS 10.0,
-CISA KEV): an unauthenticated attacker imports a JCE profile that permits PHP
-uploads, then uses it to write a web shell.
+`packs/` contains a versioned, curated rule set for **database contents**. It
+covers what official host rules cannot see: rogue CMS configuration, injected
+content, stored web shells, credentials and attack artifacts.
+
+| Pack | Highlights |
+|---|---|
+| `packs/generic` | web shell markers, obfuscated JavaScript, SQL injection fragments, reverse shells, API/private keys (redacted) |
+| `packs/joomla` | CVE-2026-48907: vulnerable JCE versions, PHP-upload profiles, generated profile names, injected article content |
+| `packs/wordpress` | `siteurl`/`home` hijack, `default_role=administrator`, web shells in `active_plugins`, injected post content |
+| `packs/drupal` | scripts, iframes, PHP and obfuscated JS in body fields |
 
 ```yaml
 scan:
-  tables: ["jos_extensions", "jos_wf_profiles"]
+  tables: ["*"]
 rules:
-  sigma_dirs: ["examples/rules/joomla"]
-  sigma_mode: "memory"
-  python_dirs: ["examples/rules/joomla"]
+  sigma_dirs: ["packs/generic", "packs/joomla", "packs/wordpress", "packs/drupal"]
+  sigma_mode: memory
+  python_dirs: ["packs/generic", "packs/joomla", "packs/wordpress"]
+iocs:
+  dirs: ["iocs/feeds"]
 ```
 
-The rules report JCE versions below 2.9.99.5 (from the extension manifest),
-profiles that parse as enabling upload **and** allowing executable extensions,
-and the generated profile names (`jce_<epoch>`, `default_<random>`, `exploit`).
-`examples/rules/joomla/README.md` also documents the incident-response steps
-(access-log lookup, web shell search, credential rotation).
+Rules whose columns are missing from a table do not match, so a full database
+scan is safe. See `packs/README.md` for the full catalog, false-positive notes
+and the interpretation guidance.
 
-### IOCs
+### IOC feeds
+
+`vindex update-iocs` downloads and normalises public feeds into the CSV schema
+used by the IOC loader:
+
+```bash
+vindex update-iocs --list
+vindex update-iocs --feed all --dest iocs/feeds
+vindex update-iocs --feed tweetfeed,c2intel-ips,et-compromised --dest iocs/feeds
+```
+
+Keyless feeds: `tweetfeed`, `c2intel-domains`, `c2intel-ips`, `et-compromised`,
+`spamhaus-drop`, `openphish`, `feodo`. `urlhaus` and `threatfox` need a free
+abuse.ch Auth-Key (`ABUSECH_AUTH_KEY`), required for file exports since
+October 2026.
+
+### IOC matching
 
 Sources are read from directories plus explicit CSV, MISP and STIX2 files.
 Supported types: MD5, SHA1, SHA256, IPv4, IPv6, domain, URL, filename, email,
-CIDR and regex. Hashes and IPs match exactly; the other types match as
-substrings (Aho-Corasick when `pyahocorasick` is installed).
+CIDR and regex. Hashes and IPs match exactly; substrings are matched with a
+single Aho-Corasick pass per cell, and CIDR entries match addresses found inside
+the text.
 
 ```csv
 type,value,source,tags,severity,meta_json

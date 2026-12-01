@@ -1,0 +1,33 @@
+title: Obfuscated JavaScript payload stored in the database
+id: 2c9d5e70-4b18-4f3a-8e62-9a7f1b6c3d84
+status: experimental
+description: >
+  Detects JavaScript obfuscation patterns used to hide injected redirects,
+  skimmers and malware in CMS content, options or templates. Matching is done
+  on the whole row, so it works for any table and column that stores content.
+references:
+  - https://attack.mitre.org/techniques/T1027/
+  - https://attack.mitre.org/techniques/T1059/007/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.defense-evasion
+  - attack.t1027
+  - attack.t1059.007
+  - javascript
+logsource:
+  product: database
+detection:
+  keywords:
+    - 'eval(function(p,a,c,k,e,d)'
+    - 'document.write(unescape('
+    - 'eval(unescape('
+    - 'eval(decodeURIComponent('
+    - 'String.fromCharCode(0x'
+    - '\x65\x76\x61\x6c'
+    - 'atob("ZG9jdW1lbnQ'
+    - 'window.location.replace(atob('
+  condition: keywords
+falsepositives:
+  - Minified third-party widgets that use a packer
+level: high

@@ -1,0 +1,45 @@
+title: Web shell code stored in the database
+id: 8b3f4a61-7c2d-4e19-9a51-6d0e2c8f4b71
+status: experimental
+description: >
+  Detects PHP web shell markers inside database content. Attackers often keep
+  a copy of the web shell, or its dropper, in an article, option, log or cache
+  column after exploiting an upload or injection flaw. The strings are chosen
+  to be specific to known shells to keep false positives low.
+references:
+  - https://attack.mitre.org/techniques/T1505/003/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.persistence
+  - attack.t1505.003
+  - webshell
+logsource:
+  product: database
+detection:
+  keywords:
+    - 'eval($_POST'
+    - 'eval($_GET'
+    - 'eval($_REQUEST'
+    - 'eval($_COOKIE'
+    - 'eval($_SERVER'
+    - 'base64_decode($_'
+    - 'gzinflate(base64_decode'
+    - 'system($_'
+    - 'passthru($_'
+    - 'shell_exec($_'
+    - 'assert($_'
+    - 'preg_replace("/.*/e"'
+    - 'WSOsetcookie'
+    - 'b374k'
+    - 'r57shell'
+    - 'c99shell'
+    - 'FilesMan'
+    - 'IndoXploit'
+    - '1n73ction'
+    - 'Alpha Shell'
+    - 'Web Shell by oRb'
+  condition: keywords
+falsepositives:
+  - Security training material, CTF write-ups or malware samples stored on purpose
+level: critical

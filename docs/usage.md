@@ -50,6 +50,43 @@ vindex update-rules --kind sigma --sigma-dest rules/sigma
 Downloads the official YARA-Rules and SigmaHQ archives and flattens them into
 the destination directories.
 
+## Update IOC feeds
+
+```bash
+vindex update-iocs --list
+vindex update-iocs --feed all --dest iocs/feeds
+vindex update-iocs --feed tweetfeed,c2intel-domains,et-compromised --dest iocs/feeds
+```
+
+Feeds are normalised to the CSV format read by the IOC loader. `urlhaus` and
+`threatfox` require a free abuse.ch Auth-Key:
+
+```bash
+export ABUSECH_AUTH_KEY="your-key"
+vindex update-iocs --feed urlhaus,threatfox --dest iocs/feeds
+```
+
+`--feed all` skips the keyed feeds with a warning when the key is absent. Point
+`iocs.dirs` at the destination directory to use the feeds during a scan.
+
+## Post-exploitation packs
+
+`packs/` ships curated rules for database contents: Joomla/JCE (CVE-2026-48907),
+WordPress options and content, Drupal body fields, plus generic web shell,
+obfuscated JavaScript, SQL injection, reverse shell and credential detection.
+Add them next to the downloaded rule sets:
+
+```yaml
+rules:
+  sigma_dirs: ["rules/sigma", "packs/generic", "packs/joomla", "packs/wordpress"]
+  sigma_mode: memory
+  python_dirs: ["packs/generic", "packs/joomla", "packs/wordpress"]
+```
+
+Use `sigma_mode: memory` when a pack rule cannot be translated to SQL; the
+push-down optimiser only engages when every active Sigma rule is translatable.
+See `packs/README.md` for the rule catalog and false-positive guidance.
+
 ## Scan a database
 
 ```bash
@@ -62,8 +99,8 @@ vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 | `--db-uri` | Override the database URI |
 | `--tables` | Comma-separated table list (supports `schema.*`) |
 | `--exclude-tables` | Comma-separated table exclusions |
-| `--batch-size` | Rows per batch (default: 10000) |
-| `--workers` | Parallel table workers (default: 4) |
+| `--batch-size` | Rows per batch (default: from config, 10000) |
+| `--workers` | Parallel table workers (default: from config, 4) |
 | `--resume / --no-resume` | Resume from a checkpoint (defaults to config) |
 | `--output TYPE[:PATH]` | Output handler: jsonl, sarif, console, table |
 | `--no-cache` | Ignore the compiled-rule cache |

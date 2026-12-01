@@ -28,9 +28,9 @@ they only match the extensions and profile tables.
 scan:
   tables: ["jos_extensions", "jos_wf_profiles"]   # or ["*"]
 rules:
-  sigma_dirs: ["examples/rules/joomla"]
+  sigma_dirs: ["packs/joomla"]
   sigma_mode: "memory"
-  python_dirs: ["examples/rules/joomla"]
+  python_dirs: ["packs/joomla"]
 iocs:
   dirs: []
   csv_files: []

@@ -117,3 +117,32 @@ def test_load_directory_ignores_unknown_files(tmp_path: Path):
     (tmp_path / "notes.txt").write_text("ignore me", encoding="utf-8")
     entries = IOCLoader.load_directory(tmp_path)
     assert len(entries) == 1
+
+
+def test_ipv4_is_found_inside_text():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.IPV4, value="1.2.3.4", source="s")])
+    assert len(matcher.match_row({"log": "src=1.2.3.4 port=443"}, ["log"])) == 1
+    assert matcher.match_row({"log": "src=1.2.3.45 port=443"}, ["log"]) == []
+
+
+def test_cidr_matches_addresses_inside_text():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.CIDR, value="10.0.0.0/8", source="s")])
+    assert len(matcher.match_row({"log": "client 10.1.2.3"}, ["log"])) == 1
+    assert matcher.match_row({"log": "client 11.1.2.3"}, ["log"]) == []
+
+
+def test_ipv6_is_found_inside_text():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.IPV6, value="2001:db8::1", source="s")])
+    assert len(matcher.match_row({"log": "peer 2001:db8::1 up"}, ["log"])) == 1
+
+
+def test_substring_matching_is_case_insensitive():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="evil-c2.com", source="s")])
+    matches = matcher.match_row({"note": "Beacon to EVIL-C2.COM"}, ["note"])
+    assert len(matches) == 1
+
+
+def test_repeated_indicator_is_reported_once_per_cell():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="evil.com", source="s")])
+    matches = matcher.match_row({"note": "evil.com evil.com evil.com"}, ["note"])
+    assert len(matches) == 1

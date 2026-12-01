@@ -1,0 +1,68 @@
+title: Injected script, iframe or PHP in Joomla content
+id: 1d6c8b40-3a7f-4e52-b9d1-8c4a0f7e2b93
+status: experimental
+description: >
+  Joomla stores article bodies in #__content.introtext / fulltext and modules in
+  #__modules.content. Attackers with editor or admin access inject scripts,
+  hidden iframes or PHP tags to obtain persistence, redirect traffic or serve
+  malware. Matching is case-insensitive.
+references:
+  - https://attack.mitre.org/techniques/T1059/007/
+  - https://attack.mitre.org/techniques/T1505/003/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.persistence
+  - attack.t1059.007
+  - attack.t1505.003
+  - joomla
+logsource:
+  product: joomla
+  service: content
+detection:
+  intro_php:
+    introtext|contains:
+      - '<?php'
+      - '<?='
+  full_php:
+    fulltext|contains:
+      - '<?php'
+      - '<?='
+  intro_script:
+    introtext|contains:
+      - '<script'
+      - 'javascript:'
+      - 'onerror='
+      - 'onload='
+  full_script:
+    fulltext|contains:
+      - '<script'
+      - 'javascript:'
+      - 'onerror='
+      - 'onload='
+  intro_iframe:
+    introtext|contains:
+      - '<iframe'
+      - '<object'
+      - '<embed'
+  full_iframe:
+    fulltext|contains:
+      - '<iframe'
+      - '<object'
+      - '<embed'
+  intro_obfuscated:
+    introtext|contains:
+      - 'eval(function(p,a,c,k,e,d)'
+      - 'document.write(unescape('
+      - 'String.fromCharCode(0x'
+      - 'atob('
+  full_obfuscated:
+    fulltext|contains:
+      - 'eval(function(p,a,c,k,e,d)'
+      - 'document.write(unescape('
+      - 'String.fromCharCode(0x'
+      - 'atob('
+  condition: intro_php or full_php or intro_script or full_script or intro_iframe or full_iframe or intro_obfuscated or full_obfuscated
+falsepositives:
+  - Editors that embed legitimate analytics, maps, video players or social widgets
+level: high

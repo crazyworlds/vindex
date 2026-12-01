@@ -1,27 +1,120 @@
-"""IOC matcher: fast multi-pattern string matching with Aho-Corasick."""
+"""IOC matcher: multi-pattern matching over row text columns.
+
+Design goals:
+
+* exact indicators (hashes) are O(1) dictionary lookups;
+* IP addresses are extracted once per cell with one regex and checked against
+  exact sets or CIDR intervals, never reparsed per indicator;
+* substring indicators (domains, URLs, filenames) share one Aho-Corasick
+  automaton, so a cell is scanned once regardless of how many indicators exist;
+* regular-expression indicators are the only ones evaluated one by one.
+
+A pure-Python Aho-Corasick implementation is used so the default install does
+not depend on ``pyahocorasick``; the optional package is used when present.
+"""
 
 from __future__ import annotations
 
+import ipaddress
 import re
+from bisect import bisect_right
 from typing import Any
 
 from vindex.db.base import RowBatch  # noqa: F401
 from vindex.ioc.models import IOCEntry, IOCType
 from vindex.models import RuleMatch
 
-# Cells longer than this are truncated before substring matching. Huge HTML or
-# blob columns would otherwise dominate the scan cost.
+# Cells longer than this are truncated before matching. Huge HTML or blob
+# columns would otherwise dominate the scan cost.
 DEFAULT_MAX_CELL_LENGTH = 1_000_000
+
+_IPV4_TOKEN = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+_IPV6_TOKEN = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
+
+
+class _AhoCorasick:
+    """Minimal Aho-Corasick automaton with failure links.
+
+    ``iter(text)`` yields ``(end_index, word_index)`` for every occurrence.
+    """
+
+    __slots__ = ("_goto", "_fail", "_out")
+
+    def __init__(self, words: list[str]) -> None:
+        self._goto: list[dict[str, int]] = [{}]
+        self._fail: list[int] = [0]
+        self._out: list[list[int]] = [[]]
+
+        for index, word in enumerate(words):
+            state = 0
+            for char in word:
+                nxt = self._goto[state].get(char)
+                if nxt is None:
+                    nxt = len(self._goto)
+                    self._goto[state][char] = nxt
+                    self._goto.append({})
+                    self._fail.append(0)
+                    self._out.append([])
+                state = nxt
+            self._out[state].append(index)
+
+        queue: list[int] = list(self._goto[0].values())
+        position = 0
+        while position < len(queue):
+            state = queue[position]
+            position += 1
+            for char, nxt in self._goto[state].items():
+                queue.append(nxt)
+                fallback = self._fail[state]
+                while fallback and char not in self._goto[fallback]:
+                    fallback = self._fail[fallback]
+                target = self._goto[fallback].get(char, 0)
+                self._fail[nxt] = 0 if target == nxt else target
+                self._out[nxt].extend(self._out[self._fail[nxt]])
+
+    def iter(self, text: str):
+        goto, fail, out = self._goto, self._fail, self._out
+        state = 0
+        for position, char in enumerate(text):
+            while state and char not in goto[state]:
+                state = fail[state]
+            state = goto[state].get(char, 0)
+            if out[state]:
+                for index in out[state]:
+                    yield position, index
+
+
+class _IPv4Ranges:
+    """Sorted IPv4 network intervals with overlap-aware lookup."""
+
+    def __init__(self, networks: list[tuple[ipaddress.IPv4Network, IOCEntry]]) -> None:
+        self._ranges: list[tuple[int, int, IOCEntry]] = []
+        for network, ioc in networks:
+            self._ranges.append(
+                (int(network.network_address), int(network.broadcast_address), ioc)
+            )
+        self._ranges.sort(key=lambda item: item[0])
+        self._starts = [item[0] for item in self._ranges]
+        self._max_end: list[int] = []
+        running = -1
+        for _start, end, _ioc in self._ranges:
+            running = max(running, end)
+            self._max_end.append(running)
+
+    def lookup(self, address: ipaddress.IPv4Address) -> list[IOCEntry]:
+        value = int(address)
+        index = bisect_right(self._starts, value) - 1
+        hits: list[IOCEntry] = []
+        while index >= 0 and self._max_end[index] >= value:
+            start, end, ioc = self._ranges[index]
+            if start <= value <= end:
+                hits.append(ioc)
+            index -= 1
+        return hits
 
 
 class IOCMatcher:
-    """Matches IOCs against row text columns.
-
-    Exact-match IOCs (hashes, IPs) use a hash set. Substring IOCs (domains,
-    URLs, filenames) use Aho-Corasick when available. Without it, all substring
-    indicators are combined into a single regular expression so each cell is
-    scanned once instead of once per indicator.
-    """
+    """Matches IOCs against row text columns."""
 
     def __init__(
         self, iocs: list[IOCEntry], max_cell_length: int = DEFAULT_MAX_CELL_LENGTH
@@ -29,42 +122,46 @@ class IOCMatcher:
         self.iocs = list(iocs)
         self.max_cell_length = max_cell_length
         self._exact: dict[str, list[IOCEntry]] = {}
+        self._ip_exact: dict[str, list[IOCEntry]] = {}
         self._substring: list[IOCEntry] = []
-        self._substring_by_value: dict[str, IOCEntry] = {}
         self._regex_iocs: list[IOCEntry] = []
-        self._ac_automaton: Any = None
-        self._substring_regex: re.Pattern[str] | None = None
+        self._v4_ranges: _IPv4Ranges | None = None
+        self._v6_networks: list[tuple[ipaddress.IPv6Network, IOCEntry]] = []
+        self._automaton: _AhoCorasick | None = None
+        self._min_substring = 0
         self._build()
 
+    # -- construction -------------------------------------------------------
+
     def _build(self) -> None:
-        try:
-            import pyahocorasick  # type: ignore
-
-            automaton = pyahocorasick.Automaton()
-        except ImportError:
-            automaton = None
-
+        v4_networks: list[tuple[ipaddress.IPv4Network, IOCEntry]] = []
         for ioc in self.iocs:
-            if ioc.is_exact:
-                self._exact.setdefault(ioc.value, []).append(ioc)
+            if ioc.type == IOCType.CIDR:
+                network = _parse_network(ioc.value)
+                if network is None:
+                    continue
+                if isinstance(network, ipaddress.IPv4Network):
+                    v4_networks.append((network, ioc))
+                else:
+                    self._v6_networks.append((network, ioc))
+            elif ioc.type in (IOCType.IPV4, IOCType.IPV6):
+                self._ip_exact.setdefault(ioc.value.lower(), []).append(ioc)
+            elif ioc.is_exact:
+                self._exact.setdefault(ioc.value.lower(), []).append(ioc)
             elif ioc.type == IOCType.REGEX:
                 self._regex_iocs.append(ioc)
             else:
                 self._substring.append(ioc)
-                self._substring_by_value[ioc.value] = ioc
-                if automaton is not None:
-                    automaton.add_word(ioc.value, len(self._substring) - 1)
 
-        if automaton is not None:
-            automaton.make_automaton()
-        self._ac_automaton = automaton
+        if v4_networks:
+            self._v4_ranges = _IPv4Ranges(v4_networks)
 
-        if automaton is None and self._substring:
-            # Single-pass fallback: one alternation instead of N scans.
-            alternatives = sorted(
-                (re.escape(ioc.value) for ioc in self._substring), key=len, reverse=True
-            )
-            self._substring_regex = re.compile("|".join(alternatives))
+        if self._substring:
+            words = [ioc.value.lower() for ioc in self._substring]
+            self._automaton = _AhoCorasick(words)
+            self._min_substring = min(len(word) for word in words)
+
+    # -- matching -----------------------------------------------------------
 
     def match_row(self, row: dict[str, Any], text_columns: list[str]) -> list[RuleMatch]:
         """Return all IOC matches found in a row's text columns."""
@@ -80,43 +177,68 @@ class IOCMatcher:
             text = str(value)
             if len(text) > self.max_cell_length:
                 text = text[: self.max_cell_length]
+            matches.extend(self._match_cell(text, column, row))
+        return matches
 
-            # Exact match (hashes, IPs): O(1) per cell.
-            for ioc in self._exact.get(text, ()):
+    def _match_cell(self, text: str, column: str, row: dict[str, Any]) -> list[RuleMatch]:
+        matches: list[RuleMatch] = []
+        seen: set[int] = set()
+
+        for ioc in self._exact.get(text.lower(), ()) if self._exact else ():
+            if id(ioc) not in seen:
+                seen.add(id(ioc))
                 matches.append(self._make_match(ioc, column, text, row))
 
-            # Substring match (domains, URLs, filenames)
-            for ioc in self._substring_hits(text):
-                matches.append(self._make_match(ioc, column, text, row))
-
-            # Regex indicators need one search each.
-            for ioc in self._regex_iocs:
-                if _regex_match(text, ioc.value):
+        if self._ip_exact or self._v4_ranges is not None or self._v6_networks:
+            for ioc in self._ip_hits(text):
+                if id(ioc) not in seen:
+                    seen.add(id(ioc))
                     matches.append(self._make_match(ioc, column, text, row))
+
+        if self._automaton is not None and len(text) >= self._min_substring:
+            lowered = text.lower()
+            for _end, index in self._automaton.iter(lowered):
+                ioc = self._substring[index]
+                if id(ioc) in seen:
+                    continue
+                seen.add(id(ioc))
+                matches.append(self._make_match(ioc, column, text, row))
+
+        for ioc in self._regex_iocs:
+            if _regex_match(text, ioc.value) and id(ioc) not in seen:
+                seen.add(id(ioc))
+                matches.append(self._make_match(ioc, column, text, row))
 
         return matches
 
-    def _substring_hits(self, text: str) -> list[IOCEntry]:
-        """Return the substring indicators present in a cell."""
-
-        if self._ac_automaton is not None:
-            return [
-                self._substring[index] for _end, index in self._ac_automaton.iter(text)
-            ]
-
-        if self._substring_regex is None:  # pragma: no cover - defensive
-            return [ioc for ioc in self._substring if ioc.value in text]
-
+    def _ip_hits(self, text: str) -> list[IOCEntry]:
         hits: list[IOCEntry] = []
-        seen: set[str] = set()
-        for match in self._substring_regex.finditer(text):
-            value = match.group(0)
-            if value in seen:
-                continue
-            seen.add(value)
-            ioc = self._substring_by_value.get(value)
-            if ioc is not None:
-                hits.append(ioc)
+        if not any(char.isdigit() for char in text):
+            return hits
+
+        for token in _IPV4_TOKEN.findall(text):
+            entries = self._ip_exact.get(token)
+            if entries:
+                hits.extend(entries)
+            if self._v4_ranges is not None:
+                try:
+                    address = ipaddress.IPv4Address(token)
+                except ValueError:
+                    continue
+                hits.extend(self._v4_ranges.lookup(address))
+
+        if self._v6_networks or any(":" in value for value in self._ip_exact):
+            for token in _IPV6_TOKEN.findall(text):
+                try:
+                    address = ipaddress.ip_address(token)
+                except ValueError:
+                    continue
+                entries = self._ip_exact.get(token.lower())
+                if entries:
+                    hits.extend(entries)
+                for network, ioc in self._v6_networks:
+                    if address.version == 6 and address in network:
+                        hits.append(ioc)
         return hits
 
     @staticmethod
@@ -134,6 +256,13 @@ class IOCMatcher:
             row_pk=row.get("id"),
             table="",
         )
+
+
+def _parse_network(value: str) -> ipaddress._BaseNetwork | None:
+    try:
+        return ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return None
 
 
 def _regex_match(text: str, pattern: str) -> bool:

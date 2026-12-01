@@ -1,0 +1,38 @@
+title: SQL injection artifact in stored data
+id: 6e1a2f93-5d47-4c08-b3a9-0f852d7e4c16
+status: experimental
+description: >
+  Detects SQL injection fragments kept in database rows. Depending on the
+  table this is either evidence of an attack that reached the application
+  (web server, WAF or audit logs) or of a successful injection whose payload
+  was stored (comments, profiles, search history).
+references:
+  - https://attack.mitre.org/techniques/T1190/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - sqli
+logsource:
+  product: database
+detection:
+  keywords:
+    - 'union select'
+    - 'union all select'
+    - 'information_schema.tables'
+    - 'information_schema.columns'
+    - 'sleep('
+    - 'benchmark('
+    - 'pg_sleep('
+    - 'waitfor delay'
+    - 'xp_cmdshell'
+    - 'into outfile'
+    - 'load_file('
+    - 'extractvalue('
+    - 'updatexml('
+  condition: keywords
+falsepositives:
+  - WAF, proxy and audit tables legitimately store the attack payloads they block
+  - Security documentation stored in a content table
+level: medium

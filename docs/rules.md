@@ -125,8 +125,10 @@ Indicators of compromise are loaded from CSV, MISP JSON, STIX2 bundles, and
 directories under `iocs.*`. Supported types: MD5, SHA1, SHA256, IPv4, IPv6,
 domain, URL, filename, email, CIDR, regex.
 
-Exact-match types (hashes, IPs) use hash-set lookup. Substring types use
-Aho-Corasick when `pyahocorasick` is installed, otherwise a linear scan.
+Exact-match types (hashes) use hash-set lookup. IP addresses are extracted from
+the text with a single regex and checked against exact values and CIDR ranges.
+Substring types (domains, URLs, filenames, email) share one Aho-Corasick pass per
+cell, so the cost does not grow with the number of indicators.
 
 Example CSV (`iocs/hashes.csv`):
 
@@ -135,3 +137,12 @@ type,value,source,tags,severity,meta_json
 hash_sha256,d2b...abc,threat_feed_1,mware,HIGH,"{}"
 domain,evil-c2.com,threat_feed_1,c2,CRITICAL,"{}"
 ```
+
+## Bundled post-exploitation packs
+
+`packs/` contains curated rules for database contents: Joomla/JCE
+(CVE-2026-48907), WordPress options and content, Drupal body fields, and generic
+web shell, obfuscated JavaScript, SQL injection, reverse shell and credential
+detection. Add the pack directories to `rules.sigma_dirs` and
+`rules.python_dirs`; see `packs/README.md` for the catalog and interpretation
+guidance.

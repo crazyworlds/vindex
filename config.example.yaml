@@ -44,9 +44,14 @@ rules:
   dsl_dirs: ["rules/dsl"]
   python_dirs: ["rules/python"]
   cache_dir: "~/.cache/vindex/rules"
+  # Curated database post-exploitation rules (see packs/README.md). Add them
+  # alongside the downloaded sets, and use sigma_mode "memory": pack rules such
+  # as injected-content checks are not translatable to SQL.
+  # sigma_dirs: ["rules/sigma", "packs/generic", "packs/joomla", "packs/wordpress"]
+  # python_dirs: ["rules/python", "packs/generic", "packs/joomla", "packs/wordpress"]
 
 iocs:
-  dirs: ["iocs"]
+  dirs: ["iocs", "iocs/feeds"]   # feeds produced by `vindex update-iocs`
   misp_files: ["iocs/misp_export.json"]
   stix_files: ["iocs/stix_bundle.json"]
   csv_files: ["iocs/hashes.csv", "iocs/ips.csv"]

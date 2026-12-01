@@ -1,0 +1,35 @@
+title: Reverse shell command stored in the database
+id: 9f4b7c25-1e83-4a6d-8c07-2b5d9e6a3f48
+status: experimental
+description: >
+  Detects reverse shell one-liners in database content or logs. A row like this
+  is either a command execution attempt recorded by an audit/WAF table or a
+  payload left behind in content.
+references:
+  - https://attack.mitre.org/techniques/T1059/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.execution
+  - attack.t1059
+  - reverse-shell
+logsource:
+  product: database
+detection:
+  keywords:
+    - '/dev/tcp/'
+    - 'bash -i >&'
+    - 'nc -e /bin'
+    - 'ncat -e'
+    - 'socat exec:'
+    - 'mkfifo /tmp/'
+    - 'python -c "import socket'
+    - "python -c 'import socket"
+    - 'perl -e "use Socket'
+    - 'IEX(New-Object'
+    - 'powershell -nop -w hidden'
+    - 'powershell -enc'
+  condition: keywords
+falsepositives:
+  - Audit, WAF or SIEM tables that store blocked commands
+level: high

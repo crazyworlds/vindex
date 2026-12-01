@@ -1,0 +1,54 @@
+title: Injected script, iframe or PHP in WordPress content
+id: 7b2e9d14-6c48-4a3f-9e70-5d1c8a2b6f05
+status: experimental
+description: >
+  Detects injected scripts, hidden iframes, PHP tags and obfuscated JavaScript
+  in WordPress posts. Compromised sites use them for redirects, malware
+  delivery, SEO spam and persistent backdoors.
+references:
+  - https://attack.mitre.org/techniques/T1059/007/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.persistence
+  - attack.t1059.007
+  - wordpress
+logsource:
+  product: wordpress
+  service: posts
+detection:
+  content_php:
+    post_content|contains:
+      - '<?php'
+      - '<?='
+  excerpt_php:
+    post_excerpt|contains:
+      - '<?php'
+      - '<?='
+  content_script:
+    post_content|contains:
+      - '<script'
+      - 'javascript:'
+      - 'onerror='
+      - 'onload='
+  excerpt_script:
+    post_excerpt|contains:
+      - '<script'
+      - 'javascript:'
+      - 'onerror='
+      - 'onload='
+  content_iframe:
+    post_content|contains:
+      - '<iframe'
+      - '<object'
+      - '<embed'
+  content_obfuscated:
+    post_content|contains:
+      - 'eval(function(p,a,c,k,e,d)'
+      - 'document.write(unescape('
+      - 'String.fromCharCode(0x'
+      - 'atob('
+  condition: content_php or excerpt_php or content_script or excerpt_script or content_iframe or content_obfuscated
+falsepositives:
+  - Posts that legitimately embed maps, videos or analytics
+level: high

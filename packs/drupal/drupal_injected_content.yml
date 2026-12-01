@@ -1,0 +1,53 @@
+title: Injected script, iframe or PHP in Drupal body fields
+id: 3e8a5c26-9f14-4b72-a0d8-7c6e2b4f1a59
+status: experimental
+description: >
+  Detects injected scripts, hidden iframes, PHP tags and obfuscated JavaScript
+  in Drupal body fields (field_data_body.body_value / body_summary).
+references:
+  - https://attack.mitre.org/techniques/T1059/007/
+author: Vindex
+date: 2026-12-01
+tags:
+  - attack.persistence
+  - attack.t1059.007
+  - drupal
+logsource:
+  product: drupal
+  service: content
+detection:
+  body_php:
+    body_value|contains:
+      - '<?php'
+      - '<?='
+  summary_php:
+    body_summary|contains:
+      - '<?php'
+      - '<?='
+  body_script:
+    body_value|contains:
+      - '<script'
+      - 'javascript:'
+      - 'onerror='
+      - 'onload='
+  summary_script:
+    body_summary|contains:
+      - '<script'
+      - 'javascript:'
+      - 'onerror='
+      - 'onload='
+  body_iframe:
+    body_value|contains:
+      - '<iframe'
+      - '<object'
+      - '<embed'
+  body_obfuscated:
+    body_value|contains:
+      - 'eval(function(p,a,c,k,e,d)'
+      - 'document.write(unescape('
+      - 'String.fromCharCode(0x'
+      - 'atob('
+  condition: body_php or summary_php or body_script or summary_script or body_iframe or body_obfuscated
+falsepositives:
+  - Editors that embed maps, videos or analytics
+level: high
