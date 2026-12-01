@@ -1,0 +1,34 @@
+name: Magento 2 administrator created recently
+id: scenario-magento-recent-admin
+description: >
+  A Magento 2 backend account created in the last 30 days that holds a role
+  assignment in authorization_role.
+severity: HIGH
+tags:
+  - magento
+  - persistence
+  - attack.t1136.001
+tables:
+  admin_user: admin_user
+  admin_role: authorization_role
+mysql: |
+  SELECT u.user_id, u.username, u.email, u.created
+  FROM {admin_user} AS u
+  WHERE u.created >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+    AND EXISTS (
+      SELECT 1 FROM {admin_role} AS r WHERE r.user_id = u.user_id
+    )
+sqlite: |
+  SELECT u.user_id, u.username, u.email, u.created
+  FROM {admin_user} AS u
+  WHERE u.created >= datetime('now', '-30 days')
+    AND EXISTS (
+      SELECT 1 FROM {admin_role} AS r WHERE r.user_id = u.user_id
+    )
+postgresql: |
+  SELECT u.user_id, u.username, u.email, u.created
+  FROM {admin_user} AS u
+  WHERE u.created >= NOW() - INTERVAL '30 days'
+    AND EXISTS (
+      SELECT 1 FROM {admin_role} AS r WHERE r.user_id = u.user_id
+    )

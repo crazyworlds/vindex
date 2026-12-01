@@ -22,7 +22,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from vindex.config import SourceConfig, VindexSettings
+from vindex.config import SourceConfig, VindexSettings, standard_sources
 from vindex.exceptions import VindexError
 from vindex.ioc.feeds import (
     FEEDS,
@@ -50,6 +50,7 @@ IOC_PARSERS = (
     "plain_ip",
     "cidr",
     "mixed",
+    "hosts",
     "regex_list",
     "spamhaus_drop",
     "csv",
@@ -131,9 +132,20 @@ class UpdateRunner:
 
     # -- additional sources -------------------------------------------------
 
+    def sources(self) -> list[SourceConfig]:
+        """Configured sources: the standard public set plus user additions."""
+
+        merged: dict[str, SourceConfig] = {}
+        if self.settings.update.standard_sources:
+            for source in standard_sources():
+                merged[source.name] = source
+        for source in self.settings.update.sources:
+            merged[source.name] = source
+        return list(merged.values())
+
     def _update_sources(self) -> list[UpdateResult]:
         results: list[UpdateResult] = []
-        for source in self.settings.update.sources:
+        for source in self.sources():
             if not source.enabled:
                 continue
             try:

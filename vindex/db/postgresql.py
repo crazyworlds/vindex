@@ -31,6 +31,8 @@ class PostgresDatabase(AbstractDatabase):
     * Other: ``connect_timeout``, ``application_name``, ``passfile`` (pgpass)
     """
 
+    dialect = "postgresql"
+
     async def connect(
         self, uri: str | None = None, config: Any = None
     ) -> AbstractConnection:

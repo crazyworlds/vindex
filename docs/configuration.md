@@ -76,6 +76,7 @@ logging:
 | `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
 | `update` | Base rule URLs, extra Sigma/YARA/IOC sources, IOC feeds |
+| `scenarios` | Read-only SQL hunts for cross-table correlation (bundled + inline) |
 | `output` | Enabled output handlers (jsonl, sarif, console, table) |
 | `sigma_mapping` | Sigma field → column overrides and auto-discovery |
 | `logging` | Log level and format |
@@ -157,15 +158,19 @@ update:
   extra_rules_dir: rules/extra
   ioc_dir: iocs/feeds
   feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
+  # The standard public set (signature-base YARA and C2 IOCs, Trellix YARA,
+  # ESET YARA, Blocklist Project ransomware) is installed unless disabled.
+  standard_sources: true
+  # User sources are appended; a same-name entry overrides the standard one.
   sources:
     - name: signature-base
       kind: yara           # auto | sigma | yara | ioc
       url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
-      include: ["yara/**/*.yar"]   # fnmatch on archive paths
+      include: ["yara/*.yar", "yara/**/*.yar"]   # fnmatch on archive paths
     - name: signature-base-c2
       kind: ioc
       url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
-      parser: mixed        # auto | urls | domains | plain_ip | cidr | mixed | regex_list | csv | misp | stix
+      parser: mixed        # auto | urls | domains | plain_ip | cidr | mixed | hosts | regex_list | csv | misp | stix
       severity: HIGH
       tags: [apt]
 ```
@@ -183,3 +188,29 @@ update:
   `iocs.dirs` to use them during a scan.
 
 Always check the upstream license before redistributing downloaded rules.
+
+## Scenarios
+
+`scenarios` runs read-only SQL hunts after the table scan. Each scenario maps
+`{alias}` placeholders to table-name suffixes, so the same rule works with any
+CMS prefix (`wp_`, `jos_`, `salsta_`, …).
+
+```yaml
+scenarios:
+  enabled: true
+  dirs: ["packs/scenarios"]
+  limit: 500
+  inline:
+    - name: Weak admin email domain
+      severity: MEDIUM
+      tags: [custom]
+      tables:
+        users: users
+      query: |
+        SELECT id, email FROM {users} WHERE email LIKE '%@example.test'
+```
+
+`query` applies to every dialect; `mysql`, `postgresql` and `sqlite` override
+it per dialect. Only one `SELECT`/`WITH` statement is allowed: comments,
+semicolons and write/DDL/file keywords are rejected. `limit` caps returned rows.
+Use `vindex scenarios --check` to validate the queries.

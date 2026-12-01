@@ -74,15 +74,22 @@ update:
     - openphish
     # - urlhaus        # needs ABUSECH_AUTH_KEY
     # - threatfox      # needs ABUSECH_AUTH_KEY
-  sources: []
-  # Extra repositories and IOC lists. Check the upstream license before
-  # redistributing. `include` uses shell-style globs on archive paths.
+  # Public APT/IOC sources are installed by default: signature-base YARA and
+  # C2 IOCs (DRL 1.1), Trellix YARA (Apache-2.0), ESET YARA (BSD-2-Clause) and
+  # the Blocklist Project ransomware domains (Unlicense). Set
+  # `standard_sources: false` to disable them. Check each upstream license
+  # before redistributing.
+  standard_sources: true
+  #
+  # Extra repositories and IOC lists are appended under `sources`. A source
+  # with the same name overrides the standard one. `include` uses shell-style
+  # globs on archive paths.
   #
   # sources:
   #   - name: signature-base
   #     kind: yara
   #     url: "https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip"
-  #     include: ["yara/**/*.yar"]
+  #     include: ["yara/*.yar", "yara/**/*.yar"]
   #   - name: signature-base-c2
   #     kind: ioc
   #     url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt"
@@ -99,6 +106,24 @@ update:
   #     kind: sigma
   #     url: "https://intranet.example/rules.zip"
   #     include: ["**/*.yml"]
+
+scenarios:
+  # Read-only SQL hunts that correlate rows across tables (recent WordPress
+  # administrator, Joomla Super User, Magento admin, PrestaShop SuperAdmin,
+  # Moodle/Drupal admins). They run at the end of a scan and are skipped when
+  # their tables are missing.
+  enabled: true
+  dirs: ["packs/scenarios"]
+  limit: 500
+  inline: []
+  # inline:
+  #   - name: Admin with weak email domain
+  #     severity: HIGH
+  #     tags: [custom]
+  #     tables:
+  #       users: users
+  #     query: |
+  #       SELECT id, email FROM {users} WHERE email LIKE '%@example.test'
 
 output:
   handlers:

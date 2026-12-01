@@ -32,6 +32,8 @@ class MySQLDatabase(AbstractDatabase):
     * Driver: ``connect_timeout``, ``charset``, ``auth_plugin``
     """
 
+    dialect = "mysql"
+
     async def connect(
         self, uri: str | None = None, config: Any = None
     ) -> AbstractConnection:
@@ -138,6 +140,20 @@ class MySQLDatabase(AbstractDatabase):
                 offset=offset,
             )
             offset += len(raw_rows)
+
+    async def fetch_all(
+        self,
+        conn: AbstractConnection,
+        sql: str,
+        params: list[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        mysql_conn = conn._conn  # type: ignore[attr-defined]
+        normalized = sql.replace("?", "%s")
+        async with mysql_conn.cursor() as cursor:
+            await cursor.execute(normalized, params or [])
+            names = [description[0] for description in cursor.description or []]
+            rows = await cursor.fetchall()
+        return [dict(zip(names, row, strict=False)) for row in rows]
 
     @staticmethod
     def quote_identifier(name: str) -> str:

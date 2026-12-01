@@ -21,6 +21,8 @@ class SQLiteConnection(AbstractConnection):
 
 
 class SQLiteDatabase(AbstractDatabase):
+    dialect = "sqlite"
+
     async def connect(
         self, uri: str | None = None, config: Any = None
     ) -> AbstractConnection:
@@ -103,6 +105,17 @@ class SQLiteDatabase(AbstractDatabase):
                 offset=offset,
             )
             offset += len(rows)
+
+    async def fetch_all(
+        self,
+        conn: AbstractConnection,
+        sql: str,
+        params: list[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        sqlite_conn = conn._conn  # type: ignore[attr-defined]
+        cursor = await sqlite_conn.execute(sql, params or [])
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
 
     @staticmethod
     def quote_identifier(name: str) -> str:

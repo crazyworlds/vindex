@@ -22,6 +22,7 @@ from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
 from vindex.rules.updater import RuleUpdater
 from vindex.rules.yara_engine import YaraEngine
+from vindex.scenarios import ScenarioLoader, validate_query
 from vindex.updater import UpdateRunner
 
 app = typer.Typer(
@@ -283,6 +284,55 @@ def update_rules(
 
 
 @app.command()
+def scenarios(
+    config: Annotated[
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+    ] = None,
+    check: Annotated[
+        bool, typer.Option("--check", help="Validate every scenario query")
+    ] = False,
+) -> None:
+    """List the read-only SQL correlation scenarios and optionally validate them."""
+
+    try:
+        settings = load_config(config)
+        loaded = ScenarioLoader.load(settings)
+    except (OSError, ValueError, VindexError) as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1) from None
+
+    if not loaded:
+        console.print("[yellow]No scenarios configured.[/yellow]")
+        return
+
+    failures = 0
+    for scenario in loaded:
+        tables = ", ".join(f"{alias}={suffix}" for alias, suffix in scenario.tables.items())
+        console.print(
+            f"[bold]{scenario.name}[/bold] ({scenario.severity}) "
+            f"tables: {tables or '-'} source: {scenario.source or 'config'}"
+        )
+        if check:
+            queries = {
+                "query": scenario.query,
+                "mysql": scenario.mysql,
+                "postgresql": scenario.postgresql,
+                "sqlite": scenario.sqlite,
+            }
+            for dialect, sql in queries.items():
+                if not sql:
+                    continue
+                try:
+                    validate_query(sql)
+                except VindexError as exc:
+                    failures += 1
+                    console.print(f"  [red]{dialect}: {exc}[/red]")
+
+    if check and failures:
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def update(
     config: Annotated[
         str | None, typer.Option("--config", "-c", help="Config file (YAML)")
@@ -319,7 +369,8 @@ def update(
         )
         console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
         console.print(f"[bold]feeds[/bold] {', '.join(update_config.feeds) or '(none)'}")
-        for source in update_config.sources:
+        runner = UpdateRunner(settings)
+        for source in runner.sources():
             state = "on" if source.enabled else "off"
             console.print(
                 f"  [{state}] {source.name:20} {source.kind:6} {source.url}"

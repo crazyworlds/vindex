@@ -1,0 +1,28 @@
+name: Drupal 8+ administrator created recently
+id: scenario-drupal8-recent-admin
+description: >
+  A Drupal 8/9/10 account stored in users_field_data with the administrator
+  role (rid 3) created in the last 30 days.
+severity: HIGH
+tags:
+  - drupal
+  - persistence
+  - attack.t1136.001
+tables:
+  users_data: users_field_data
+  roles: users_roles
+mysql: |
+  SELECT u.uid AS user_id, u.name, u.mail AS email, u.created
+  FROM {users_data} AS u
+  JOIN {roles} AS r ON r.uid = u.uid
+  WHERE r.rid = 3 AND u.created >= UNIX_TIMESTAMP() - 2592000
+sqlite: |
+  SELECT u.uid AS user_id, u.name, u.mail AS email, u.created
+  FROM {users_data} AS u
+  JOIN {roles} AS r ON r.uid = u.uid
+  WHERE r.rid = 3 AND u.created >= strftime('%s', 'now') - 2592000
+postgresql: |
+  SELECT u.uid AS user_id, u.name, u.mail AS email, u.created
+  FROM {users_data} AS u
+  JOIN {roles} AS r ON r.uid = u.uid
+  WHERE r.rid = 3 AND u.created >= EXTRACT(EPOCH FROM NOW()) - 2592000

@@ -456,6 +456,25 @@ def _parse_regex_list(text: str, spec: FeedSpec) -> list[IOCEntry]:
     return entries
 
 
+def _parse_hosts(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    """Hosts-style blocklists: ``0.0.0.0 evil.example`` (or 127.0.0.1)."""
+
+    entries: list[IOCEntry] = []
+    for line in _data_lines(text):
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in ("0.0.0.0", "127.0.0.1", "::", "::1"):
+            token = parts[1]
+        else:
+            token = line.split(";")[0].strip()
+        ioc_type = _classify_token(token)
+        if ioc_type is None:
+            continue
+        entry = _entry(spec, ioc_type, token)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
 def _parse_ioc_csv(text: str, spec: FeedSpec) -> list[IOCEntry]:
     entries: list[IOCEntry] = []
     reader = csv.DictReader(io.StringIO(text))
@@ -493,6 +512,7 @@ _PARSERS: dict[str, Callable[[str, FeedSpec], list[IOCEntry]]] = {
     "domains": _parse_plain_domains,
     "cidr": _parse_plain_cidr,
     "mixed": _parse_mixed,
+    "hosts": _parse_hosts,
     "regex_list": _parse_regex_list,
     "csv": _parse_ioc_csv,
 }

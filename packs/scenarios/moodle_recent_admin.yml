@@ -1,0 +1,28 @@
+name: Moodle site administrator created recently
+id: scenario-moodle-recent-admin
+description: >
+  A Moodle account listed in the siteadmins configuration and created in the
+  last 30 days. Uses the siteadmins list because Moodle role ids are custom.
+severity: HIGH
+tags:
+  - moodle
+  - persistence
+  - attack.t1136.001
+tables:
+  users: user
+  config: config
+mysql: |
+  SELECT u.id AS user_id, u.username, u.email, FROM_UNIXTIME(u.timecreated) AS created
+  FROM {users} AS u
+  WHERE FIND_IN_SET(u.id, (SELECT value FROM {config} WHERE name = 'siteadmins')) > 0
+    AND u.timecreated >= UNIX_TIMESTAMP() - 2592000
+sqlite: |
+  SELECT u.id AS user_id, u.username, u.email, datetime(u.timecreated, 'unixepoch') AS created
+  FROM {users} AS u
+  WHERE ',' || (SELECT value FROM {config} WHERE name = 'siteadmins') || ',' LIKE '%,' || u.id || ',%'
+    AND u.timecreated >= strftime('%s', 'now') - 2592000
+postgresql: |
+  SELECT u.id AS user_id, u.username, u.email, to_timestamp(u.timecreated) AS created
+  FROM {users} AS u
+  WHERE (SELECT value FROM {config} WHERE name = 'siteadmins') LIKE '%,' || u.id || ',%'
+    AND u.timecreated >= EXTRACT(EPOCH FROM NOW()) - 2592000

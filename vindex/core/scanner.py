@@ -25,6 +25,7 @@ from vindex.rules.python_engine import PythonEngine
 from vindex.rules.registry import RuleRegistry, discover_rule_files
 from vindex.rules.sigma_engine import SigmaEngine
 from vindex.rules.yara_engine import YaraEngine
+from vindex.scenarios import ScenarioEngine, ScenarioLoader
 from vindex.utils.mapping import SigmaFieldMapper
 
 
@@ -401,6 +402,34 @@ class Scanner:
 
     # -- orchestration -------------------------------------------------------
 
+    async def run_scenarios(self, tables: list[str]) -> list[ScanResult]:
+        """Run the configured correlation scenarios and emit their findings."""
+
+        if self.database is None or self.connection is None:
+            return []
+
+        scenarios = ScenarioLoader.load(self.settings)
+        if not scenarios:
+            return []
+
+        engine = ScenarioEngine(self.database, default_limit=self.settings.scenarios.limit)
+        results: list[ScanResult] = []
+        for scenario in scenarios:
+            outcome = await engine.run(self.connection, scenario, tables)
+            if outcome.rows == 0 and not outcome.matches and not outcome.error:
+                continue
+            result = ScanResult(
+                table=f"scenario:{scenario.name}",
+                schema=None,
+                rows_scanned=outcome.rows,
+                matches=outcome.matches,
+                errors=[outcome.error] if outcome.error else [],
+            )
+            for match in outcome.matches:
+                await self._emit(match)
+            results.append(result)
+        return results
+
     async def scan(self) -> list[ScanResult]:
         """Run the full scan across all discovered tables."""
 
@@ -442,6 +471,11 @@ class Scanner:
                     )
                 else:
                     results.append(item)
+
+            if self.settings.scenarios.enabled:
+                results.extend(
+                    await self.run_scenarios([spec.name for spec in specs])
+                )
 
             for handler in self.output_handlers:
                 handler.finalize()

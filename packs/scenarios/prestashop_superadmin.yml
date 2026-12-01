@@ -1,0 +1,17 @@
+name: PrestaShop SuperAdmin employee
+id: scenario-prestashop-superadmin
+description: >
+  Active PrestaShop employees with profile id 1 (SuperAdmin). Unexpected rows
+  usually mean a backdoor account.
+severity: HIGH
+tags:
+  - prestashop
+  - persistence
+  - attack.t1078.003
+tables:
+  employee: employee
+query: |
+  SELECT e.id_employee AS user_id, e.email, e.firstname, e.lastname,
+         e.last_passwd_gen AS last_password_change
+  FROM {employee} AS e
+  WHERE e.id_profile = 1 AND e.active = 1

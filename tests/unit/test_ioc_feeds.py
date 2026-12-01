@@ -174,3 +174,15 @@ def test_regex_list_parser():
     entries = parse_feed_for_parser("regex_list", FILENAME_RULES)
     assert len(entries) == 2
     assert all(entry.type == IOCType.REGEX for entry in entries)
+
+
+HOSTS = """# blocklist
+0.0.0.0 evil.example
+127.0.0.1 bad.example
+"""
+
+
+def test_hosts_parser_reads_blocklist_format():
+    entries = parse_feed_for_parser("hosts", HOSTS)
+    values = {entry.value for entry in entries}
+    assert values == {"evil.example", "bad.example"}

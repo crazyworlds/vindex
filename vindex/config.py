@@ -130,6 +130,53 @@ class SourceConfig(BaseModel):
     enabled: bool = True
 
 
+def standard_sources() -> list[SourceConfig]:
+    """Public, well-known APT/YARA/IOC sources installed by default.
+
+    Licenses differ per upstream: YARA-Rules (GPL-2.0) is the base archive,
+    signature-base uses the Detection Rule License 1.1, Trellix Yara-Rules is
+    Apache-2.0, ESET malware-ioc is BSD-2-Clause and the Blocklist Project is
+    Unlicense. Check them before redistributing the downloaded files.
+    """
+
+    return [
+        SourceConfig(
+            name="signature-base",
+            kind="yara",
+            url="https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip",
+            include=["yara/*.yar", "yara/**/*.yar"],
+        ),
+        SourceConfig(
+            name="signature-base-c2",
+            kind="ioc",
+            url="https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt",
+            parser="mixed",
+            tags=["apt", "c2"],
+            severity="HIGH",
+        ),
+        SourceConfig(
+            name="trellix-yara",
+            kind="yara",
+            url="https://github.com/advanced-threat-research/Yara-Rules/archive/refs/heads/master.zip",
+            include=["**/*.yar"],
+        ),
+        SourceConfig(
+            name="eset-yara",
+            kind="yara",
+            url="https://github.com/eset/malware-ioc/archive/refs/heads/master.zip",
+            include=["**/*.yar"],
+        ),
+        SourceConfig(
+            name="blocklistproject-ransomware",
+            kind="ioc",
+            url="https://raw.githubusercontent.com/blocklistproject/Lists/master/ransomware.txt",
+            parser="hosts",
+            tags=["ransomware", "blocklist"],
+            severity="HIGH",
+        ),
+    ]
+
+
 class UpdateConfig(BaseModel):
     """Settings for ``vindex update``: base sets, extra sources and IOC feeds."""
 
@@ -149,7 +196,32 @@ class UpdateConfig(BaseModel):
             "openphish",
         ]
     )
+    standard_sources: bool = True
     sources: list[SourceConfig] = Field(default_factory=list)
+
+
+class ScenarioConfig(BaseModel):
+    """A read-only SQL hunt that correlates rows across tables."""
+
+    name: str
+    description: str = ""
+    severity: str = "MEDIUM"
+    tags: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    tables: dict[str, str] = Field(default_factory=dict)
+    query: str | None = None
+    mysql: str | None = None
+    postgresql: str | None = None
+    sqlite: str | None = None
+    limit: int = 500
+    source: str = ""
+
+
+class ScenariosConfig(BaseModel):
+    enabled: bool = True
+    dirs: list[str] = Field(default_factory=lambda: ["packs/scenarios"])
+    inline: list[ScenarioConfig] = Field(default_factory=list)
+    limit: int = 500
 
 
 class VindexSettings(BaseSettings):
@@ -160,6 +232,7 @@ class VindexSettings(BaseSettings):
     rules: RulesConfig = Field(default_factory=RulesConfig)
     iocs: IOCConfig = Field(default_factory=IOCConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
+    scenarios: ScenariosConfig = Field(default_factory=ScenariosConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     sigma_mapping: SigmaMappingConfig = Field(default_factory=SigmaMappingConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)

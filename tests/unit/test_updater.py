@@ -18,6 +18,7 @@ def _settings(tmp_path: Path, sources: list[dict]) -> VindexSettings:
                 "extra_rules_dir": str(tmp_path / "rules" / "extra"),
                 "ioc_dir": str(tmp_path / "iocs" / "feeds"),
                 "feeds": [],
+                "standard_sources": False,
                 "sources": sources,
             }
         }
@@ -177,3 +178,27 @@ def test_unknown_kind_is_reported(tmp_path):
     result = UpdateRunner(settings).run(only="sources")[0]
     assert not result.ok
     assert "Cannot infer" in (result.error or "")
+
+
+def test_standard_sources_are_configured_by_default(tmp_path):
+    settings = VindexSettings.model_validate({"update": {}})
+    names = {source.name for source in UpdateRunner(settings).sources()}
+    assert {"signature-base", "signature-base-c2", "trellix-yara", "eset-yara"} <= names
+
+
+def test_user_sources_extend_and_override_standard_set(tmp_path):
+    settings = VindexSettings.model_validate(
+        {
+            "update": {
+                "feeds": [],
+                "sources": [
+                    {"name": "internal", "kind": "sigma", "url": "https://x.test/a.zip"},
+                    {"name": "eset-yara", "kind": "yara", "url": "https://x.test/custom.zip"},
+                ],
+            }
+        }
+    )
+    sources = {source.name: source for source in UpdateRunner(settings).sources()}
+    assert "signature-base" in sources
+    assert "internal" in sources
+    assert sources["eset-yara"].url == "https://x.test/custom.zip"

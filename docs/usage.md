@@ -48,19 +48,22 @@ vindex update --only feeds
 vindex update --list
 ```
 
-`vindex update` refreshes the official YARA and SigmaHQ archives, every
-repository/IOC list declared under `update.sources`, and the feeds listed under
-`update.feeds`. Extra rules land in `rules/extra/sigma/<name>` or
+`vindex update` refreshes the official YARA and SigmaHQ archives, the standard
+public APT/IOC set (signature-base, Trellix, ESET, Blocklist Project), every
+additional repository/IOC list declared under `update.sources`, and the feeds
+listed under `update.feeds`. Set `standard_sources: false` to skip the built-in
+set; user sources are appended and a same-name entry overrides a standard one. Extra rules land in `rules/extra/sigma/<name>` or
 `rules/extra/yara/<name>`; IOC sources become one CSV per source in
 `iocs/feeds/`.
 
 ```yaml
 update:
+  standard_sources: true
   sources:
     - name: signature-base
       kind: yara
       url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
-      include: ["yara/**/*.yar"]
+      include: ["yara/*.yar", "yara/**/*.yar"]
     - name: signature-base-c2
       kind: ioc
       url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
@@ -72,7 +75,7 @@ update:
 
 `kind: auto` infers sigma/yara/ioc from the URL; archives need `kind` when the
 URL does not contain "sigma"/"yara". IOC parsers: `auto`, `urls`, `domains`,
-`plain_ip`, `cidr`, `mixed`, `regex_list`, `csv`, `misp`, `stix`.
+`plain_ip`, `cidr`, `mixed`, `hosts`, `regex_list`, `csv`, `misp`, `stix`.
 
 ## Update rules from upstream
 
@@ -121,6 +124,20 @@ rules:
 Use `sigma_mode: memory` when a pack rule cannot be translated to SQL; the
 push-down optimiser only engages when every active Sigma rule is translatable.
 See `packs/README.md` for the rule catalog and false-positive guidance.
+
+## Correlation scenarios
+
+Scenarios are read-only SQL joins executed after the table scan. The bundled
+ones cover recent administrator accounts for WordPress, Joomla, Magento 2,
+PrestaShop, Moodle and Drupal 7/8+:
+
+```bash
+vindex scenarios --config config.yaml        # list active scenarios
+vindex scenarios --config config.yaml --check  # validate SQL
+```
+
+Custom scenarios go in a directory listed under `scenarios.dirs` or inline in
+the configuration. See `docs/configuration.md` for the full shape.
 
 ## Scan a database
 

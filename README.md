@@ -21,8 +21,9 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
 | IOCs | CSV, MISP JSON, STIX2 bundles; exact hashes, IP/CIDR in text, Aho-Corasick substring matching |
 | IOC feeds | `vindex update-iocs` pulls URLhaus, ThreatFox, TweetFeed, C2IntelFeeds, ET, Spamhaus, OpenPhish and normalises them |
-| Rule updates | `vindex update-rules` downloads the official *YARA-Rules* and *SigmaHQ* rule sets |
-| Detection packs | `packs/` ships curated database post-exploitation rules (Joomla/JCE, WordPress, Drupal, generic) |
+| Rule updates | `vindex update` refreshes the official *YARA-Rules* and *SigmaHQ* sets, standard APT/IOC sources and IOC feeds in one run |
+| Detection packs | `packs/` ships curated database post-exploitation rules (Joomla/JCE, WordPress, Drupal, Magento, PrestaShop, Moodle, phpMyAdmin, web logs, generic) |
+| Correlation | Read-only SQL scenarios join tables (recent WordPress/Joomla/Magento/PrestaShop/Moodle/Drupal admins), with custom inline or YAML hunts |
 | Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
 | Output | JSONL, SARIF 2.1.0, console and results-table writers, combinable |
@@ -146,6 +147,7 @@ output:
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update-rules` | Download official YARA / Sigma rule sets |
 | `vindex update` | Update base rule sets, configured extra sources and IOC feeds |
+| `vindex scenarios` | List correlation scenarios (`--check` validates their SQL) |
 | `vindex update-iocs` | Download and normalise public IOC feeds |
 | `vindex list-scans` | List or clear resumable checkpoints |
 | `vindex init-config` | Write a starter configuration file |
@@ -319,6 +321,32 @@ iocs:
 Rules whose columns are missing from a table do not match, so a full database
 scan is safe. See `packs/README.md` for the full catalog, false-positive notes
 and the interpretation guidance.
+
+### Correlation scenarios
+
+`packs/scenarios/` contains read-only SQL joins for questions a per-row rule
+cannot answer, such as "which WordPress administrator was created in the last
+30 days?" (``wp_users`` joined with ``wp_usermeta``) or "which Joomla account is
+in Super Users?" (``users`` joined with ``user_usergroup_map``). Table aliases
+match any prefix, so the same scenario works with ``wp_``, ``jos_`` or a custom
+prefix. Custom hunts can be inline in the configuration or dropped in
+``scenarios.dirs``:
+
+```yaml
+scenarios:
+  enabled: true
+  dirs: ["packs/scenarios"]
+  inline:
+    - name: Admin with external email
+      severity: HIGH
+      tables:
+        users: users
+      query: |
+        SELECT id, email FROM {users} WHERE email LIKE '%@example.test'
+```
+
+Only a single ``SELECT``/``WITH`` statement is accepted, and write/DDL/file
+keywords are rejected. A scenario whose tables are missing is skipped.
 
 ### IOC feeds
 

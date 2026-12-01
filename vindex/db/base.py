@@ -49,6 +49,15 @@ class AbstractDatabase(ABC):
     ) -> AsyncIterator[RowBatch]: ...
 
     @abstractmethod
+    async def fetch_all(
+        self,
+        conn: AbstractConnection,
+        sql: str,
+        params: list[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run a read-only query and return rows as dictionaries."""
+
+    @abstractmethod
     def quote_identifier(self, name: str) -> str:
         """Quote a SQL identifier for this vendor."""
 

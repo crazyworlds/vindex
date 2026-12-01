@@ -138,6 +138,56 @@ hash_sha256,d2b...abc,threat_feed_1,mware,HIGH,"{}"
 domain,evil-c2.com,threat_feed_1,c2,CRITICAL,"{}"
 ```
 
+## SQL correlation scenarios
+
+The per-row engines see one row of one table at a time, so they cannot answer
+questions that need a JOIN. A scenario is a read-only query, with one variant
+per dialect and a mapping from aliases to table-name suffixes:
+
+```yaml
+scenarios:
+  enabled: true
+  dirs: ["packs/scenarios"]
+  limit: 500
+  inline:
+    - name: Administrator created recently
+      severity: HIGH
+      tags: [custom, persistence]
+      tables:
+        users: users
+        usermeta: usermeta
+      mysql: |
+        SELECT u.ID, u.user_login
+        FROM {users} AS u
+        JOIN {usermeta} AS m ON m.user_id = u.ID
+        WHERE m.meta_key = 'wp_capabilities'
+          AND m.meta_value LIKE '%administrator%'
+          AND u.user_registered >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+```
+
+`tables` maps each `{alias}` placeholder to a suffix. On discovery, `users`
+matches `wp_users`, `jos_users` or `salsta_users`; the shortest match wins and
+equally specific candidates are reported as ambiguous instead of guessed. The
+query may be `query` (all dialects) or `mysql`/`postgresql`/`sqlite`.
+Only one `SELECT`/`WITH` statement is accepted; comments, semicolons and
+write/DDL/file keywords (`INTO`, `LOAD_FILE`, `COPY`, `SET`, …) are rejected,
+and the connector runs the statement without autocommit writes. A scenario
+whose tables are missing is skipped silently.
+
+Bundled scenarios in `packs/scenarios/`:
+
+| Scenario | Tables |
+|---|---|
+| WordPress administrator registered recently | `*_users` + `*_usermeta` |
+| Joomla Super User registered recently | `*_users` + `*_user_usergroup_map` |
+| Magento 2 administrator created recently | `admin_user` + `authorization_role` |
+| PrestaShop SuperAdmin employee | `employee` |
+| Moodle site administrator created recently | `user` + `config` |
+| Drupal 7 administrator created recently | `users` + `users_roles` |
+| Drupal 8+ administrator created recently | `users_field_data` + `users_roles` |
+
+Use `vindex scenarios --check` to validate custom queries before a scan.
+
 ## Bundled post-exploitation packs
 
 `packs/` contains curated rules for database contents: Joomla/JCE
@@ -180,7 +230,7 @@ update:
     - name: signature-base
       kind: yara
       url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
-      include: ["yara/**/*.yar"]
+      include: ["yara/*.yar", "yara/**/*.yar"]
     - name: signature-base-c2
       kind: ioc
       url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt

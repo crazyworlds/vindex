@@ -34,6 +34,25 @@ required. Rules use only the Sigma subset supported by Vindex (see
 | web-logs | `web_exploit_attempts.yml` | Sigma | high | Log4Shell, traversal, SQLi, webshell and `.env`/`.git` probes in log tables |
 | web-logs | `web_scanner_user_agents.yml` | Sigma | low | sqlmap, nikto, nuclei, wpscan and other scanners |
 
+## SQL scenarios
+
+`packs/scenarios/` contains read-only SQL joins for cross-table questions that
+per-row rules cannot answer:
+
+| Scenario | Detects |
+|---|---|
+| `wordpress_recent_admin.yml` | administrator account registered in the last 30 days |
+| `joomla_recent_superuser.yml` | account added to Super Users (group 8) in the last 30 days |
+| `magento_recent_admin.yml` | Magento 2 admin account created in the last 30 days |
+| `prestashop_superadmin.yml` | active employee with profile 1 (SuperAdmin) |
+| `moodle_recent_admin.yml` | site administrator created in the last 30 days |
+| `drupal7_recent_admin.yml` | Drupal 7 administrator (rid 3) created in the last 30 days |
+| `drupal8_recent_admin.yml` | Drupal 8+ administrator created in the last 30 days |
+
+They run automatically when `scenarios.enabled` is true and `scenarios.dirs`
+includes `packs/scenarios` (the default). Use `vindex scenarios --check` to
+validate edits and `scenarios.inline` for site-specific hunts.
+
 ## Usage
 
 Point the scanner at the whole pack (or a subset):
@@ -92,8 +111,9 @@ every active Sigma rule is translatable, and these rules are not.
 
 ## Additional sources
 
-Extra Sigma/YARA repositories and IOC lists are declared under `update.sources`
-and installed by `vindex update`:
+`vindex update` installs a standard public set by default: signature-base YARA
+and C2 IOCs, Trellix YARA, ESET YARA and Blocklist Project ransomware domains.
+Extra Sigma/YARA repositories and IOC lists can be added under `update.sources`:
 
 ```yaml
 update:
@@ -103,7 +123,7 @@ update:
     - name: signature-base
       kind: yara
       url: https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip
-      include: ["yara/**/*.yar"]
+      include: ["yara/*.yar", "yara/**/*.yar"]
     - name: signature-base-c2
       kind: ioc
       url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
@@ -121,7 +141,7 @@ iocs:
 ```
 
 IOC parsers: `auto`, `urls`, `domains`, `plain_ip`, `cidr`, `mixed`,
-`regex_list`, `csv`, `misp`, `stix`, plus the feed-specific parsers. `mixed`
+`hosts`, `regex_list`, `csv`, `misp`, `stix`, plus the feed-specific parsers. `mixed`
 classifies each line (domain, IP, CIDR, URL, hash), which fits lists such as
 signature-base. Check the license of every source before redistributing it.
 
