@@ -136,17 +136,26 @@ class PostgresDatabase(AbstractDatabase):
         columns: list[str] | None = None,
         schema: str | None = None,
         checkpoint: Any | None = None,
+        where: str | None = None,
+        params: list[Any] | None = None,
     ) -> AsyncIterator[RowBatch]:
         postgres_conn = conn._conn  # type: ignore[attr-defined]
         qualified = f'"{schema}"."{table}"' if schema else f'"{table}"'
         column_list = ", ".join(f'"{c}"' for c in columns) if columns else "*"
         offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
+        where_sql = f" WHERE {where}" if where else ""
+        # Placeholders are positional: rewrite the translated "?" markers to $n.
+        base_params = list(params or [])
+        limit_index = len(base_params) + 1
+        offset_index = len(base_params) + 2
+        rewritten = _rewrite_placeholders(where_sql, len(base_params)) if where_sql else ""
 
         while True:
             try:
                 rows = await postgres_conn.fetch(
-                    f"SELECT {column_list} FROM {qualified} "
-                    "ORDER BY ctid LIMIT $1 OFFSET $2",
+                    f"SELECT {column_list} FROM {qualified}{rewritten} "
+                    f"ORDER BY ctid LIMIT ${limit_index} OFFSET ${offset_index}",
+                    *base_params,
                     batch_size,
                     offset,
                 )
@@ -162,6 +171,10 @@ class PostgresDatabase(AbstractDatabase):
             )
             offset += len(rows)
 
+    @staticmethod
+    def quote_identifier(name: str) -> str:
+        return '"' + name.replace('"', '""') + '"'
+
     async def estimate_row_count(
         self, conn: AbstractConnection, table: str, schema: str | None
     ) -> int:
@@ -169,3 +182,17 @@ class PostgresDatabase(AbstractDatabase):
         qualified = f'"{schema}"."{table}"' if schema else f'"{table}"'
         value = await postgres_conn.fetchval(f"SELECT count(*) FROM {qualified}")
         return int(value or 0)
+
+
+def _rewrite_placeholders(sql: str, start_index: int) -> str:
+    """Convert ``?`` placeholders to PostgreSQL ``$n`` positional markers."""
+
+    result: list[str] = []
+    index = start_index
+    for char in sql:
+        if char == "?":
+            index += 1
+            result.append(f"${index}")
+        else:
+            result.append(char)
+    return "".join(result)

@@ -69,7 +69,7 @@ logging:
 |---------|---------|
 | `database` | Connection URI or structured DB config (SQLite, MySQL, PostgreSQL) |
 | `scan` | Table selection, batching, parallelism, YARA limits |
-| `rules` | Rule directories per engine, Sigma mode, cache dir |
+| `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
 | `output` | Enabled output handlers (jsonl, sarif, console, table) |
 | `sigma_mapping` | Sigma field → column overrides and auto-discovery |

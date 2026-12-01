@@ -72,17 +72,20 @@ class SQLiteDatabase(AbstractDatabase):
         columns: list[str] | None = None,
         schema: str | None = None,
         checkpoint: Any | None = None,
+        where: str | None = None,
+        params: list[Any] | None = None,
     ) -> AsyncIterator[RowBatch]:
         sqlite_conn = conn._conn  # type: ignore[attr-defined]
         col_list = ", ".join(columns) if columns else "*"
         offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
+        where_sql = f" WHERE {where}" if where else ""
         use_rowid = True
         while True:
             order_by = " ORDER BY rowid" if use_rowid else ""
             try:
                 cursor = await sqlite_conn.execute(
-                    f'SELECT {col_list} FROM "{table}"{order_by} LIMIT ? OFFSET ?',
-                    (batch_size, offset),
+                    f'SELECT {col_list} FROM "{table}"{where_sql}{order_by} LIMIT ? OFFSET ?',
+                    [*(params or []), batch_size, offset],
                 )
             except sqlite3.OperationalError:
                 # WITHOUT ROWID tables have no rowid; fall back to natural order.
@@ -98,6 +101,10 @@ class SQLiteDatabase(AbstractDatabase):
                 offset=offset,
             )
             offset += len(rows)
+
+    @staticmethod
+    def quote_identifier(name: str) -> str:
+        return '"' + name.replace('"', '""') + '"'
 
     async def estimate_row_count(
         self, conn: AbstractConnection, table: str, schema: str | None

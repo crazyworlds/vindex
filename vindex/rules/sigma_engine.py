@@ -202,6 +202,267 @@ class SigmaEngine(AbstractRuleEngine):
                     view[field] = row[segment]
         return view
 
+    # -- SQL push-down -------------------------------------------------------
+
+    def to_sql(
+        self,
+        detection: dict[str, Any],
+        columns: list[str],
+        quote: Callable[[str], str],
+        source: str = "inline",
+    ) -> tuple[str, list[Any]] | None:
+        """Translate a Sigma detection into a parameterised SQL WHERE clause.
+
+        Returns ``(sql, params)`` or ``None`` when the rule uses a construct
+        that cannot be expressed safely in SQL (for example ``|re``). Callers
+        must treat the result as a *superset* filter: matches are always
+        re-verified in memory.
+        """
+
+        condition = detection.get("condition")
+        selections: dict[str, tuple[str, list[Any]]] = {}
+
+        for name, value in detection.items():
+            if name in ("condition", "timeframe"):
+                continue
+            translated = self._selection_sql(value, columns, quote)
+            if translated is None:
+                return None
+            selections[name] = translated
+
+        if not selections:
+            return None
+
+        if condition is None:
+            clauses = [f"({sql})" for sql, _ in selections.values()]
+            params: list[Any] = []
+            for _, selection_params in selections.values():
+                params.extend(selection_params)
+            return " OR ".join(clauses), params
+
+        if not isinstance(condition, str):
+            return None
+
+        tokens = condition.replace("(", " ( ").replace(")", " ) ").split()
+        try:
+            translated_condition = self._condition_sql(tokens, 0, selections)
+        except (IndexError, RuleError):
+            return None
+        if translated_condition is None:
+            return None
+
+        # _condition_sql returns ((sql, params), position).
+        node, _position = translated_condition
+        sql, params = node
+        return sql, params
+
+    def _condition_sql(
+        self, tokens: list[str], pos: int, selections: dict[str, tuple[str, list[Any]]]
+    ) -> tuple[tuple[str, list[Any]], int] | None:
+        return self._sql_parse_or(tokens, pos, selections)
+
+    def _sql_parse_or(
+        self, tokens: list[str], pos: int, selections: dict[str, tuple[str, list[Any]]]
+    ) -> tuple[tuple[str, list[Any]], int] | None:
+        left = self._sql_parse_and(tokens, pos, selections)
+        if left is None:
+            return None
+        node, pos = left
+        while pos < len(tokens) and tokens[pos].lower() == "or":
+            right = self._sql_parse_and(tokens, pos + 1, selections)
+            if right is None:
+                return None
+            other, pos = right
+            node = (f"({node[0]} OR {other[0]})", [*node[1], *other[1]])
+        return node, pos
+
+    def _sql_parse_and(
+        self, tokens: list[str], pos: int, selections: dict[str, tuple[str, list[Any]]]
+    ) -> tuple[tuple[str, list[Any]], int] | None:
+        left = self._sql_parse_unary(tokens, pos, selections)
+        if left is None:
+            return None
+        node, pos = left
+        while pos < len(tokens) and tokens[pos].lower() == "and":
+            right = self._sql_parse_unary(tokens, pos + 1, selections)
+            if right is None:
+                return None
+            other, pos = right
+            node = (f"({node[0]} AND {other[0]})", [*node[1], *other[1]])
+        return node, pos
+
+    def _sql_parse_unary(
+        self, tokens: list[str], pos: int, selections: dict[str, tuple[str, list[Any]]]
+    ) -> tuple[tuple[str, list[Any]], int] | None:
+        if pos >= len(tokens):
+            return None
+        token = tokens[pos]
+        if token == "(":
+            inner = self._sql_parse_or(tokens, pos + 1, selections)
+            if inner is None:
+                return None
+            node, pos = inner
+            if pos < len(tokens) and tokens[pos] == ")":
+                return node, pos + 1
+            return None
+        if token.lower() == "not":
+            inner = self._sql_parse_unary(tokens, pos + 1, selections)
+            if inner is None:
+                return None
+            node, pos = inner
+            return (f"(NOT ({node[0]}))", node[1]), pos
+        return self._sql_parse_identifier(tokens, pos, selections)
+
+    def _sql_parse_identifier(
+        self, tokens: list[str], pos: int, selections: dict[str, tuple[str, list[Any]]]
+    ) -> tuple[tuple[str, list[Any]], int] | None:
+        token = tokens[pos]
+        lowered = token.lower()
+        is_quantifier = (
+            lowered in ("1", "any", "all")
+            and pos + 2 < len(tokens)
+            and tokens[pos + 1].lower() == "of"
+        )
+        if is_quantifier:
+            names = _expand_target(tokens[pos + 2], selections)
+            if not names:
+                return None
+            nodes = [selections[name] for name in names]
+            if lowered in ("1", "any"):
+                sql = " OR ".join(f"({n[0]})" for n in nodes)
+            else:
+                sql = " AND ".join(f"({n[0]})" for n in nodes)
+            params: list[Any] = []
+            for n in nodes:
+                params.extend(n[1])
+            return (f"({sql})", params), pos + 3
+        if token not in selections:
+            return None
+        return selections[token], pos + 1
+
+    def _selection_sql(
+        self,
+        selection: Any,
+        columns: list[str],
+        quote: Callable[[str], str],
+    ) -> tuple[str, list[Any]] | None:
+        if isinstance(selection, list):
+            nodes = [self._selection_sql(item, columns, quote) for item in selection]
+            if any(node is None for node in nodes):
+                return None
+            sql = " OR ".join(f"({node[0]})" for node in nodes if node)  # type: ignore[index]
+            params: list[Any] = []
+            for node in nodes:
+                if node:
+                    params.extend(node[1])
+            return f"({sql})", params
+
+        if not isinstance(selection, dict):
+            return None
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        for raw_key, raw_value in selection.items():
+            field, modifiers = self._split_modifiers(str(raw_key))
+            column = self._resolve_column(field, columns)
+            if column is None:
+                return None
+            translated = self._field_sql(column, modifiers, raw_value, quote)
+            if translated is None:
+                return None
+            clause, field_params = translated
+            clauses.append(clause)
+            params.extend(field_params)
+
+        if not clauses:
+            return None
+        if len(clauses) == 1:
+            return clauses[0], params
+        return " AND ".join(f"({c})" for c in clauses), params
+
+    def _field_sql(
+        self,
+        column: str,
+        modifiers: list[str],
+        value: Any,
+        quote: Callable[[str], str],
+    ) -> tuple[str, list[Any]] | None:
+        if "re" in modifiers:
+            return None  # regex syntax differs across engines: memory only
+
+        match_all = "all" in modifiers
+        modifiers = [m for m in modifiers if m != "all"]
+        values = value if isinstance(value, list) else [value]
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        quoted = quote(column)
+
+        for item in values:
+            translated = self._value_sql(quoted, modifiers, item)
+            if translated is None:
+                return None
+            clauses.append(translated[0])
+            params.extend(translated[1])
+
+        if not clauses:
+            return None
+        if len(clauses) == 1:
+            return clauses[0], params
+        joiner = " AND " if match_all else " OR "
+        return joiner.join(f"({c})" for c in clauses), params
+
+    def _value_sql(
+        self,
+        quoted_column: str,
+        modifiers: list[str],
+        value: Any,
+    ) -> tuple[str, list[Any]] | None:
+        if "base64" in modifiers:
+            if not isinstance(value, str):
+                return None
+            encoded = base64.b64encode(value.encode()).decode()
+            return f"{quoted_column} = ?", [encoded]
+
+        literal = str(value)
+        contains = "contains" in modifiers
+        startswith = "startswith" in modifiers
+        endswith = "endswith" in modifiers
+        has_wildcard = "*" in literal or "?" in literal
+
+        if has_wildcard and not (contains or startswith or endswith):
+            return f"{quoted_column} LIKE ? ESCAPE '!'", [_glob_to_like(literal)]
+
+        escaped = _escape_like(literal)
+        if contains and startswith and endswith:
+            return f"{quoted_column} = ?", [literal]
+        if contains:
+            return f"{quoted_column} LIKE ? ESCAPE '!'", [f"%{escaped}%"]
+        if startswith:
+            return f"{quoted_column} LIKE ? ESCAPE '!'", [f"{escaped}%"]
+        if endswith:
+            return f"{quoted_column} LIKE ? ESCAPE '!'", [f"%{escaped}"]
+
+        return f"{quoted_column} = ?", [_sql_scalar(literal)]
+
+    def _resolve_column(self, field: str, columns: list[str]) -> str | None:
+        """Resolve a Sigma field to an existing database column."""
+
+        mapped = self._field_map.get(field)
+        if mapped:
+            if mapped in columns:
+                return mapped
+            segment = mapped.rsplit(".", 1)[-1]
+            if segment in columns:
+                return segment
+        if field in columns:
+            return field
+        lowered = field.lower()
+        for column in columns:
+            if column.lower() == lowered:
+                return column
+        return None
+
     # -- detection compilation ----------------------------------------------
 
     def _build_predicate(self, detection: dict[str, Any], source: str) -> Predicate:
@@ -455,6 +716,30 @@ def _glob_to_regex(pattern: str) -> str:
         else:
             parts.append(re.escape(char))
     return "".join(parts)
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE metacharacters with a vendor-neutral escape character."""
+
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def _glob_to_like(pattern: str) -> str:
+    """Convert Sigma ``*``/``?`` wildcards into a LIKE pattern."""
+
+    return _escape_like(pattern).replace("*", "%").replace("?", "_")
+
+
+def _sql_scalar(value: str) -> Any:
+    """Pass numeric-looking literals as numbers so numeric columns compare."""
+
+    try:
+        return int(value)
+    except ValueError:
+        try:
+            return float(value)
+        except ValueError:
+            return value
 
 
 def _expand_target(target: str, selections: dict[str, Predicate]) -> list[str]:

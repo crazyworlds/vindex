@@ -220,6 +220,48 @@ class Scanner:
 
     # -- per-table scan -----------------------------------------------------
 
+    def _sigma_filter(
+        self, spec: TableSpec, sigma_rules: list[Any]
+    ) -> tuple[str | None, list[Any] | None]:
+        """Build a DB-side pre-filter from Sigma rules.
+
+        Push-down is only safe when Sigma is the *only* active engine: the
+        filter reduces the rows seen by every engine, so DSL/IOC/YARA/Python
+        rules would miss rows otherwise. It also requires every Sigma rule to
+        be translatable; a single untranslatable rule disables push-down for
+        the table so that no match can be lost.
+        """
+
+        if not sigma_rules or self.database is None:
+            return None, None
+        if self.settings.rules.sigma_mode not in ("sql", "auto"):
+            return None, None
+        if self.registry is not None and any(
+            self.registry.get(engine) for engine in ("YARA", "DSL", "PYTHON")
+        ):
+            return None, None
+        if self.ioc_matcher is not None and self.ioc_matcher.iocs:
+            return None, None
+
+        columns = [column.name for column in spec.columns]
+        quote = self.database.quote_identifier
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        for compiled in sigma_rules:
+            translated = self.sigma_engine.to_sql(
+                compiled.detection, columns, quote, source=compiled.rule_id
+            )
+            if translated is None:
+                return None, None  # fail closed: full scan keeps matches intact
+            sql, rule_params = translated
+            clauses.append(f"({sql})")
+            params.extend(rule_params)
+
+        if not clauses:
+            return None, None
+        return " OR ".join(clauses), params
+
     @staticmethod
     def _primary_key(spec: TableSpec, row: dict[str, Any]) -> Any:
         """Extract the primary key value(s) for a row."""
@@ -269,6 +311,8 @@ class Scanner:
         dsl_rules = self.registry.get("DSL")
         python_rules = self.registry.get("PYTHON")
 
+        where_sql, where_params = self._sigma_filter(spec, sigma_rules)
+
         try:
             async for batch in self.database.stream_table(
                 self.connection,
@@ -277,6 +321,8 @@ class Scanner:
                 columns=None,
                 schema=spec.schema,
                 checkpoint=checkpoint,
+                where=where_sql,
+                params=where_params,
             ):
                 batch.pk_values = [self._primary_key(spec, row) for row in batch.rows]
                 matches: list[RuleMatch] = []

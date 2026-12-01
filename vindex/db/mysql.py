@@ -13,8 +13,9 @@ from vindex.models import ColumnInfo, RowBatch
 
 
 class MySQLConnection(AbstractConnection):
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, database: str) -> None:
         self._conn = conn
+        self.database = database
 
     async def close(self) -> None:
         self._conn.close()
@@ -49,13 +50,13 @@ class MySQLDatabase(AbstractDatabase):
             connection = await asyncmy.connect(**kwargs)
         except Exception as exc:  # pragma: no cover - driver specific
             raise DatabaseError(f"MySQL connection failed: {exc}") from exc
-        return MySQLConnection(connection)
+        return MySQLConnection(connection, parsed.database or "")
 
     async def list_tables(
         self, conn: AbstractConnection, schema: str | None
     ) -> list[str]:
         mysql_conn = conn._conn  # type: ignore[attr-defined]
-        database = schema or _current_database(mysql_conn)
+        database = schema or _current_database(conn)
         async with mysql_conn.cursor() as cursor:
             await cursor.execute(
                 """
@@ -72,7 +73,7 @@ class MySQLDatabase(AbstractDatabase):
         self, conn: AbstractConnection, table: str, schema: str | None
     ) -> list[ColumnInfo]:
         mysql_conn = conn._conn  # type: ignore[attr-defined]
-        database = schema or _current_database(mysql_conn)
+        database = schema or _current_database(conn)
         async with mysql_conn.cursor() as cursor:
             await cursor.execute(
                 """
@@ -104,19 +105,25 @@ class MySQLDatabase(AbstractDatabase):
         columns: list[str] | None = None,
         schema: str | None = None,
         checkpoint: Any | None = None,
+        where: str | None = None,
+        params: list[Any] | None = None,
     ) -> AsyncIterator[RowBatch]:
         mysql_conn = conn._conn  # type: ignore[attr-defined]
-        database = schema or _current_database(mysql_conn)
+        database = schema or _current_database(conn)
         qualified = f"`{database}`.`{table}`"
         column_list = ", ".join(f"`{c}`" for c in columns) if columns else "*"
         offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
+        where_sql = f" WHERE {where}" if where else ""
+        # Translated filters use "?" markers; MySQL's driver expects "%s".
+        normalized_where = where_sql.replace("?", "%s")
 
         while True:
             try:
                 async with mysql_conn.cursor() as cursor:
                     await cursor.execute(
-                        f"SELECT {column_list} FROM {qualified} LIMIT %s OFFSET %s",
-                        (batch_size, offset),
+                        f"SELECT {column_list} FROM {qualified}{normalized_where} "
+                        "LIMIT %s OFFSET %s",
+                        [*(params or []), batch_size, offset],
                     )
                     names = [description[0] for description in cursor.description or []]
                     raw_rows = await cursor.fetchall()
@@ -133,19 +140,23 @@ class MySQLDatabase(AbstractDatabase):
             )
             offset += len(raw_rows)
 
+    @staticmethod
+    def quote_identifier(name: str) -> str:
+        return "`" + name.replace("`", "``") + "`"
+
     async def estimate_row_count(
         self, conn: AbstractConnection, table: str, schema: str | None
     ) -> int:
         mysql_conn = conn._conn  # type: ignore[attr-defined]
-        database = schema or _current_database(mysql_conn)
+        database = schema or _current_database(conn)
         async with mysql_conn.cursor() as cursor:
             await cursor.execute(f"SELECT COUNT(*) FROM `{database}`.`{table}`")
             row = await cursor.fetchone()
         return int(row[0]) if row else 0
 
 
-def _current_database(connection: Any) -> str:
-    database = getattr(connection, "db", None)
-    if database:
-        return str(database)
-    raise DatabaseError("No MySQL database/schema selected")
+def _current_database(connection: AbstractConnection) -> str:
+    database = getattr(connection, "database", None)
+    if not database:
+        raise DatabaseError("No MySQL database/schema selected")
+    return str(database)

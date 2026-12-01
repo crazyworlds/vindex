@@ -21,7 +21,7 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
 | IOCs | CSV, MISP JSON, STIX2 bundles; exact matching for hashes/IPs, substring/regex for domains, URLs, filenames |
 | Rule updates | `vindex update-rules` downloads the official *YARA-Rules* and *SigmaHQ* rule sets |
-| Scale | Per-table workers, configurable batching, streamed row processing |
+| Scale | Per-table workers, configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
 | Output | JSONL, SARIF 2.1.0, console and results-table writers, combinable |
 | Safety | Parameterised DB access, restricted Python namespace, blob-size limits |
@@ -177,8 +177,17 @@ detection:
   condition: selection
 ```
 
-`rules.sigma_mode` accepts `memory`, `sql` or `auto`. SQL push-down requires
-`pysigma`; when a translation is unavailable the rule is evaluated in memory.
+`rules.sigma_mode` accepts `memory`, `sql` or `auto`:
+
+- `memory` — every row is fetched and matched in Python.
+- `sql` / `auto` — the detection is translated to a parameterised `WHERE`
+  clause and pushed down to the database, so only candidate rows travel over
+  the wire. Matches are always re-verified in memory.
+
+Push-down is applied only when Sigma is the only active engine and **every**
+Sigma rule can be translated; otherwise Vindex falls back to a full scan so no
+match can be lost. `|re` rules and unmapped fields are not translatable.
+
 `sigma_mapping.overrides` maps Sigma field names onto real columns:
 
 ```yaml

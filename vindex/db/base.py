@@ -41,7 +41,13 @@ class AbstractDatabase(ABC):
         columns: list[str] | None = None,
         schema: str | None = None,
         checkpoint: Any | None = None,
+        where: str | None = None,
+        params: list[Any] | None = None,
     ) -> AsyncIterator[RowBatch]: ...
+
+    @abstractmethod
+    def quote_identifier(self, name: str) -> str:
+        """Quote a SQL identifier for this vendor."""
 
     @abstractmethod
     async def estimate_row_count(

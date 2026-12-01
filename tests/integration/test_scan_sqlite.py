@@ -128,3 +128,76 @@ def test_scan_excludes_tables(tmp_path: Path):
 
     results = asyncio.run(Scanner(settings, use_cache=False).scan())
     assert [r.table for r in results] == ["users"]
+
+
+def _sigma_settings(tmp_path: Path, sigma_mode: str = "sql") -> VindexSettings:
+    sigma_dir = tmp_path / "rules" / "sigma"
+    sigma_dir.mkdir(parents=True, exist_ok=True)
+    (sigma_dir / "c2.yml").write_text(
+        "title: C2 contact\n"
+        "level: high\n"
+        "detection:\n"
+        "  selection:\n"
+        "    note|contains: 'evil-c2.com'\n"
+        "  condition: selection\n",
+        encoding="utf-8",
+    )
+    return VindexSettings.model_validate(
+        {
+            "database": {"uri": f"sqlite:///{tmp_path}/target.db"},
+            "scan": {"tables": ["users"], "batch_size": 1, "max_workers": 1},
+            "rules": {
+                "yara_dirs": [],
+                "sigma_dirs": [str(sigma_dir)],
+                "sigma_mode": sigma_mode,
+                "dsl_dirs": [],
+                "python_dirs": [],
+                "cache_dir": str(tmp_path / "cache"),
+            },
+            "iocs": {"dirs": [], "csv_files": [], "misp_files": [], "stix_files": []},
+            "output": {"handlers": []},
+        }
+    )
+
+
+def test_sigma_pushdown_filters_rows_in_the_database(tmp_path: Path):
+    _make_db(tmp_path / "target.db")
+    settings = _sigma_settings(tmp_path, sigma_mode="sql")
+
+    results = asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    assert results[0].errors == []
+    # Only the two rows containing the indicator are read from the table.
+    assert results[0].rows_scanned == 2
+    assert len(results[0].matches) == 2
+
+
+def test_sigma_memory_mode_scans_every_row(tmp_path: Path):
+    _make_db(tmp_path / "target.db")
+    settings = _sigma_settings(tmp_path, sigma_mode="memory")
+
+    results = asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    assert results[0].rows_scanned == 3
+    assert len(results[0].matches) == 2
+
+
+def test_pushdown_is_disabled_when_other_engines_are_active(tmp_path: Path):
+    """DSL/IOC rules need every row, so the Sigma filter must not be applied."""
+
+    _make_db(tmp_path / "target.db")
+    settings = _sigma_settings(tmp_path, sigma_mode="sql")
+
+    dsl_dir = tmp_path / "rules" / "dsl"
+    dsl_dir.mkdir(parents=True, exist_ok=True)
+    (dsl_dir / "any_good.json").write_text(
+        json.dumps({"column": "email", "op": "endswith", "value": "@good.com"}),
+        encoding="utf-8",
+    )
+    settings.rules.dsl_dirs = [str(dsl_dir)]
+
+    results = asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    # Full table read: the DSL rule matched a row that has no C2 indicator.
+    assert results[0].rows_scanned == 3
+    assert len(results[0].matches) == 4  # 2 sigma + 2 dsl

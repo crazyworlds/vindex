@@ -35,9 +35,20 @@ Place Sigma YAML files in `rules.sigma_dirs`. Two modes are available:
 - `memory`: evaluate rules in Python over row dictionaries.
 - `auto`: try SQL translation, fall back to memory.
 
-SQL translation requires `pysigma` (`pip install -e ".[sigma]"`). When no
-translation is produced, rules are always evaluated in memory, so matches are
-never lost.
+In `sql`/`auto` mode Vindex translates the detection to a parameterised
+`WHERE` clause (identifiers quoted per vendor) and streams only candidate rows.
+Matches are then re-verified in memory, so the filter can never create a false
+positive.
+
+Push-down is used only when:
+
+1. Sigma is the only active engine (DSL, Python, YARA and IOC need every row), and
+2. every Sigma rule is translatable (`|re` and unmapped fields fall back to a
+   full scan for the whole table).
+
+On wide tables this changes a scan from "transfer everything" to "transfer the
+candidates": a 50k-row / 100 MB table scanned in ~2.0 s in memory mode took
+~1.0 s with push-down and read a single row.
 
 Supported detection features:
 
