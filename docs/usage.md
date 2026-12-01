@@ -45,16 +45,18 @@ Edit `config.yaml` and set at least `database.uri`. Supported URI schemes:
 vindex update --config config.yaml
 vindex update --only sources
 vindex update --only feeds
+vindex update --only emergency   # sources + feeds, skip base archives
 vindex update --list
 ```
 
-`vindex update` refreshes the official YARA and SigmaHQ archives, the standard
-public APT/IOC set (signature-base, Trellix, ESET, Blocklist Project), every
-additional repository/IOC list declared under `update.sources`, and the feeds
+`vindex update` refreshes the official YARA and SigmaHQ archives (including
+`rules-emerging-threats`), the standard public APT/IOC set (signature-base,
+Trellix, ESET, Citizen Lab, Blocklist Project), every additional
+repository/IOC list declared under `update.sources`, and the feeds
 listed under `update.feeds`. Set `standard_sources: false` to skip the built-in
-set; user sources are appended and a same-name entry overrides a standard one. Extra rules land in `rules/extra/sigma/<name>` or
-`rules/extra/yara/<name>`; IOC sources become one CSV per source in
-`iocs/feeds/`.
+set; user sources are appended and a same-name entry overrides a standard one.
+Extra rules land in `rules/extra/sigma/<name>` or `rules/extra/yara/<name>`;
+IOC sources become one CSV per source in `iocs/feeds/`.
 
 ```yaml
 update:
@@ -138,6 +140,38 @@ vindex scenarios --config config.yaml --check  # validate SQL
 
 Custom scenarios go in a directory listed under `scenarios.dirs` or inline in
 the configuration. See `docs/configuration.md` for the full shape.
+
+## Scan files and logs
+
+Modules are independent; a database is not required for files or logs:
+
+```bash
+vindex scan --config config.yaml --modules files --files /var/www
+vindex scan --config config.yaml --modules logs --logs "/var/log/nginx/*.log*"
+vindex scan --config config.yaml --modules sql,files,logs
+```
+
+```yaml
+scan:
+  modules: ["sql", "files", "logs"]
+
+files:
+  paths: ["/var/www"]
+  exclude: ["**/.git/**", "**/node_modules/**"]
+  max_file_size: 67108864
+
+logs:
+  paths: ["/var/log/nginx/*.log*"]
+  format: auto
+  sigma_dirs: ["packs/web-logs"]
+```
+
+File scanning applies YARA rules, file hashes (sha256/sha1/md5), filename IOCs
+and text IOCs. Log scanning parses Apache/Nginx combined, JSON, syslog,
+`key=value` and raw lines, evaluates the Sigma rules in `logs.sigma_dirs`
+(default `packs/web-logs`) and matches IOCs on every line. Findings carry the
+file path and line number in `meta` and `matched_data`; the `files`/`logs`
+module summaries report files or lines scanned.
 
 ## Scan a database
 

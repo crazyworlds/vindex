@@ -183,7 +183,29 @@ def test_unknown_kind_is_reported(tmp_path):
 def test_standard_sources_are_configured_by_default(tmp_path):
     settings = VindexSettings.model_validate({"update": {}})
     names = {source.name for source in UpdateRunner(settings).sources()}
-    assert {"signature-base", "signature-base-c2", "trellix-yara", "eset-yara"} <= names
+    expected = {
+        "signature-base",
+        "signature-base-c2",
+        "trellix-yara",
+        "eset-yara",
+        "citizenlab-yara",
+    }
+    assert expected <= names
+
+
+def test_emergency_update_skips_base_archives(tmp_path, monkeypatch):
+    settings = _settings(tmp_path, [])
+    runner = UpdateRunner(settings)
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "_update_base", lambda: calls.append("base") or [])
+    monkeypatch.setattr(runner, "_update_sources", lambda: calls.append("sources") or [])
+    monkeypatch.setattr(
+        runner, "_update_feeds", lambda auth_key: calls.append("feeds") or []
+    )
+
+    runner.run(only="emergency")
+
+    assert calls == ["sources", "feeds"]
 
 
 def test_user_sources_extend_and_override_standard_set(tmp_path):

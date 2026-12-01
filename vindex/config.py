@@ -62,6 +62,7 @@ class DatabaseConfig(BaseModel):
 
 
 class ScanConfig(BaseModel):
+    modules: list[str] = Field(default_factory=lambda: ["sql"])  # sql | files | logs
     tables: list[str] = Field(default_factory=lambda: ["*"])
     exclude_tables: list[str] = Field(default_factory=list)
     batch_size: int = 10_000
@@ -71,6 +72,37 @@ class ScanConfig(BaseModel):
     scan_id: str | None = None
     yara_max_blob_size: int = 67_108_864
     yara_chunk_size: int = 1_048_576
+
+
+class FilesConfig(BaseModel):
+    """File-system scanning settings (YARA, hashes and IOC matching)."""
+
+    paths: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(
+        default_factory=lambda: [
+            "**/.git/**",
+            "**/node_modules/**",
+            "**/__pycache__/**",
+            "**/.venv/**",
+            "**/venv/**",
+        ]
+    )
+    max_file_size: int = 67_108_864
+    follow_symlinks: bool = False
+    yara_dirs: list[str] = Field(default_factory=list)
+    ioc_matching: bool = True
+    hash_matching: bool = True
+
+
+class LogsConfig(BaseModel):
+    """Log-file scanning settings (Sigma in memory, plus IOC matching)."""
+
+    paths: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    format: str = "auto"  # auto | apache | json | syslog | kv | raw
+    sigma_dirs: list[str] = Field(default_factory=lambda: ["packs/web-logs"])
+    max_line_length: int = 65_536
+    ioc_matching: bool = True
 
 
 class RulesConfig(BaseModel):
@@ -167,6 +199,13 @@ def standard_sources() -> list[SourceConfig]:
             include=["**/*.yar"],
         ),
         SourceConfig(
+            name="citizenlab-yara",
+            kind="yara",
+            url="https://github.com/citizenlab/malware-signatures/archive/refs/heads/master.zip",
+            include=["**/*.yara", "**/*.yar"],
+            tags=["apt", "citizenlab"],
+        ),
+        SourceConfig(
             name="blocklistproject-ransomware",
             kind="ioc",
             url="https://raw.githubusercontent.com/blocklistproject/Lists/master/ransomware.txt",
@@ -229,6 +268,8 @@ class VindexSettings(BaseSettings):
 
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     scan: ScanConfig = Field(default_factory=ScanConfig)
+    files: FilesConfig = Field(default_factory=FilesConfig)
+    logs: LogsConfig = Field(default_factory=LogsConfig)
     rules: RulesConfig = Field(default_factory=RulesConfig)
     iocs: IOCConfig = Field(default_factory=IOCConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)

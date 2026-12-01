@@ -27,6 +27,7 @@ database:
   # extra_params: {}                 # e.g. {auth_plugin: mysql_native_password}
 
 scan:
+  modules: ["sql"]           # sql, files, logs (use only what you need)
   tables: ["*"]              # or ["schema.table", "other_schema.*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
@@ -36,6 +37,28 @@ scan:
   scan_id: null              # auto-generate if null
   yara_max_blob_size: 67108864   # 64MB, 0 = no limit
   yara_chunk_size: 1048576       # 1MB streaming chunks
+
+files:
+  # File scanning uses YARA, sha256/md5/sha1 IOCs, filename IOCs and text IOCs.
+  paths: []                  # files, directories or globs
+  exclude:
+    - "**/.git/**"
+    - "**/node_modules/**"
+    - "**/.venv/**"
+  max_file_size: 67108864    # 64MB per file; 0 = no limit
+  follow_symlinks: false
+  yara_dirs: []              # extra YARA dirs, in addition to rules.yara_dirs
+  ioc_matching: true
+  hash_matching: true
+
+logs:
+  # Log scanning parses each line and evaluates Sigma rules in memory.
+  paths: []                  # files, directories or globs (supports .gz)
+  exclude: []
+  format: auto               # auto | apache | nginx | json | syslog | kv | raw
+  sigma_dirs: ["packs/web-logs"]
+  max_line_length: 65536
+  ioc_matching: true
 
 rules:
   yara_dirs: ["rules/yara"]
@@ -58,7 +81,7 @@ iocs:
 
 update:
   # `vindex update` refreshes the base sets, the extra sources below and the
-  # IOC feeds, in one run. `--only base|sources|feeds` narrows it.
+  # IOC feeds, in one run. `--only base|sources|feeds|emergency` narrows it.
   # yara_url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
   # sigma_url: "https://github.com/SigmaHQ/sigma/archive/refs/heads/master.zip"
   sigma_dest: "rules/sigma"
@@ -75,11 +98,14 @@ update:
     # - urlhaus        # needs ABUSECH_AUTH_KEY
     # - threatfox      # needs ABUSECH_AUTH_KEY
   # Public APT/IOC sources are installed by default: signature-base YARA and
-  # C2 IOCs (DRL 1.1), Trellix YARA (Apache-2.0), ESET YARA (BSD-2-Clause) and
-  # the Blocklist Project ransomware domains (Unlicense). Set
+  # C2 IOCs (DRL 1.1), Trellix YARA (Apache-2.0), ESET YARA (BSD-2-Clause),
+  # Citizen Lab YARA (CC BY 4.0) and the Blocklist Project ransomware domains
+  # (Unlicense). Set
   # `standard_sources: false` to disable them. Check each upstream license
   # before redistributing.
   standard_sources: true
+  #
+  # `vindex update --only emergency` refreshes only sources and feeds.
   #
   # Extra repositories and IOC lists are appended under `sources`. A source
   # with the same name overrides the standard one. `include` uses shell-style

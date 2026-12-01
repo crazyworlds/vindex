@@ -89,11 +89,20 @@ class RuleUpdater:
         dest = Path(dest_dir).expanduser()
         self.download_archive(url, dest)
 
-        # SigmaHQ archive places rules under <repo>/rules/
-        sigma_rules_dir = dest / "sigma-master" / "rules"
+        # SigmaHQ archive places rules under <repo>/rules/ and keeps the
+        # emerging-threats / threat-hunting sets next to it.
+        repo_root = dest / "sigma-master"
+        sigma_rules_dir = repo_root / "rules"
         if sigma_rules_dir.exists():
             for item in sigma_rules_dir.iterdir():
                 shutil.move(str(item), dest / item.name)
+        for name in ("rules-emerging-threats", "rules-threat-hunting"):
+            source = repo_root / name
+            if source.exists():
+                target = dest / name
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.move(str(source), str(target))
 
         self._flatten(dest)
         return dest

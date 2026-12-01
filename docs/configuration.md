@@ -72,7 +72,9 @@ logging:
 | Section | Purpose |
 |---------|---------|
 | `database` | Connection URI and/or structured settings (SQLite, MySQL, PostgreSQL) |
-| `scan` | Table selection, batching, parallelism (one DB connection per worker), YARA limits |
+| `scan` | Enabled modules (`sql`, `files`, `logs`), table selection, batching, parallelism, YARA limits |
+| `files` | File paths, excludes, size limit, YARA dirs, IOC/hash matching |
+| `logs` | Log paths, line format, Sigma dirs, line length, IOC matching |
 | `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
 | `update` | Base rule URLs, extra Sigma/YARA/IOC sources, IOC feeds |
@@ -82,6 +84,41 @@ logging:
 | `logging` | Log level and format |
 
 CLI flags override config values where applicable.
+
+## Modules
+
+`scan.modules` selects what runs. The default is `["sql"]`; combine freely:
+
+```yaml
+scan:
+  modules: ["files"]          # files only, no database needed
+  # modules: ["logs"]
+  # modules: ["sql", "files", "logs"]
+
+files:
+  paths: ["/var/www", "/opt/app"]
+  exclude: ["**/.git/**", "**/node_modules/**"]
+  max_file_size: 67108864
+  follow_symlinks: false
+  yara_dirs: []               # added to rules.yara_dirs
+  ioc_matching: true
+  hash_matching: true
+
+logs:
+  paths: ["/var/log/nginx/*.log", "/var/log/apache2/*.log*"]
+  format: auto                # auto | apache | nginx | json | syslog | kv | raw
+  sigma_dirs: ["packs/web-logs"]
+  max_line_length: 65536
+  ioc_matching: true
+```
+
+Files are checked with YARA (if `yara-python` is installed), sha256/sha1/md5,
+filename and text IOCs. Logs are parsed line by line: Apache/Nginx combined,
+JSON, syslog, `key=value` or raw. The parser exposes common Sigma field aliases
+(`c-ip`, `cs-method`, `cs-uri-stem`, `sc-status`, `cs-user-agent`) and the
+original line, so keyword and field rules both work. IOC matching runs on every
+line. Use `--files` / `--logs` on the command line to add paths and enable the
+module without editing the configuration.
 
 ## Database authentication
 
@@ -159,7 +196,8 @@ update:
   ioc_dir: iocs/feeds
   feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
   # The standard public set (signature-base YARA and C2 IOCs, Trellix YARA,
-  # ESET YARA, Blocklist Project ransomware) is installed unless disabled.
+  # ESET YARA, Citizen Lab YARA, Blocklist Project ransomware) is installed
+  # unless disabled.
   standard_sources: true
   # User sources are appended; a same-name entry overrides the standard one.
   sources:

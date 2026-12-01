@@ -47,6 +47,8 @@ class Scanner:
             chunk_size=self.settings.scan.yara_chunk_size,
         )
         self.sigma_engine = SigmaEngine(mode=self.settings.rules.sigma_mode)
+        self.log_sigma_engine = SigmaEngine(mode="memory")
+        self.log_sigma_rules: list[Any] = []
         self.dsl_engine = DslEngine()
         self.python_engine = PythonEngine()
         self._cache = RuleCache(self.settings.rules.cache_dir)
@@ -87,10 +89,25 @@ class Scanner:
 
     # -- setup -------------------------------------------------------------
 
+    def _modules(self) -> list[str]:
+        modules = [module.lower() for module in self.settings.scan.modules]
+        unknown = set(modules) - {"sql", "files", "logs"}
+        if unknown:
+            raise VindexError(
+                f"Unknown scan module(s): {', '.join(sorted(unknown))}. "
+                "Use sql, files, logs."
+            )
+        if not modules:
+            raise VindexError("scan.modules is empty; enable at least one of sql, files, logs")
+        return modules
+
     def _rule_config_hash(self) -> str:
         cfg = {
+            "modules": self.settings.scan.modules,
             "yara_dirs": self.settings.rules.yara_dirs,
+            "files_yara_dirs": self.settings.files.yara_dirs,
             "sigma_dirs": self.settings.rules.sigma_dirs,
+            "logs_sigma_dirs": self.settings.logs.sigma_dirs,
             "sigma_mode": self.settings.rules.sigma_mode,
             "dsl_dirs": self.settings.rules.dsl_dirs,
             "python_dirs": self.settings.rules.python_dirs,
@@ -99,10 +116,11 @@ class Scanner:
         return self._cache.config_hash(cfg)
 
     async def load_rules(self) -> None:
-        """Load and compile every configured rule set."""
+        """Load and compile the rule sets required by the enabled modules."""
 
         self.registry = RuleRegistry()
         config_hash = self._rule_config_hash()
+        modules = set(self._modules())
 
         self.sigma_mapper = SigmaFieldMapper(
             overrides=self.settings.sigma_mapping.overrides,
@@ -112,15 +130,20 @@ class Scanner:
             mode=self.settings.rules.sigma_mode, mapper=self.sigma_mapper
         )
 
-        loaders = (
-            ("YARA", self.settings.rules.yara_dirs, (".yar", ".yara"), self.yara_engine),
-            (
-                "SIGMA_MEMORY",
-                self.settings.rules.sigma_dirs,
-                (".yml", ".yaml"),
-                self.sigma_engine,
-            ),
-        )
+        loaders: list[tuple[str, list[str], tuple[str, ...], Any]] = []
+        if modules & {"sql", "files"}:
+            yara_dirs = [*self.settings.rules.yara_dirs, *self.settings.files.yara_dirs]
+            loaders.append(("YARA", yara_dirs, (".yar", ".yara"), self.yara_engine))
+        if "sql" in modules:
+            loaders.append(
+                (
+                    "SIGMA_MEMORY",
+                    self.settings.rules.sigma_dirs,
+                    (".yml", ".yaml"),
+                    self.sigma_engine,
+                )
+            )
+
         for engine_name, dirs, extensions, engine in loaders:
             for path in discover_rule_files(dirs, extensions):
                 compiled = self._cache.get(str(path), config_hash) if self._use_cache else None
@@ -130,11 +153,24 @@ class Scanner:
                         self._cache.set(str(path), config_hash, compiled)
                 self.registry.register(engine_name, compiled)
 
-        for path in discover_rule_files(self.settings.rules.dsl_dirs, (".json", ".yaml", ".yml")):
-            self.registry.register("DSL", self.dsl_engine.compile(path.read_text(encoding="utf-8")))
+        if "sql" in modules:
+            for path in discover_rule_files(
+                self.settings.rules.dsl_dirs, (".json", ".yaml", ".yml")
+            ):
+                self.registry.register(
+                    "DSL", self.dsl_engine.compile(path.read_text(encoding="utf-8"))
+                )
 
-        for path in discover_rule_files(self.settings.rules.python_dirs, (".py",)):
-            self.registry.register("PYTHON", self.python_engine.compile(str(path)))
+            for path in discover_rule_files(self.settings.rules.python_dirs, (".py",)):
+                self.registry.register("PYTHON", self.python_engine.compile(str(path)))
+
+        self.log_sigma_rules = []
+        if "logs" in modules:
+            self.log_sigma_engine = SigmaEngine(mode="memory")
+            for path in discover_rule_files(
+                self.settings.logs.sigma_dirs, (".yml", ".yaml")
+            ):
+                self.log_sigma_rules.append(self.log_sigma_engine.compile(path))
 
     async def load_iocs(self) -> None:
         """Load IOCs from every configured source and build the matcher."""
@@ -431,55 +467,98 @@ class Scanner:
         return results
 
     async def scan(self) -> list[ScanResult]:
-        """Run the full scan across all discovered tables."""
+        """Run the enabled modules: SQL, files and/or logs."""
 
-        if self.database is None or self.connection is None:
-            await self.connect()
-
+        modules = self._modules()
         try:
             await self.load_rules()
             await self.load_iocs()
 
             self.checkpoint = CheckpointManager(scan_id=self.settings.scan.scan_id)
+            if "sql" in modules and self.database is None:
+                await self.connect()
             await self.setup_output()
 
-            specs = await self.discover_tables()
-
-            pool_size = max(1, min(self.settings.scan.max_workers, len(specs) or 1))
-            extra_connections = [await self._new_connection() for _ in range(pool_size - 1)]
-            available: asyncio.Queue[AbstractConnection] = asyncio.Queue()
-            for connection in [self.connection, *extra_connections]:
-                if connection is not None:
-                    available.put_nowait(connection)
-
-            async def _scan_one(spec: TableSpec) -> ScanResult:
-                connection = await available.get()
-                try:
-                    return await self.scan_table(spec, connection)
-                finally:
-                    available.put_nowait(connection)
-
-            raw_results = await asyncio.gather(
-                *(_scan_one(spec) for spec in specs), return_exceptions=True
-            )
-
             results: list[ScanResult] = []
-            for item in raw_results:
-                if isinstance(item, BaseException):
-                    results.append(
-                        ScanResult(table="", schema=None, rows_scanned=0, errors=[str(item)])
-                    )
-                else:
-                    results.append(item)
-
-            if self.settings.scenarios.enabled:
-                results.extend(
-                    await self.run_scenarios([spec.name for spec in specs])
-                )
-
-            for handler in self.output_handlers:
-                handler.finalize()
-
+            if "sql" in modules:
+                results.extend(await self._scan_sql())
+            if "files" in modules:
+                results.extend(await self._scan_files())
+            if "logs" in modules:
+                results.extend(await self._scan_logs())
             return results
         finally:
+            for handler in self.output_handlers:
+                handler.finalize()
             await self.close()
+
+    async def _scan_sql(self) -> list[ScanResult]:
+        if self.database is None or self.connection is None:
+            await self.connect()
+
+        specs = await self.discover_tables()
+
+        pool_size = max(1, min(self.settings.scan.max_workers, len(specs) or 1))
+        extra_connections = [await self._new_connection() for _ in range(pool_size - 1)]
+        available: asyncio.Queue[AbstractConnection] = asyncio.Queue()
+        for connection in [self.connection, *extra_connections]:
+            if connection is not None:
+                available.put_nowait(connection)
+
+        async def _scan_one(spec: TableSpec) -> ScanResult:
+            connection = await available.get()
+            try:
+                return await self.scan_table(spec, connection)
+            finally:
+                available.put_nowait(connection)
+
+        raw_results = await asyncio.gather(
+            *(_scan_one(spec) for spec in specs), return_exceptions=True
+        )
+
+        results: list[ScanResult] = []
+        for item in raw_results:
+            if isinstance(item, BaseException):
+                results.append(
+                    ScanResult(table="", schema=None, rows_scanned=0, errors=[str(item)])
+                )
+            else:
+                results.append(item)
+
+        if self.settings.scenarios.enabled:
+            results.extend(await self.run_scenarios([spec.name for spec in specs]))
+        return results
+
+    async def _scan_files(self) -> list[ScanResult]:
+        from vindex.core.file_scanner import FileScanner
+
+        scanner = FileScanner(
+            self.settings,
+            [rule for rule in self.registry.get("YARA")],
+            self.ioc_matcher,
+        )
+        results = await scanner.scan()
+        await self._publish(results)
+        return results
+
+    async def _scan_logs(self) -> list[ScanResult]:
+        from vindex.core.log_scanner import LogScanner
+
+        scanner = LogScanner(
+            self.settings,
+            self.log_sigma_engine,
+            self.log_sigma_rules,
+            self.ioc_matcher,
+        )
+        results = await scanner.scan()
+        await self._publish(results)
+        return results
+
+    async def _publish(self, results: list[ScanResult]) -> None:
+        """Emit matches for modules that produce aggregated results."""
+
+        for result in results:
+            for match in result.matches:
+                await self._emit(match)
+            for handler in self.output_handlers:
+                handler.write_result(result)

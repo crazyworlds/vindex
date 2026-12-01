@@ -215,10 +215,21 @@ To get equivalent coverage, point `update.sources` at the public upstreams:
 | Sigma | `SigmaHQ/sigma` (base) | downloaded by `vindex update-rules`/`update`, includes `rules-emerging-threats` |
 | YARA | `Yara-Rules/rules` | GPL-2.0 |
 | YARA | `Neo23x0/signature-base` | Detection Rule License 1.1 |
+| YARA | `CitizenLab/malware-signatures` | CC BY 4.0; installed by default |
 | YARA | `elastic/protections-artifacts` | check the upstream license |
 | IOC | `Neo23x0/signature-base/iocs` | `mixed` / `regex_list` parsers |
 | IOC | abuse.ch URLhaus/ThreatFox | free Auth-Key since Oct 2026 |
 | IOC | C2IntelFeeds, TweetFeed, OpenPhish, Spamhaus, ET | built-in feed presets |
+| IOC | `CitizenLab/malware-indicators` | **CC BY-NC-SA 4.0**: non-commercial, share-alike; opt-in only |
+
+Citizen Lab YARA attribution: the rules downloaded from
+`citizenlab/malware-signatures` are © The Citizen Lab, University of Toronto,
+licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Vindex
+does not bundle them; `vindex update` downloads them at the user's request and
+keeps the upstream README alongside the rules. The indicator repository
+(`citizenlab/malware-indicators`) is CC BY-NC-SA 4.0, so it is **not** part of
+the default sources: enable it only for non-commercial use and keep the
+share-alike terms.
 
 ```yaml
 update:

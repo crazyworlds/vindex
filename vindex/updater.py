@@ -92,15 +92,17 @@ class UpdateRunner:
     def run(self, only: str = "all", auth_key: str | None = None) -> list[UpdateResult]:
         """Update the selected groups: ``base``, ``sources``, ``feeds`` or ``all``."""
 
-        if only not in ("all", "base", "sources", "feeds"):
-            raise VindexError("--only must be one of: base, sources, feeds, all")
+        if only not in ("all", "base", "sources", "feeds", "emergency"):
+            raise VindexError(
+                "--only must be one of: base, sources, feeds, emergency, all"
+            )
 
         results: list[UpdateResult] = []
         if only in ("all", "base"):
             results.extend(self._update_base())
-        if only in ("all", "sources"):
+        if only in ("all", "sources", "emergency"):
             results.extend(self._update_sources())
-        if only in ("all", "feeds"):
+        if only in ("all", "feeds", "emergency"):
             results.extend(self._update_feeds(auth_key))
         return results
 

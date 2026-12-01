@@ -56,6 +56,18 @@ def version() -> None:
 @app.command()
 def scan(
     config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    modules: Annotated[
+        str | None,
+        typer.Option("--modules", help="Comma-separated modules: sql, files, logs"),
+    ] = None,
+    files: Annotated[
+        list[str] | None,
+        typer.Option("--files", help="File or directory to scan (repeatable)"),
+    ] = None,
+    logs: Annotated[
+        list[str] | None,
+        typer.Option("--logs", help="Log file, directory or glob (repeatable)"),
+    ] = None,
     db_uri: Annotated[str | None, typer.Option("--db-uri", help="Override database URI")] = None,
     tables: Annotated[str | None, typer.Option("--tables", help="Comma-separated tables")] = None,
     exclude_tables: Annotated[
@@ -85,6 +97,18 @@ def scan(
 
     async def _scan() -> None:
         settings = load_config(config)
+        if modules:
+            settings.scan.modules = [
+                module.strip() for module in modules.split(",") if module.strip()
+            ]
+        if files:
+            settings.files.paths.extend(files)
+            if "files" not in settings.scan.modules:
+                settings.scan.modules.append("files")
+        if logs:
+            settings.logs.paths.extend(logs)
+            if "logs" not in settings.scan.modules:
+                settings.scan.modules.append("logs")
         if db_uri:
             settings.database.uri = db_uri
         if tables:
@@ -110,17 +134,25 @@ def scan(
             settings.output.handlers = handlers
 
         scanner = Scanner(settings, use_cache=not no_cache)
-        await scanner.connect()
 
         if dry_run:
-            specs = await scanner.discover_tables()
-            console.print(f"[bold]Dry run[/bold] — {len(specs)} table(s) to scan:")
-            for spec in specs:
-                prefix = f"{spec.schema}." if spec.schema else ""
-                console.print(
-                    f"  - {prefix}{spec.name}: ~{spec.row_count} rows, "
-                    f"{len(spec.columns)} columns"
-                )
+            console.print(
+                f"[bold]Dry run[/bold] — modules: {', '.join(settings.scan.modules)}"
+            )
+            if "sql" in settings.scan.modules:
+                await scanner.connect()
+                specs = await scanner.discover_tables()
+                console.print(f"  SQL: {len(specs)} table(s) to scan:")
+                for spec in specs:
+                    prefix = f"{spec.schema}." if spec.schema else ""
+                    console.print(
+                        f"  - {prefix}{spec.name}: ~{spec.row_count} rows, "
+                        f"{len(spec.columns)} columns"
+                    )
+            if "files" in settings.scan.modules:
+                console.print(f"  files: {', '.join(settings.files.paths) or '(no paths)'}")
+            if "logs" in settings.scan.modules:
+                console.print(f"  logs: {', '.join(settings.logs.paths) or '(no paths)'}")
             await scanner.close()
             return
 
@@ -130,7 +162,7 @@ def scan(
         total_rows = sum(r.rows_scanned for r in results)
         console.print(
             f"\n[bold green]Scan complete[/bold green]: "
-            f"{total_rows} rows scanned, {total_matches} matches"
+            f"{total_rows} item(s) scanned, {total_matches} matches"
         )
         for result in results:
             prefix = f"{result.schema}." if result.schema else ""
@@ -339,7 +371,7 @@ def update(
     ] = None,
     only: Annotated[
         str,
-        typer.Option("--only", help="What to update: base, sources, feeds or all"),
+        typer.Option("--only", help="What to update: base, sources, feeds, emergency or all"),
     ] = "all",
     abusech_key: Annotated[
         str | None,
@@ -357,8 +389,10 @@ def update(
         console.print(f"[red]Error: {exc}[/red]")
         raise typer.Exit(code=1) from None
 
-    if only not in ("all", "base", "sources", "feeds"):
-        console.print("[red]--only must be one of: base, sources, feeds, all[/red]")
+    if only not in ("all", "base", "sources", "feeds", "emergency"):
+        console.print(
+            "[red]--only must be one of: base, sources, feeds, emergency, all[/red]"
+        )
         raise typer.Exit(code=2)
 
     if list_sources:

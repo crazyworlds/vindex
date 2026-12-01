@@ -53,6 +53,10 @@ They run automatically when `scenarios.enabled` is true and `scenarios.dirs`
 includes `packs/scenarios` (the default). Use `vindex scenarios --check` to
 validate edits and `scenarios.inline` for site-specific hunts.
 
+`packs/web-logs` is also the default rule set for the `logs` module: log lines
+are parsed and evaluated in memory, while `packs/generic` and the product packs
+remain SQL-only.
+
 ## Usage
 
 Point the scanner at the whole pack (or a subset):
@@ -112,7 +116,8 @@ every active Sigma rule is translatable, and these rules are not.
 ## Additional sources
 
 `vindex update` installs a standard public set by default: signature-base YARA
-and C2 IOCs, Trellix YARA, ESET YARA and Blocklist Project ransomware domains.
+and C2 IOCs, Trellix YARA, ESET YARA, Citizen Lab YARA (CC BY 4.0) and
+Blocklist Project ransomware domains.
 Extra Sigma/YARA repositories and IOC lists can be added under `update.sources`:
 
 ```yaml

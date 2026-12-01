@@ -17,6 +17,7 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 
 | Area | What you get |
 |------|--------------|
+| Modules | SQL databases, file systems and log files, independently or together (`sql`, `files`, `logs`) |
 | Databases | SQLite (built in), MySQL (asyncmy) and PostgreSQL (asyncpg) via optional extras |
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
 | IOCs | CSV, MISP JSON, STIX2 bundles; exact hashes, IP/CIDR in text, Aho-Corasick substring matching |
@@ -142,7 +143,7 @@ output:
 
 | Command | Purpose |
 |---------|---------|
-| `vindex scan` | Scan database contents against rules and IOCs |
+| `vindex scan` | Scan database contents, files and/or logs against rules and IOCs |
 | `vindex list-tables` | Show tables and columns of a database |
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update-rules` | Download official YARA / Sigma rule sets |
@@ -159,6 +160,8 @@ Useful `scan` options:
 |--------|-------------|
 | `-c, --config` | YAML configuration file |
 | `--db-uri` | Override `database.uri` |
+| `--modules` | `sql`, `files`, `logs` (comma-separated) |
+| `--files` / `--logs` | Add file or log paths (repeatable) and enable the module |
 | `--tables` / `--exclude-tables` | Comma-separated table patterns |
 | `--batch-size` | Rows per batch (default `10000`) |
 | `--workers` | Parallel table workers (default `4`) |
@@ -322,6 +325,35 @@ Rules whose columns are missing from a table do not match, so a full database
 scan is safe. See `packs/README.md` for the full catalog, false-positive notes
 and the interpretation guidance.
 
+### File and log scanning
+
+Files and logs are independent modules; a database is not required:
+
+```bash
+vindex scan --config config.yaml --modules files --files /var/www
+vindex scan --config config.yaml --modules logs --logs "/var/log/nginx/*.log*"
+vindex scan --config config.yaml --modules sql,files,logs
+```
+
+```yaml
+scan:
+  modules: ["sql", "files", "logs"]
+files:
+  paths: ["/var/www"]
+  exclude: ["**/.git/**", "**/node_modules/**"]
+  max_file_size: 67108864
+logs:
+  paths: ["/var/log/nginx/*.log*"]
+  format: auto
+  sigma_dirs: ["packs/web-logs"]
+```
+
+File scanning applies YARA, sha256/sha1/md5, filename and text IOCs. Log
+scanning parses Apache/Nginx combined, JSON, syslog, `key=value` or raw lines,
+evaluates Sigma rules (default `packs/web-logs`) and matches IOCs on every line.
+Findings include the path and, for logs, the line number. `.gz` logs are read
+transparently.
+
 ### Correlation scenarios
 
 `packs/scenarios/` contains read-only SQL joins for questions a per-row rule
@@ -394,7 +426,23 @@ Defaults point at the official archives:
 - `https://github.com/SigmaHQ/sigma`
 
 Archives are extracted, nested directories flattened, and Sigma's `rules/`
-folder promoted to the destination root.
+folder promoted to the destination root. `rules-emerging-threats` and
+`rules-threat-hunting` are kept as separate directories.
+
+### Unified update
+
+```bash
+vindex update --config config.yaml
+vindex update --only sources
+vindex update --only feeds
+vindex update --only emergency   # sources + feeds only, skip base archives
+vindex update --list
+```
+
+The default sources are signature-base (YARA and C2 IOCs), Trellix YARA, ESET
+YARA, Citizen Lab YARA (CC BY 4.0) and Blocklist Project ransomware domains.
+User entries under `update.sources` are appended; `standard_sources: false`
+disables the built-in set.
 
 ---
 

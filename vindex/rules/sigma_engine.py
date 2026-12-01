@@ -163,6 +163,16 @@ class SigmaEngine(AbstractRuleEngine):
             sql_where=self._translate_to_sql(raw) if self.mode in ("sql", "auto") else None,
         )
 
+    def evaluate(self, compiled: CompiledRule, row: dict[str, Any]) -> bool:
+        """Evaluate one compiled Sigma rule against a single row."""
+
+        if not isinstance(compiled, SigmaCompiledRule) or compiled.predicate is None:
+            return False
+        try:
+            return bool(compiled.predicate(self._apply_overrides(row)))
+        except Exception:
+            return False
+
     async def scan_batch(self, batch: RowBatch, compiled: CompiledRule) -> list[RuleMatch]:
         """Evaluate a compiled Sigma rule over a row batch."""
 
