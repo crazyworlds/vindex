@@ -7,7 +7,7 @@ from typing import Any
 
 from vindex.db.base import AbstractConnection, AbstractDatabase
 from vindex.db.types import map_generic_type
-from vindex.db.uri import parse_uri
+from vindex.db.uri import ParsedURI, resolve_target
 from vindex.exceptions import DatabaseError
 from vindex.models import ColumnInfo, RowBatch
 
@@ -22,9 +22,19 @@ class MySQLConnection(AbstractConnection):
 
 
 class MySQLDatabase(AbstractDatabase):
-    """MySQL support through asyncmy."""
+    """MySQL/MariaDB support through asyncmy.
 
-    async def connect(self, uri: str) -> AbstractConnection:
+    Authentication accepts a URI, structured fields or both:
+
+    * TCP: ``host``, ``port``, ``username``, ``password``, ``database``
+    * Unix socket: ``unix_socket``
+    * TLS: ``ssl_ca``, ``ssl_cert``, ``ssl_key``
+    * Driver: ``connect_timeout``, ``charset``, ``auth_plugin``
+    """
+
+    async def connect(
+        self, uri: str | None = None, config: Any = None
+    ) -> AbstractConnection:
         try:
             import asyncmy  # type: ignore
         except ImportError as exc:
@@ -32,25 +42,14 @@ class MySQLDatabase(AbstractDatabase):
                 "asyncmy is not installed. Install it with `pip install vindex[mysql]`."
             ) from exc
 
-        parsed = parse_uri(uri)
-        kwargs: dict[str, Any] = {
-            "host": parsed.host or "localhost",
-            "port": parsed.port or 3306,
-            "user": parsed.username or "root",
-            "db": parsed.database,
-            "charset": "utf8mb4",
-            "autocommit": True,
-        }
-        if parsed.password:
-            kwargs["password"] = parsed.password
-        if parsed.params.get("ssl_ca"):
-            kwargs["ssl"] = {"ca": parsed.params["ssl_ca"]}
+        target = resolve_target(uri, config)
+        kwargs = _connect_kwargs(target)
 
         try:
             connection = await asyncmy.connect(**kwargs)
         except Exception as exc:  # pragma: no cover - driver specific
             raise DatabaseError(f"MySQL connection failed: {exc}") from exc
-        return MySQLConnection(connection, parsed.database or "")
+        return MySQLConnection(connection, target.database or "")
 
     async def list_tables(
         self, conn: AbstractConnection, schema: str | None
@@ -153,6 +152,43 @@ class MySQLDatabase(AbstractDatabase):
             await cursor.execute(f"SELECT COUNT(*) FROM `{database}`.`{table}`")
             row = await cursor.fetchone()
         return int(row[0]) if row else 0
+
+
+def _connect_kwargs(target: ParsedURI) -> dict[str, Any]:
+    """Translate a parsed target into asyncmy connection keyword arguments."""
+
+    kwargs: dict[str, Any] = {
+        "db": target.database,
+        "charset": str(target.param("charset") or "utf8mb4"),
+        "autocommit": True,
+    }
+    if target.username:
+        kwargs["user"] = target.username
+    if target.password:
+        kwargs["password"] = target.password
+
+    unix_socket = target.param("unix_socket")
+    if unix_socket:
+        kwargs["unix_socket"] = str(unix_socket)
+    else:
+        kwargs["host"] = target.host or "localhost"
+        kwargs["port"] = target.port or 3306
+
+    if target.param("connect_timeout") is not None:
+        kwargs["connect_timeout"] = int(target.param("connect_timeout"))
+    if target.param("auth_plugin"):
+        kwargs["auth_plugin"] = str(target.param("auth_plugin"))
+
+    ssl_options = {
+        "ca": target.param("ssl_ca"),
+        "cert": target.param("ssl_cert"),
+        "key": target.param("ssl_key"),
+    }
+    ssl_options = {key: value for key, value in ssl_options.items() if value}
+    if ssl_options:
+        kwargs["ssl"] = ssl_options
+
+    return kwargs
 
 
 def _current_database(connection: AbstractConnection) -> str:

@@ -11,10 +11,17 @@ database:
   # type: mysql | postgresql | sqlite
   # host: localhost
   # port: 3306
-  # username: user
+  # username: vindex
   # password: ${ENV:DB_PASSWORD}
-  # database: mydb
-  # ssl_ca: /path/ca.pem
+  # database: app
+  # ssl_ca: /etc/ssl/ca.pem
+  # ssl_cert: /etc/ssl/client.pem
+  # ssl_key: /etc/ssl/client.key
+  # ssl_mode: verify-full
+  # ssl_root_cert: /etc/ssl/root.pem
+  # unix_socket: /var/run/mysqld/mysqld.sock
+  # connect_timeout: 10
+  # charset: utf8mb4
   # extra_params: {}
 
 scan:
@@ -45,14 +52,11 @@ iocs:
 output:
   handlers:
     - type: jsonl
-      path: "results/scan_${TIMESTAMP}.jsonl"
+      path: "results/scan.jsonl"
     - type: sarif
-      path: "results/scan_${TIMESTAMP}.sarif"
+      path: "results/scan.sarif"
     - type: console
       level: "info"
-    # - type: table
-    #   database_uri: "sqlite:///results.db"
-    #   table: "scan_results"
 
 sigma_mapping:
   auto_discover: true
@@ -67,7 +71,7 @@ logging:
 
 | Section | Purpose |
 |---------|---------|
-| `database` | Connection URI or structured DB config (SQLite, MySQL, PostgreSQL) |
+| `database` | Connection URI and/or structured settings (SQLite, MySQL, PostgreSQL) |
 | `scan` | Table selection, batching, parallelism, YARA limits |
 | `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
@@ -76,3 +80,67 @@ logging:
 | `logging` | Log level and format |
 
 CLI flags override config values where applicable.
+
+## Database authentication
+
+A target can be expressed as a URI, as structured fields, or both. Explicit
+fields override the URI, which lets a URI provide the host while the password
+comes from the environment.
+
+### MySQL / MariaDB
+
+```yaml
+database:
+  type: mysql
+  host: db.internal
+  port: 3306
+  username: vindex
+  password: ${ENV:DB_PASSWORD}
+  database: app
+  charset: utf8mb4
+  connect_timeout: 10
+  ssl_ca: /etc/ssl/mysql-ca.pem
+  # ssl_cert: /etc/ssl/client.pem
+  # ssl_key: /etc/ssl/client.key
+  # unix_socket: /var/run/mysqld/mysqld.sock
+  # extra_params:
+  #   auth_plugin: mysql_native_password
+```
+
+Authentication plugins (`caching_sha2_password`, `mysql_native_password`) are
+negotiated by the driver; `auth_plugin` only forces one explicitly.
+
+### PostgreSQL
+
+```yaml
+database:
+  type: postgresql
+  host: pg.internal
+  port: 5432
+  username: vindex
+  password: ${ENV:DB_PASSWORD}
+  database: app
+  ssl_mode: verify-full          # disable|allow|prefer|require|verify-ca|verify-full
+  ssl_root_cert: /etc/ssl/root.pem
+  # ssl_cert: /etc/ssl/client.pem
+  # ssl_key: /etc/ssl/client.key
+  # unix_socket: /var/run/postgresql
+  # extra_params:
+  #   passfile: ~/.pgpass
+```
+
+Supported mechanisms depend on the server's `pg_hba.conf`: SCRAM-SHA-256,
+MD5, password and peer/trust over Unix sockets all work through the same
+options. Credentials are percent-encoded when building the libpq DSN, so
+passwords containing `@`, `:` or `/` are safe.
+
+### SQLite
+
+```yaml
+database:
+  uri: "sqlite:///relative.db"    # relative
+  # uri: "sqlite:////var/lib/app.db"  # absolute
+```
+
+`sqlite:///` follows SQLAlchemy conventions: three slashes mean a relative
+path, four an absolute one.

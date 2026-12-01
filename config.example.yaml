@@ -1,16 +1,30 @@
 database:
   # Option 1: URI (simple)
   uri: "sqlite:///target.db"
+  # uri: "mysql://user:password@localhost:3306/app?ssl_ca=/etc/ssl/mysql-ca.pem"
+  # uri: "postgresql://user:password@localhost:5432/app?sslmode=require"
 
-  # Option 2: Structured (complex)
+  # Option 2: structured connection (fields override URI components).
+  # Keep the secret out of the file with ${ENV:VAR}.
   # type: mysql | postgresql | sqlite
   # host: localhost
   # port: 3306
-  # username: user
-  # password: ${ENV:DB_PASSWORD}  # env var interpolation
-  # database: mydb
-  # ssl_ca: /path/ca.pem
-  # extra_params: {}
+  # username: vindex
+  # password: ${ENV:DB_PASSWORD}
+  # database: app
+  #
+  # TLS / SSL
+  # ssl_ca: /etc/ssl/ca.pem          # MySQL CA / PostgreSQL root certificate
+  # ssl_cert: /etc/ssl/client.pem
+  # ssl_key: /etc/ssl/client.key
+  # ssl_mode: verify-full            # PostgreSQL: disable|allow|prefer|require|verify-ca|verify-full
+  # ssl_root_cert: /etc/ssl/root.pem # PostgreSQL alias of ssl_ca
+  #
+  # Transport / driver options
+  # unix_socket: /var/run/mysqld/mysqld.sock   # MySQL / PostgreSQL
+  # connect_timeout: 10
+  # charset: utf8mb4                 # MySQL
+  # extra_params: {}                 # e.g. {auth_plugin: mysql_native_password}
 
 scan:
   tables: ["*"]              # or ["schema.table", "other_schema.*"]

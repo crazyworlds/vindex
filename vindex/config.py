@@ -31,6 +31,12 @@ def interpolate_env(value: Any) -> Any:
 
 
 class DatabaseConfig(BaseModel):
+    """Database target: either a URI or structured connection settings.
+
+    Explicit fields override the values parsed from ``uri``, which allows
+    keeping hosts/usernames in a URI and the secret in an environment variable.
+    """
+
     uri: str | None = None
     type: str | None = None  # mysql | postgresql | sqlite
     host: str | None = None
@@ -38,7 +44,20 @@ class DatabaseConfig(BaseModel):
     username: str | None = None
     password: str | None = None
     database: str | None = None
+
+    # TLS / SSL
     ssl_ca: str | None = None
+    ssl_cert: str | None = None
+    ssl_key: str | None = None
+    # PostgreSQL: disable|allow|prefer|require|verify-ca|verify-full
+    ssl_mode: str | None = None
+    ssl_root_cert: str | None = None
+
+    # Transport / driver options
+    unix_socket: str | None = None
+    connect_timeout: int | None = None
+    charset: str | None = None
+
     extra_params: dict[str, Any] = Field(default_factory=dict)
 
 

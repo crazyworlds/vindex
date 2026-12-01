@@ -21,13 +21,15 @@ class SQLiteConnection(AbstractConnection):
 
 
 class SQLiteDatabase(AbstractDatabase):
-    async def connect(self, uri: str) -> AbstractConnection:
+    async def connect(
+        self, uri: str | None = None, config: Any = None
+    ) -> AbstractConnection:
         # Strip the sqlite:// scheme using the same rules as the URI parser so
         # `sqlite:///relative.db` and `sqlite:////absolute.db` both behave.
-        from vindex.db.uri import parse_uri
+        from vindex.db.uri import resolve_target
 
-        path = parse_uri(uri).database
-        conn = await aiosqlite.connect(path)
+        target = resolve_target(uri, config)
+        conn = await aiosqlite.connect(target.database)
         conn.row_factory = aiosqlite.Row
         return SQLiteConnection(conn)
 

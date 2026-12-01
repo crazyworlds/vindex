@@ -294,16 +294,40 @@ vindex list-scans --scan-id case-2026-001 --clear
 - `mysql://user:pass@host/db`
 - `postgresql://user:pass@host/db`
 
-Structured credentials are supported too, with `${ENV:VAR}` interpolation:
+Structured credentials are supported too (no URI needed), with `${ENV:VAR}`
+interpolation so secrets never live in the file:
 
 ```yaml
 database:
-  type: postgresql
+  type: postgresql          # or mysql
   host: db.internal
+  port: 5432
   username: vindex
   password: ${ENV:DB_PASSWORD}
   database: app
+  ssl_mode: verify-full     # PostgreSQL
+  ssl_root_cert: /etc/ssl/root.pem
+  connect_timeout: 10
 ```
+
+Explicit fields override URI components, so a URI can carry the host and the
+password can come from the environment. Authentication options:
+
+| Option | MySQL | PostgreSQL |
+|--------|:-----:|:----------:|
+| `host` / `port` / `username` / `password` / `database` | ✅ | ✅ |
+| `unix_socket` (peer/socket auth) | ✅ | ✅ |
+| `ssl_ca` / `ssl_cert` / `ssl_key` | ✅ | ✅ |
+| `ssl_mode` (`require`, `verify-full`, …) | — | ✅ |
+| `ssl_root_cert` | — | ✅ |
+| `connect_timeout` | ✅ | ✅ |
+| `charset` | ✅ | — |
+| `extra_params.auth_plugin` | ✅ | — |
+| `extra_params.passfile` (pgpass) | — | ✅ |
+
+Credentials are never logged. MySQL and PostgreSQL report authentication
+failures verbatim (for example *Access denied* or *password authentication
+failed*) and exit with status 1.
 
 See [`docs/configuration.md`](docs/configuration.md) for the full reference.
 

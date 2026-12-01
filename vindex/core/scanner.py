@@ -55,11 +55,11 @@ class Scanner:
     async def connect(self) -> None:
         """Connect to the configured database."""
 
-        uri = self.settings.database.uri
-        if not uri:
-            raise DatabaseError("No database.uri configured")
-        self.database = create_database(uri)
-        self.connection = await self.database.connect(uri)
+        db_config = self.settings.database
+        if not db_config.uri and not db_config.type:
+            raise DatabaseError("No database.uri or database.type configured")
+        self.database = create_database(db_config.uri, db_config)
+        self.connection = await self.database.connect(db_config.uri, db_config)
 
     async def close(self) -> None:
         """Close the database connection."""

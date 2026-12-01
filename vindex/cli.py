@@ -201,13 +201,19 @@ def test_rules(
 
 @app.command()
 def list_tables(
-    db_uri: Annotated[str, typer.Option("--db-uri", help="Database URI")],
+    db_uri: Annotated[
+        str | None, typer.Option("--db-uri", help="Database URI")
+    ] = None,
+    config: Annotated[
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+    ] = None,
 ) -> None:
     """Show tables and columns in a database."""
 
     async def _list() -> None:
-        database = create_database(db_uri)
-        connection = await database.connect(db_uri)
+        db_config = load_config(config).database if config else None
+        database = create_database(db_uri, db_config)
+        connection = await database.connect(db_uri, db_config)
         try:
             tables = await database.list_tables(connection, None)
             if not tables:

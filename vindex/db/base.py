@@ -20,7 +20,10 @@ class AbstractDatabase(ABC):
     """Vendor-specific database implementation."""
 
     @abstractmethod
-    async def connect(self, uri: str) -> AbstractConnection: ...
+    async def connect(
+        self, uri: str | None = None, config: Any = None
+    ) -> AbstractConnection:
+        """Connect using a URI, structured configuration, or both."""
 
     @abstractmethod
     async def list_tables(

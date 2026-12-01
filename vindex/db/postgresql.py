@@ -7,19 +7,9 @@ from typing import Any
 
 from vindex.db.base import AbstractConnection, AbstractDatabase
 from vindex.db.types import map_generic_type
-from vindex.db.uri import parse_uri
+from vindex.db.uri import build_postgres_dsn, resolve_target
 from vindex.exceptions import DatabaseError
 from vindex.models import ColumnInfo, RowBatch
-
-_DSN_KEYS = {
-    "sslmode",
-    "sslcert",
-    "sslkey",
-    "sslrootcert",
-    "application_name",
-    "connect_timeout",
-    "statement_cache_size",
-}
 
 
 class PostgresConnection(AbstractConnection):
@@ -31,9 +21,19 @@ class PostgresConnection(AbstractConnection):
 
 
 class PostgresDatabase(AbstractDatabase):
-    """PostgreSQL support through asyncpg."""
+    """PostgreSQL support through asyncpg.
 
-    async def connect(self, uri: str) -> AbstractConnection:
+    Authentication accepts a URI, structured fields or both:
+
+    * TCP: ``host``, ``port``, ``username``, ``password``, ``database``
+    * Unix socket: ``unix_socket`` replaced via the libpq ``host`` parameter
+    * TLS: ``ssl_mode``, ``ssl_root_cert`` (or ``ssl_ca``), ``ssl_cert``, ``ssl_key``
+    * Other: ``connect_timeout``, ``application_name``, ``passfile`` (pgpass)
+    """
+
+    async def connect(
+        self, uri: str | None = None, config: Any = None
+    ) -> AbstractConnection:
         try:
             import asyncpg  # type: ignore
         except ImportError as exc:
@@ -41,26 +41,18 @@ class PostgresDatabase(AbstractDatabase):
                 "asyncpg is not installed. Install it with `pip install vindex[postgresql]`."
             ) from exc
 
-        parsed = parse_uri(uri)
-        # asyncpg understands libpq DSN keywords, so rebuild a safe DSN.
-        parts = ["postgresql://"]
-        if parsed.username:
-            parts.append(parsed.username)
-            if parsed.password:
-                parts.append(f":{parsed.password}")
-            parts.append("@")
-        parts.append(parsed.host or "localhost")
-        if parsed.port:
-            parts.append(f":{parsed.port}")
-        parts.append(f"/{parsed.database}")
+        target = resolve_target(uri, config)
+        dsn = build_postgres_dsn(target)
 
-        params = {k: v for k, v in parsed.params.items() if k in _DSN_KEYS}
-        if params:
-            query = "&".join(f"{k}={v}" for k, v in params.items())
-            parts.append(f"?{query}")
+        # asyncpg takes these as keyword arguments, not libpq DSN parameters.
+        kwargs: dict[str, Any] = {}
+        if target.param("connect_timeout") is not None:
+            kwargs["timeout"] = float(target.param("connect_timeout"))
+        if target.param("statement_cache_size") is not None:
+            kwargs["statement_cache_size"] = int(target.param("statement_cache_size"))
 
         try:
-            connection = await asyncpg.connect("".join(parts))
+            connection = await asyncpg.connect(dsn, **kwargs)
         except Exception as exc:  # pragma: no cover - driver specific
             raise DatabaseError(f"PostgreSQL connection failed: {exc}") from exc
         return PostgresConnection(connection)
