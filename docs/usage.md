@@ -5,10 +5,11 @@ rules, custom DSL rules, Python callables, and IOCs.
 
 ## Install
 
-Target platforms are Linux and Windows; `yara-python` has wheels for CPython
-3.11–3.13 on both. Always install inside a virtual environment; installing into
-the system Python is discouraged and blocked by default on modern
-distributions (PEP 668).
+Supported platforms are Linux, Windows and macOS (x86_64 10.13+, arm64 11+;
+wheels for CPython 3.11–3.13, with the 4.5.2 universal2 wheel on older macOS).
+BSD builds `yara-python` and `pydantic-core` from source. Always install inside
+a virtual environment; installing into the system Python is discouraged and
+blocked by default on modern distributions (PEP 668).
 
 ```bash
 git clone https://github.com/crazyworlds/vindex.git

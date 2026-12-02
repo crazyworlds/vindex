@@ -76,8 +76,11 @@ python -m pip install --upgrade pip
 
 ### 2. Install Vindex
 
-Target platforms are Linux and Windows. `yara-python` ships wheels for CPython
-3.11–3.13 on both, so no compiler is needed on supported platforms.
+Supported platforms are Linux, Windows and macOS. `yara-python` ships wheels
+for CPython 3.11–3.13 on Linux and Windows and for macOS (x86_64 10.13+,
+arm64 11+); pip selects the 4.5.2 universal2/x86_64 wheel when the 4.5.4 wheel
+requires macOS 14.
+The BSD family needs a source build (see below).
 
 Standard install (SQLite, YARA, DSL/Python rules):
 
@@ -92,6 +95,18 @@ pip install ".[all]"
 ```
 
 Individual extras: `mysql`, `postgresql`, `sigma`, `stix`, `fast`.
+
+| Platform | Binary wheels | Notes |
+|---|---|---|
+| Linux | yes | manylinux x86_64/aarch64/i686 |
+| Windows | yes | win_amd64/win32 |
+| macOS | yes | x86_64 10.13+, arm64 11+; 4.5.4 for macOS 14+, 4.5.2 universal2 fallback for older releases |
+| FreeBSD / OpenBSD | no | source build: Rust (pydantic-core) + C compiler/OpenSSL; `yara-python` supports these targets in its build script |
+| NetBSD | no | source build, not tested in CI |
+
+BSD is not part of the CI matrix yet. The Vindex code itself uses only portable
+Python APIs (no Linux-specific syscalls); the blockers are third-party binary
+wheels.
 
 For development (editable install plus test and lint tooling):
 
