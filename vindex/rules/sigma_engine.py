@@ -201,6 +201,7 @@ class SigmaEngine(AbstractRuleEngine):
                         meta={"source": compiled.rule_id.removeprefix("sigma:")},
                         matched_data={},
                         row_pk=batch.pk_values[index] if batch.pk_values else row.get("id"),
+                        row_index=index,
                         table=batch.table,
                     )
                 )

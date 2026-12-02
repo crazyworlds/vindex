@@ -1,3 +1,15 @@
+scan:
+  modules: ["sql"]           # sql, files, logs (use only what you need)
+  tables: ["*"]              # or ["schema.table", "other_schema.*"]
+  exclude_tables: ["tmp_*"]
+  batch_size: 10000
+  max_workers: 4
+  use_processes: false       # true for CPU-heavy rules
+  resume: false
+  scan_id: null              # auto-generate if null
+  yara_max_blob_size: 67108864   # 64MB, 0 = no limit
+  yara_chunk_size: 1048576       # 1MB streaming chunks
+
 database:
   # Option 1: URI (simple)
   uri: "sqlite:///target.db"
@@ -25,18 +37,6 @@ database:
   # connect_timeout: 10
   # charset: utf8mb4                 # MySQL
   # extra_params: {}                 # e.g. {auth_plugin: mysql_native_password}
-
-scan:
-  modules: ["sql"]           # sql, files, logs (use only what you need)
-  tables: ["*"]              # or ["schema.table", "other_schema.*"]
-  exclude_tables: ["tmp_*"]
-  batch_size: 10000
-  max_workers: 4
-  use_processes: false       # true for CPU-heavy rules
-  resume: false
-  scan_id: null              # auto-generate if null
-  yara_max_blob_size: 67108864   # 64MB, 0 = no limit
-  yara_chunk_size: 1048576       # 1MB streaming chunks
 
 files:
   # File scanning uses YARA, sha256/md5/sha1 IOCs, filename IOCs and text IOCs.
@@ -99,9 +99,8 @@ update:
   # Public APT/IOC sources are installed by default: signature-base YARA and
   # C2 IOCs (DRL 1.1), Trellix YARA (Apache-2.0), ESET YARA (BSD-2-Clause),
   # Citizen Lab YARA (CC BY 4.0) and the Blocklist Project ransomware domains
-  # (Unlicense). Set
-  # `standard_sources: false` to disable them. Check each upstream license
-  # before redistributing.
+  # (Unlicense). Set `standard_sources: false` to disable them. Check each
+  # upstream license before redistributing.
   standard_sources: true
   #
   # `vindex update --only emergency` refreshes only sources and feeds.
@@ -110,27 +109,32 @@ update:
   # with the same name overrides the standard one. `include` uses shell-style
   # globs on archive paths.
   #
-  # sources:
-  #   - name: signature-base
-  #     kind: yara
-  #     url: "https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip"
-  #     include: ["yara/*.yar", "yara/**/*.yar"]
-  #   - name: signature-base-c2
-  #     kind: ioc
-  #     url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt"
-  #     parser: mixed
-  #   - name: signature-base-filenames
-  #     kind: ioc
-  #     url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/filename-iocs.txt"
-  #     parser: regex_list
-  #   - name: yara-rules
-  #     kind: yara
-  #     url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
-  #     include: ["**/*.yar"]
-  #   - name: internal-sigma
-  #     kind: sigma
-  #     url: "https://intranet.example/rules.zip"
-  #     include: ["**/*.yml"]
+  sources:
+    # Signature-base (Neo23x0) — YARA rules + C2/filename IOCs (DRL 1.1)
+    - name: signature-base
+      kind: yara
+      url: "https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip"
+      include: ["yara/*.yar", "yara/**/*.yar"]
+    - name: signature-base-c2
+      kind: ioc
+      url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt"
+      parser: mixed
+    - name: signature-base-filenames
+      kind: ioc
+      url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/filename-iocs.txt"
+      parser: regex_list
+
+    # YARA-Rules community repository (MIT)
+    - name: yara-rules
+      kind: yara
+      url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
+      include: ["**/*.yar"]
+
+    # Internal/private Sigma rules (example — replace URL)
+    # - name: internal-sigma
+    #   kind: sigma
+    #   url: "https://intranet.example/rules.zip"
+    #   include: ["**/*.yml"]
 
 scenarios:
   # Read-only SQL hunts that correlate rows across tables (recent WordPress
@@ -158,6 +162,8 @@ output:
       path: "results/scan_${TIMESTAMP}.sarif"
     - type: console
       level: "info"
+    - type: html
+      path: "results/scan_${TIMESTAMP}.html"
     # - type: table
     #   database_uri: "sqlite:///results.db"
     #   table: "scan_results"

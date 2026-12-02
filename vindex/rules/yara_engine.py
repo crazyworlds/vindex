@@ -102,6 +102,7 @@ class YaraEngine(AbstractRuleEngine):
                             meta={"source": yara_rule.source_path, "column": column},
                             matched_data={column: _truncate(value)},
                             row_pk=batch.pk_values[index] if batch.pk_values else row.get("id"),
+                            row_index=index,
                             table=batch.table,
                         )
                     )

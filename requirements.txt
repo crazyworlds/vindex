@@ -8,15 +8,15 @@ aiosqlite>=0.19
 yara-python>=4.3
 
 # Optional database drivers
-# asyncmy>=0.2.5        # MySQL
-# asyncpg>=0.29         # PostgreSQL
+asyncmy>=0.2.5        # MySQL
+asyncpg>=0.29         # PostgreSQL
 
 # Optional rule/IOC backends
-# pysigma>=0.11         # Sigma -> SQL translation
-# stix2>=3.1            # STIX2 IOC bundles
-# pyahocorasick>=2.1    # faster IOC substring matching
+pysigma>=0.11         # Sigma -> SQL translation
+stix2>=3.1            # STIX2 IOC bundles
+pyahocorasick>=2.1    # faster IOC substring matching
 
-# Development / test
+# Development / test (commented out - install with: pip install vindex[dev])
 # pytest>=8.2
 # pytest-asyncio>=0.23
 # pytest-cov>=5.0

@@ -142,10 +142,12 @@ class PythonEngine(AbstractRuleEngine):
                 meta={"source": rule.source_path},
                 matched_data={},
                 row_pk=pk,
+                row_index=index,
                 table=batch.table,
             )
         if isinstance(result, RuleMatch):
             result.row_pk = result.row_pk if result.row_pk is not None else pk
+            result.row_index = result.row_index if result.row_index is not None else index
             result.table = result.table or batch.table
             return result
         return None

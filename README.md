@@ -1,5 +1,9 @@
 # Vindex
 
+<p align="center">
+  <img src="assets/vindex-logo.svg" alt="Vindex — Database, Files and Logs DFIR Scanner" width="420">
+</p>
+
 **Database scanner for incident response** — inspect database contents against
 YARA rules, Sigma rules, custom DSL rules, Python callables and indicator
 feeds (IOC), without wiping or "condemning" the evidence first.
@@ -51,7 +55,7 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Correlation | Read-only SQL scenarios join tables (recent WordPress/Joomla/Magento/PrestaShop/Moodle/Drupal admins), with custom inline or YAML hunts |
 | Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
-| Output | JSONL, SARIF 2.1.0, console and results-table writers, combinable |
+| Output | JSONL, SARIF 2.1.0, HTML report, console and results-table writers, combinable |
 | Safety | Parameterised DB access, restricted Python namespace, blob-size limits |
 
 ---
@@ -567,6 +571,7 @@ soon as it is found.
 | JSONL | `jsonl` | One JSON object per match, streamed and flushed per line |
 | SARIF | `sarif` | SARIF 2.1.0 log written on completion |
 | Console | `console` | Rich-formatted matches and a per-table summary |
+| HTML | `html` | Self-contained, filterable report (offline, no external assets) |
 | Table | `table` | Matches inserted into a `scan_results` table (SQLite only) |
 
 ### JSONL schema
@@ -617,6 +622,35 @@ output:
       database_uri: "sqlite:///results.db"
       table: "scan_results"
 ```
+
+### HTML report
+
+The `html` handler writes a single self-contained `.html` file that opens offline
+(no CDN, web fonts, or build step), so it is safe on an air-gapped workstation.
+It is an independent design inspired by common forensic "lite" reports, but
+oriented to DFIR review and third-party verification:
+
+- Summary cards: total findings plus counts per severity.
+- **Evidence is the result of the locator**: each finding has a *How to find it*
+  panel (the reproducible locator — a ready-to-run `SELECT * FROM \`table\` WHERE \`pk\` = …`
+  with schema and composite keys, or the `path:line` + SHA-256 for files/logs)
+  and an *Evidence* panel showing the **result of that locator** — the actual
+  detected row/data, not the rule's own metadata.
+- **Closed by default**: every collapsible panel starts closed, with an
+  *Open all / Close all* control to expand them in one click.
+- **Readable without JavaScript**: findings, locators and evidence are rendered
+  server-side. Severity filtering and the open/close-all controls are
+  progressive enhancement.
+
+```yaml
+output:
+  handlers:
+    - type: html
+      path: "results/scan_${TIMESTAMP}.html"
+```
+
+Matches are accumulated in memory and the report is written once at the end of
+the scan (like the `sarif` handler).
 
 ---
 
@@ -677,7 +711,7 @@ vindex/
 │   ├── rules/             # YARA, Sigma, DSL, Python engines + cache/registry/updater
 │   ├── ioc/               # Loaders (CSV/MISP/STIX) + Aho-Corasick matcher + feeds
 │   ├── checkpoint/        # SQLite checkpoint store and manager
-│   ├── output/            # JSONL, SARIF, console, table handlers
+│   ├── output/            # JSONL, SARIF, HTML, console, table handlers
 │   └── utils/             # Sigma field mapping
 ├── packs/                 # Curated post-exploitation rules + scenarios (see packs/README.md)
 ├── tests/                 # Unit + SQLite/MySQL/PostgreSQL integration tests

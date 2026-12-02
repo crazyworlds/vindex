@@ -11,6 +11,7 @@ import typer
 from rich.console import Console
 
 from vindex import __version__
+from vindex.branding import print_banner
 from vindex.checkpoint.store import CheckpointStore
 from vindex.config import OutputHandlerConfig, load_config
 from vindex.core.scanner import Scanner
@@ -33,6 +34,18 @@ app = typer.Typer(
 console = Console()
 
 
+@app.callback()
+def _main(
+    no_banner: Annotated[
+        bool, typer.Option("--no-banner", help="Suppress the startup banner")
+    ] = False,
+) -> None:
+    """Vindex — Database, Files and Logs DFIR Scanner."""
+
+    if not no_banner:
+        print_banner(console, __version__, compact=not console.is_terminal)
+
+
 def _run_async(coro) -> None:
     """Run an async coroutine from a synchronous Typer command."""
 
@@ -50,7 +63,7 @@ def _run_async(coro) -> None:
 def version() -> None:
     """Show the Vindex version."""
 
-    console.print(f"vindex {__version__}")
+    console.print(f"[bold #F59E0B]Vindex[/] [dim]v{__version__}[/]")
 
 
 @app.command()

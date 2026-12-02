@@ -16,6 +16,7 @@ from vindex.ioc.matcher import IOCMatcher
 from vindex.models import RuleMatch, ScanResult, TableSpec
 from vindex.output.base import AbstractOutputHandler
 from vindex.output.console import ConsoleHandler
+from vindex.output.html import HTMLHandler
 from vindex.output.jsonl import JSONLHandler
 from vindex.output.sarif import SARIFHandler
 from vindex.output.table import TableHandler
@@ -27,6 +28,26 @@ from vindex.rules.sigma_engine import SigmaEngine
 from vindex.rules.yara_engine import YaraEngine
 from vindex.scenarios import ScenarioEngine, ScenarioLoader
 from vindex.utils.mapping import SigmaFieldMapper
+
+# Per-value and per-row caps for the full-row "result" attached to each match.
+# Large TEXT/JSON blobs are truncated so a finding stays readable and the report
+# file stays a sensible size; the locator still lets a reviewer pull the full row.
+_ROW_VALUE_LIMIT = 4096
+_ROW_MAX_COLUMNS = 256
+
+
+def _truncate_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Return a bounded copy of a source row for evidence display."""
+
+    out: dict[str, Any] = {}
+    for column, value in list(row.items())[:_ROW_MAX_COLUMNS]:
+        if isinstance(value, (bytes, bytearray)):
+            out[column] = f"<{len(value)} bytes>"
+        elif isinstance(value, str) and len(value) > _ROW_VALUE_LIMIT:
+            out[column] = value[:_ROW_VALUE_LIMIT] + f"… (+{len(value) - _ROW_VALUE_LIMIT} chars)"
+        else:
+            out[column] = value
+    return out
 
 
 class Scanner:
@@ -204,6 +225,8 @@ class Scanner:
                 self.output_handlers.append(SARIFHandler(handler.path or "results.sarif"))
             elif handler.type == "console":
                 self.output_handlers.append(ConsoleHandler(level=handler.level))
+            elif handler.type == "html":
+                self.output_handlers.append(HTMLHandler(handler.path or "report.html"))
             elif handler.type == "table":
                 if self.database is None or self.connection is None:
                     raise VindexError("The 'table' output handler requires a database connection")
@@ -364,6 +387,7 @@ class Scanner:
         binary_columns = [
             c.name for c in spec.columns if c.generic_type in ("BINARY", "TEXT", "JSON")
         ]
+        pk_columns = [c.name for c in spec.columns if c.is_primary_key]
 
         total_rows = checkpoint.get("rows_processed", 0) if checkpoint else 0
         last_pk: Any = checkpoint.get("last_pk") if checkpoint else None
@@ -406,11 +430,26 @@ class Scanner:
                     for index, row in enumerate(batch.rows):
                         for match in self.ioc_matcher.match_row(row, text_columns):
                             match.row_pk = batch.pk_values[index] if batch.pk_values else None
+                            match.row_index = index
                             matches.append(match)
 
                 for match in matches:
                     if not match.table:
                         match.table = batch.table
+                    # Enrich metadata so downstream outputs (e.g. the HTML
+                    # report) can point a reviewer at the exact row.
+                    if spec.schema and "schema" not in match.meta:
+                        match.meta["schema"] = spec.schema
+                    if pk_columns and "pk_columns" not in match.meta:
+                        match.meta["pk_columns"] = list(pk_columns)
+                    # Attach the full source row so outputs can show the actual
+                    # result (the evidence), not only which rule fired.
+                    if (
+                        match.row_index is not None
+                        and "row_data" not in match.meta
+                        and 0 <= match.row_index < len(batch.rows)
+                    ):
+                        match.meta["row_data"] = _truncate_row(batch.rows[match.row_index])
                     result.matches.append(match)
                     await self._emit(match)
 

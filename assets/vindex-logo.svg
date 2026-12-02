@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 156" width="560" height="156" role="img" aria-label="Vindex — Database, Files and Logs DFIR Scanner">
+  <!-- Card background (leggibile sia su tema chiaro che scuro) -->
+  <rect x="6" y="6" width="548" height="144" rx="16" fill="#0B1120" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Scudo / Scutum -->
+  <polygon
+    points="40,26 124,26 130,32 130,82 82,132 34,82 34,32"
+    fill="#111C33"
+    stroke="#334155"
+    stroke-width="2.5"
+    stroke-linejoin="round"
+  />
+
+  <!-- 3 righe DB stilizzate -->
+  <rect x="55" y="44" width="54" height="7" rx="3.5" fill="#22304A"/>
+  <rect x="50" y="60" width="64" height="7" rx="3.5" fill="#22304A"/>
+  <rect x="57" y="76" width="50" height="7" rx="3.5" fill="#22304A"/>
+
+  <!-- Fascio di scansione -->
+  <line x1="28" y1="80" x2="136" y2="80" stroke="#22D3EE" stroke-width="1.8" stroke-opacity="0.75"/>
+  <circle cx="28" cy="80" r="3" fill="#22D3EE"/>
+  <circle cx="136" cy="80" r="3" fill="#22D3EE"/>
+
+  <!-- V bicolore (Bronzo romano + Ciano DFIR) -->
+  <polygon points="50,39 66,39 82,92 82,113" fill="#F59E0B"/>
+  <polygon points="114,39 98,39 82,92 82,113" fill="#22D3EE"/>
+
+  <!-- Wordmark e sottotitolo -->
+  <text x="164" y="69"
+        font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif"
+        font-size="42" font-weight="800" letter-spacing="3" fill="#F8FAFC">VINDEX</text>
+
+  <text x="166" y="94"
+        font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
+        font-size="11.5" font-weight="700" letter-spacing="1.1" fill="#94A3B8">DATABASE · FILES · LOGS // DFIR SCANNER</text>
+
+  <!-- Engine pills -->
+  <rect x="166" y="110" width="54" height="22" rx="5" fill="#131E33" stroke="#F59E0B" stroke-width="1.2"/>
+  <text x="193" y="125" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#F59E0B">YARA</text>
+
+  <rect x="230" y="110" width="62" height="22" rx="5" fill="#131E33" stroke="#22D3EE" stroke-width="1.2"/>
+  <text x="261" y="125" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#22D3EE">SIGMA</text>
+
+  <rect x="302" y="110" width="46" height="22" rx="5" fill="#131E33" stroke="#38BDF8" stroke-width="1.2"/>
+  <text x="325" y="125" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#38BDF8">DSL</text>
+
+  <rect x="358" y="110" width="46" height="22" rx="5" fill="#131E33" stroke="#A78BFA" stroke-width="1.2"/>
+  <text x="381" y="125" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#A78BFA">IOC</text>
+</svg>

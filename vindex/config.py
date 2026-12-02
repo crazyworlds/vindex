@@ -121,7 +121,7 @@ class IOCConfig(BaseModel):
 
 
 class OutputHandlerConfig(BaseModel):
-    type: str  # jsonl | sarif | console | table
+    type: str  # jsonl | sarif | console | table | html
     path: str | None = None
     level: str = "info"
     database_uri: str | None = None

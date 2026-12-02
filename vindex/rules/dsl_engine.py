@@ -147,6 +147,7 @@ class DslEngine(AbstractRuleEngine):
                         meta={"source": rule.source_path},
                         matched_data={rule.column: cell},
                         row_pk=batch.pk_values[index] if batch.pk_values else row.get("id"),
+                        row_index=index,
                         table=batch.table,
                     )
                 )

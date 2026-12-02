@@ -51,6 +51,7 @@ class RuleMatch:
     meta: dict[str, Any] = field(default_factory=dict)
     matched_data: dict[str, Any] = field(default_factory=dict)
     row_pk: Any = None
+    row_index: int | None = None
     table: str = ""
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 
