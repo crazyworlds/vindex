@@ -272,6 +272,10 @@ def _parse_tweetfeed(text: str, spec: FeedSpec) -> list[IOCEntry]:
         "sha1": IOCType.HASH_SHA1,
         "sha256": IOCType.HASH_SHA256,
         "email": IOCType.EMAIL,
+        "user-agent": IOCType.USER_AGENT,
+        "user_agent": IOCType.USER_AGENT,
+        "useragent": IOCType.USER_AGENT,
+        "ua": IOCType.USER_AGENT,
     }
     entries: list[IOCEntry] = []
     for row in csv.reader(_data_lines(text)):
@@ -456,6 +460,20 @@ def _parse_regex_list(text: str, spec: FeedSpec) -> list[IOCEntry]:
     return entries
 
 
+def _parse_user_agents(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    """One user-agent string per line (spaces and slashes preserved)."""
+
+    entries: list[IOCEntry] = []
+    for line in _data_lines(text):
+        value = line.strip()
+        if not value:
+            continue
+        entry = _entry(spec, IOCType.USER_AGENT, value)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
 def _parse_hosts(text: str, spec: FeedSpec) -> list[IOCEntry]:
     """Hosts-style blocklists: ``0.0.0.0 evil.example`` (or 127.0.0.1)."""
 
@@ -513,6 +531,7 @@ _PARSERS: dict[str, Callable[[str, FeedSpec], list[IOCEntry]]] = {
     "cidr": _parse_plain_cidr,
     "mixed": _parse_mixed,
     "hosts": _parse_hosts,
+    "user_agents": _parse_user_agents,
     "regex_list": _parse_regex_list,
     "csv": _parse_ioc_csv,
 }

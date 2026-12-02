@@ -1,17 +1,17 @@
-# Vindex runtime dependencies (minimal install)
+# Vindex runtime dependencies
 pydantic>=2.7
 pydantic-settings>=2.3
 pyyaml>=6.0
 typer>=0.12
 rich>=13.7
 aiosqlite>=0.19
+yara-python>=4.3
 
 # Optional database drivers
 # asyncmy>=0.2.5        # MySQL
 # asyncpg>=0.29         # PostgreSQL
 
 # Optional rule/IOC backends
-# yara-python>=4.3      # YARA rule support
 # pysigma>=0.11         # Sigma -> SQL translation
 # stix2>=3.1            # STIX2 IOC bundles
 # pyahocorasick>=2.1    # faster IOC substring matching

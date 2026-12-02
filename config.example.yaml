@@ -47,7 +47,6 @@ files:
     - "**/.venv/**"
   max_file_size: 67108864    # 64MB per file; 0 = no limit
   follow_symlinks: false
-  yara_dirs: []              # extra YARA dirs, in addition to rules.yara_dirs
   ioc_matching: true
   hash_matching: true
 

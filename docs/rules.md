@@ -123,7 +123,7 @@ def rule(row: dict):
 
 Indicators of compromise are loaded from CSV, MISP JSON, STIX2 bundles, and
 directories under `iocs.*`. Supported types: MD5, SHA1, SHA256, IPv4, IPv6,
-domain, URL, filename, email, CIDR, regex.
+domain, URL, filename, email, user agent, CIDR, regex.
 
 Exact-match types (hashes) use hash-set lookup. IP addresses are extracted from
 the text with a single regex and checked against exact values and CIDR ranges.

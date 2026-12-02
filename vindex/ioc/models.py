@@ -16,6 +16,7 @@ class IOCType:
     URL = "url"
     FILENAME = "filename"
     EMAIL = "email"
+    USER_AGENT = "user_agent"
     CIDR = "cidr"
     REGEX = "regex"
 

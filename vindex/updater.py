@@ -51,6 +51,7 @@ IOC_PARSERS = (
     "cidr",
     "mixed",
     "hosts",
+    "user_agents",
     "regex_list",
     "spamhaus_drop",
     "csv",

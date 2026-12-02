@@ -100,7 +100,6 @@ files:
   exclude: ["**/.git/**", "**/node_modules/**"]
   max_file_size: 67108864
   follow_symlinks: false
-  yara_dirs: []               # added to rules.yara_dirs
   ioc_matching: true
   hash_matching: true
 
@@ -112,12 +111,13 @@ logs:
   ioc_matching: true
 ```
 
-Files are checked with YARA (if `yara-python` is installed), sha256/sha1/md5,
+Files are checked with YARA (the `yara-python` dependency is installed by default), sha256/sha1/md5,
 filename and text IOCs. Logs are parsed line by line: Apache/Nginx combined,
 JSON, syslog, `key=value` or raw. The parser exposes common Sigma field aliases
 (`c-ip`, `cs-method`, `cs-uri-stem`, `sc-status`, `cs-user-agent`) and the
 original line, so keyword and field rules both work. IOC matching runs on every
-line. Use `--files` / `--logs` on the command line to add paths and enable the
+line and on the parsed `user_agent` field, so IP/CIDR and known malicious
+user-agent indicators are both detected. Use `--files` / `--logs` on the command line to add paths and enable the
 module without editing the configuration.
 
 ## Database authentication
@@ -208,7 +208,7 @@ update:
     - name: signature-base-c2
       kind: ioc
       url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
-      parser: mixed        # auto | urls | domains | plain_ip | cidr | mixed | hosts | regex_list | csv | misp | stix
+      parser: mixed        # auto | urls | domains | plain_ip | cidr | mixed | hosts | user_agents | regex_list | csv | misp | stix
       severity: HIGH
       tags: [apt]
 ```

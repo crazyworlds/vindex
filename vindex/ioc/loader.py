@@ -136,6 +136,9 @@ def _misp_type_to_ioc(misp_type: str) -> str:
         "url": IOCType.URL,
         "filename": IOCType.FILENAME,
         "email": IOCType.EMAIL,
+        "user-agent": IOCType.USER_AGENT,
+        "user_agent": IOCType.USER_AGENT,
+        "useragent": IOCType.USER_AGENT,
         "regex": IOCType.REGEX,
     }
     return mapping.get(misp_type, IOCType.REGEX)

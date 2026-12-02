@@ -89,7 +89,6 @@ class FilesConfig(BaseModel):
     )
     max_file_size: int = 67_108_864
     follow_symlinks: bool = False
-    yara_dirs: list[str] = Field(default_factory=list)
     ioc_matching: bool = True
     hash_matching: bool = True
 

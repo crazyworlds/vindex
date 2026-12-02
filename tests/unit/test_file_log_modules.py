@@ -103,7 +103,13 @@ def test_log_module_runs_sigma_and_iocs(tmp_path):
         '200 100 "-" "Mozilla/5.0"\n',
         encoding="utf-8",
     )
-    iocs = _ioc_file(tmp_path, ["ipv4,1.2.3.4,test,c2,HIGH,{}"])
+    iocs = _ioc_file(
+        tmp_path,
+        [
+            "ipv4,1.2.3.4,test,c2,HIGH,{}",
+            "user_agent,sqlmap/1.7.2,test,scanner,HIGH,{}",
+        ],
+    )
 
     settings = _settings(
         tmp_path,
@@ -119,7 +125,9 @@ def test_log_module_runs_sigma_and_iocs(tmp_path):
     names = {match.rule_name for match in results[0].matches}
     assert "Web exploitation attempt recorded in logs" in names
     assert "Vulnerability scanner user agent" in names
-    assert any(match.rule_type == "IOC" for match in results[0].matches)
+    rule_ids = {match.rule_id for match in results[0].matches}
+    assert "ioc:ipv4:1.2.3.4" in rule_ids
+    assert "ioc:user_agent:sqlmap/1.7.2" in rule_ids
     assert all(match.row_pk in (1, 2) for match in results[0].matches)
     assert all(match.table == str(log) for match in results[0].matches)
 
@@ -127,20 +135,23 @@ def test_log_module_runs_sigma_and_iocs(tmp_path):
 def test_log_module_supports_json_lines(tmp_path):
     log = tmp_path / "app.log"
     log.write_text(
-        '{"client_ip": "1.2.3.4", "request_uri": "/x", "user_agent": "nuclei"}\n'
+        '{"client_ip": "1.2.3.4", "request_uri": "/x", "user_agent": "EvilBot/2.0"}\n'
         '{"client_ip": "8.8.8.8", "request_uri": "/", "user_agent": "curl"}\n',
         encoding="utf-8",
     )
+    iocs = _ioc_file(tmp_path, ["user_agent,EvilBot/2.0,test,malware,HIGH,{}"])
     settings = _settings(
         tmp_path,
         scan={"modules": ["logs"], "max_workers": 1},
         files={"paths": []},
         logs={"paths": [str(log)], "sigma_dirs": [str(PACKS / "web-logs")]},
+        iocs={"dirs": [], "csv_files": [str(iocs)]},
     )
     results = asyncio.run(Scanner(settings, use_cache=False).scan())
 
     assert results[0].matches
     assert all(match.meta["log_format"] == "json" for match in results[0].matches)
+    assert any(match.rule_id.startswith("ioc:user_agent:") for match in results[0].matches)
 
 
 def test_all_modules_can_run_together(tmp_path):

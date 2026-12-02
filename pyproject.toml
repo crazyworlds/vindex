@@ -32,19 +32,18 @@ dependencies = [
     "typer>=0.12",
     "rich>=13.7",
     "aiosqlite>=0.19",
+    "yara-python>=4.3",
 ]
 
 [project.optional-dependencies]
 mysql = ["asyncmy>=0.2.5"]
 postgresql = ["asyncpg>=0.29"]
-yara = ["yara-python>=4.3"]
 sigma = ["pysigma>=0.11"]
 stix = ["stix2>=3.1"]
 fast = ["pyahocorasick>=2.1"]
 all = [
     "asyncmy>=0.2.5",
     "asyncpg>=0.29",
-    "yara-python>=4.3",
     "pysigma>=0.11",
     "stix2>=3.1",
     "pyahocorasick>=2.1",

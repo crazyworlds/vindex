@@ -105,7 +105,6 @@ class Scanner:
         cfg = {
             "modules": self.settings.scan.modules,
             "yara_dirs": self.settings.rules.yara_dirs,
-            "files_yara_dirs": self.settings.files.yara_dirs,
             "sigma_dirs": self.settings.rules.sigma_dirs,
             "logs_sigma_dirs": self.settings.logs.sigma_dirs,
             "sigma_mode": self.settings.rules.sigma_mode,
@@ -132,8 +131,9 @@ class Scanner:
 
         loaders: list[tuple[str, list[str], tuple[str, ...], Any]] = []
         if modules & {"sql", "files"}:
-            yara_dirs = [*self.settings.rules.yara_dirs, *self.settings.files.yara_dirs]
-            loaders.append(("YARA", yara_dirs, (".yar", ".yara"), self.yara_engine))
+            loaders.append(
+                ("YARA", self.settings.rules.yara_dirs, (".yar", ".yara"), self.yara_engine)
+            )
         if "sql" in modules:
             loaders.append(
                 (

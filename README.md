@@ -52,19 +52,19 @@ python -m pip install --upgrade pip
 
 ### 2. Install Vindex
 
-Minimal install (SQLite + DSL/Python rules):
+Standard install (SQLite, YARA, DSL/Python rules):
 
 ```bash
 pip install .
 ```
 
-With every backend (YARA, Sigma translation, MySQL, PostgreSQL, STIX2):
+With every optional backend (Sigma translation, MySQL, PostgreSQL, STIX2):
 
 ```bash
 pip install ".[all]"
 ```
 
-Individual extras: `mysql`, `postgresql`, `yara`, `sigma`, `stix`, `fast`.
+Individual extras: `mysql`, `postgresql`, `sigma`, `stix`, `fast`.
 
 For development (editable install plus test and lint tooling):
 
@@ -350,7 +350,8 @@ logs:
 
 File scanning applies YARA, sha256/sha1/md5, filename and text IOCs. Log
 scanning parses Apache/Nginx combined, JSON, syslog, `key=value` or raw lines,
-evaluates Sigma rules (default `packs/web-logs`) and matches IOCs on every line.
+evaluates Sigma rules (default `packs/web-logs`) and matches IOCs on every
+line, including IPv4/IPv6/CIDR indicators and `user_agent` entries.
 Findings include the path and, for logs, the line number. `.gz` logs are read
 transparently.
 
@@ -400,7 +401,7 @@ October 2026.
 
 Sources are read from directories plus explicit CSV, MISP and STIX2 files.
 Supported types: MD5, SHA1, SHA256, IPv4, IPv6, domain, URL, filename, email,
-CIDR and regex. Hashes and IPs match exactly; substrings are matched with a
+user agent, CIDR and regex. Hashes and IPs match exactly; substrings are matched with a
 single Aho-Corasick pass per cell, and CIDR entries match addresses found inside
 the text.
 

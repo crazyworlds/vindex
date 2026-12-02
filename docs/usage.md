@@ -16,8 +16,8 @@ python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 
-pip install .                  # minimal: SQLite + DSL/Python rules
-# pip install ".[all]"         # YARA, Sigma, MySQL, PostgreSQL, STIX2
+pip install .                  # SQLite, YARA, DSL/Python rules
+# pip install ".[all]"         # Sigma, MySQL, PostgreSQL, STIX2
 # pip install -e ".[dev]"      # development (editable + pytest + ruff)
 ```
 
@@ -77,7 +77,7 @@ update:
 
 `kind: auto` infers sigma/yara/ioc from the URL; archives need `kind` when the
 URL does not contain "sigma"/"yara". IOC parsers: `auto`, `urls`, `domains`,
-`plain_ip`, `cidr`, `mixed`, `hosts`, `regex_list`, `csv`, `misp`, `stix`.
+`plain_ip`, `cidr`, `mixed`, `hosts`, `user_agents`, `regex_list`, `csv`, `misp`, `stix`.
 
 ## Update rules from upstream
 

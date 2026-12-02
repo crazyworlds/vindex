@@ -32,6 +32,16 @@ detection:
     - 'netsparker'
     - 'openvas'
     - 'whatweb'
+    - 'ffuf'
+    - 'feroxbuster'
+    - 'dirsearch'
+    - 'dirb'
+    - 'gospider'
+    - 'hakrawler'
+    - 'katana'
+    - 'xray'
+    - 'goby'
+    - 'nmap'
   condition: keywords
 falsepositives:
   - Authorised penetration tests

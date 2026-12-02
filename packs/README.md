@@ -146,7 +146,7 @@ iocs:
 ```
 
 IOC parsers: `auto`, `urls`, `domains`, `plain_ip`, `cidr`, `mixed`,
-`hosts`, `regex_list`, `csv`, `misp`, `stix`, plus the feed-specific parsers. `mixed`
+`hosts`, `user_agents`, `regex_list`, `csv`, `misp`, `stix`, plus the feed-specific parsers. `mixed`
 classifies each line (domain, IP, CIDR, URL, hash), which fits lists such as
 signature-base. Check the license of every source before redistributing it.
 

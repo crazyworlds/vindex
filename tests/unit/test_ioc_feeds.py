@@ -186,3 +186,28 @@ def test_hosts_parser_reads_blocklist_format():
     entries = parse_feed_for_parser("hosts", HOSTS)
     values = {entry.value for entry in entries}
     assert values == {"evil.example", "bad.example"}
+
+
+def test_tweetfeed_user_agent_type():
+    text = (
+        "2026-12-02 00:00:00,researcher,user-agent,EvilBot/2.0,#malware,https://x.test/1\n"
+    )
+    entries = parse_feed_for_parser("tweetfeed", text)
+    assert len(entries) == 1
+    assert entries[0].type == IOCType.USER_AGENT
+    assert entries[0].value == "EvilBot/2.0"
+
+
+USER_AGENTS = """# malicious agents
+EvilBot/2.0 (Windows NT 10.0)
+sqlmap/1.7.2
+"""
+
+
+def test_user_agents_parser_keeps_full_lines():
+    entries = parse_feed_for_parser("user_agents", USER_AGENTS)
+    assert [entry.value for entry in entries] == [
+        "EvilBot/2.0 (Windows NT 10.0)",
+        "sqlmap/1.7.2",
+    ]
+    assert all(entry.type == IOCType.USER_AGENT for entry in entries)

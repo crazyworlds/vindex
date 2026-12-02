@@ -94,7 +94,9 @@ class LogScanner:
                         return matches, lines, f"{path}: {exc}"
                     matches.extend(self._match_sigma(path, line_no, line, fields, fmt))
                     if self.ioc_matcher is not None and self.config.ioc_matching:
-                        matches.extend(self._match_iocs(path, line_no, line, fmt))
+                        matches.extend(
+                            self._match_iocs(path, line_no, line, fmt, fields)
+                        )
         except OSError as exc:
             return matches, lines, f"{path}: {exc}"
         return matches, lines, None
@@ -133,12 +135,21 @@ class LogScanner:
         return matches
 
     def _match_iocs(
-        self, path: Path, line_no: int, line: str, fmt: str
+        self,
+        path: Path,
+        line_no: int,
+        line: str,
+        fmt: str,
+        fields: dict[str, object] | None = None,
     ) -> list[RuleMatch]:
         assert self.ioc_matcher is not None
         matches: list[RuleMatch] = []
         seen: set[str] = set()
-        for match in self.ioc_matcher.match_row({"line": line}, ["line"]):
+        row: dict[str, str] = {"line": line}
+        user_agent = fields.get("user_agent") if fields else None
+        if user_agent is not None:
+            row["user_agent"] = str(user_agent)
+        for match in self.ioc_matcher.match_row(row, list(row)):
             if match.rule_id in seen:
                 continue
             seen.add(match.rule_id)
