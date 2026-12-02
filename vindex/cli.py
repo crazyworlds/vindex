@@ -82,6 +82,66 @@ def version() -> None:
 
 
 @app.command()
+def upgrade(
+    source: Annotated[
+        str | None,
+        typer.Option(
+            "--source",
+            help="Install source: local path, git+URL, or pip spec (default: auto-detect)",
+        ),
+    ] = None,
+    check: Annotated[
+        bool,
+        typer.Option("--check", "--dry-run", help="Show what would run, then exit"),
+    ] = False,
+    pull: Annotated[
+        bool | None,
+        typer.Option(
+            "--pull/--no-pull",
+            help="git pull before reinstalling (default: auto for git checkouts)",
+        ),
+    ] = None,
+    no_deps: Annotated[
+        bool,
+        typer.Option("--no-deps", help="Reinstall Vindex only, leave dependencies untouched"),
+    ] = False,
+    editable: Annotated[
+        bool | None,
+        typer.Option("--editable/--no-editable", help="Install in editable mode"),
+    ] = None,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")
+    ] = False,
+) -> None:
+    """Reinstall Vindex from its install source (PyPI, git or a local checkout).
+
+    Detects how Vindex was installed (pip's ``direct_url.json``), can
+    ``git pull`` a local checkout first, then reruns ``pip install``. Use
+    ``--check`` to see the exact command without running it.
+    """
+
+    from vindex.upgrade import plan_upgrade, run_upgrade
+
+    plan = plan_upgrade(source, no_deps=no_deps, editable=editable, pull=pull)
+    console.print(f"[bold]Vindex[/] current version: [cyan]{plan.version}[/]")
+    console.print(f"Install source: {plan.describe()}")
+    if plan.pull and plan.source:
+        console.print(f"git pull: [dim]git -C {plan.source} pull --ff-only[/]")
+    console.print(f"Command: [dim]{' '.join(plan.pip_args)}[/]")
+    if check:
+        return
+    if not yes and console.is_terminal:
+        typer.confirm("Proceed with reinstall?", abort=True)
+    code = run_upgrade(plan)
+    if code != 0:
+        raise typer.Exit(code)
+    console.print(
+        "[green]Upgrade complete.[/] Restart the shell if the `vindex` "
+        "script was in use."
+    )
+
+
+@app.command()
 def scan(
     config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
     modules: Annotated[

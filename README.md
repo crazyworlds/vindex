@@ -121,6 +121,32 @@ vindex --help
 Deactivate the environment with `deactivate` when done. To recreate it later,
 delete `.venv/` and repeat the steps above.
 
+### Upgrading
+
+Updates in a source checkout do **not** reach an existing install until it is
+rebuilt. After `git pull`, reinstall with a single command:
+
+```bash
+git pull
+vindex upgrade          # detects the install source, git-pulls and reinstalls
+vindex upgrade --check  # show the exact command without running it
+```
+
+`vindex upgrade` reads pip's `direct_url.json` to find where Vindex came from
+(PyPI, a git URL, a local checkout, or an editable install), optionally runs
+`git pull --ff-only`, then reruns `pip install`. Useful flags:
+`--source PATH|git+URL|SPEC`, `--no-deps`, `--editable/--no-editable`,
+`--no-pull`, `--yes`.
+
+Manual equivalent inside the venv:
+
+```bash
+pip install --force-reinstall --no-deps .
+```
+
+With an **editable** install (`pip install -e .`) code changes are live already;
+reinstall only if dependencies changed.
+
 ### Run without installing
 
 ```bash
@@ -228,6 +254,7 @@ config file as shown above.
 | `vindex clean run` | Build and execute a cleanup plan from scan results |
 | `vindex ai-decode` | Restore original values in an AI response using a scan's mapping DB |
 | `vindex init-config` | Write a starter configuration file |
+| `vindex upgrade` | Reinstall Vindex from its install source (PyPI, git or local checkout) |
 | `vindex version` | Print the version |
 
 `vindex update-rules` and `vindex update-iocs` are kept as deprecated flags (`--kind`, `--feed`, `--dest`) of `vindex update` for backward compatibility.

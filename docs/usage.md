@@ -27,6 +27,29 @@ The `vindex` console script is installed into the environment. Alternatively
 run `python run.py`. Remember to `deactivate` when finished, and delete
 `.venv/` to start over.
 
+## Upgrading
+
+Pulling new code does not update an existing install; reinstall it. One command
+detects how Vindex was installed and reinstalls (including `git pull` for a
+local checkout):
+
+```bash
+git pull
+vindex upgrade            # detect source, pull, reinstall
+vindex upgrade --check    # show the command without running it
+vindex upgrade --no-pull  # skip git pull
+```
+
+Flags: `--source PATH|git+URL|SPEC`, `--no-deps`, `--editable/--no-editable`,
+`--yes`. Manual equivalent:
+
+```bash
+pip install --force-reinstall --no-deps .
+```
+
+An **editable** install (`pip install -e .`) already reflects code changes; only
+reinstall when dependencies change.
+
 ## Configuration
 
 ```bash
