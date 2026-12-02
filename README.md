@@ -705,7 +705,7 @@ findings are always available in full in the `jsonl` and `csv` outputs. Set
 `max_findings: 0` to render every finding in the HTML (larger file, bounded by
 the row clipping).
 
-When no output handler is configured, Vindex writes `report.html` **plus**
+When no output handler is configured, Vindex writes `report_<timestamp>.html` **plus**
 complete `results/scan_<timestamp>.jsonl` and `results/scan_<timestamp>.csv`
 streams, so the full result set is always produced.
 

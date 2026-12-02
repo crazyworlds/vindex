@@ -302,7 +302,7 @@ class Scanner:
     async def setup_output(self) -> None:
         """Instantiate the configured output handlers.
 
-        When no handler is configured, an HTML summary (``report.html``) plus
+        When no handler is configured, an HTML summary (``report_<timestamp>.html``) plus
         complete ``results/scan_<timestamp>.jsonl`` and ``.csv`` streams are
         produced, so every finding is always available.
 
@@ -321,7 +321,7 @@ class Scanner:
             # Defaults: a compact HTML summary plus complete JSONL and CSV
             # streams so every finding is always available for review/import.
             handlers = [
-                OutputHandlerConfig(type="html"),
+                OutputHandlerConfig(type="html", path=f"report_{timestamp}.html"),
                 OutputHandlerConfig(type="jsonl", path=f"results/scan_{timestamp}.jsonl"),
                 OutputHandlerConfig(type="csv", path=f"results/scan_{timestamp}.csv"),
             ]
@@ -330,16 +330,19 @@ class Scanner:
         for handler in handlers:
             path = _expand_timestamp(handler.path, timestamp)
             if handler.type == "jsonl":
-                concrete.append(JSONLHandler(path or "results.jsonl"))
+                concrete.append(JSONLHandler(path or f"results/scan_{timestamp}.jsonl"))
             elif handler.type == "csv":
-                concrete.append(CSVHandler(path or "results.csv"))
+                concrete.append(CSVHandler(path or f"results/scan_{timestamp}.csv"))
             elif handler.type == "sarif":
                 concrete.append(SARIFHandler(path or "results.sarif"))
             elif handler.type == "console":
                 concrete.append(ConsoleHandler(level=handler.level))
             elif handler.type == "html":
                 concrete.append(
-                    HTMLHandler(path or "report.html", max_findings=handler.max_findings)
+                    HTMLHandler(
+                        path or f"report_{timestamp}.html",
+                        max_findings=handler.max_findings,
+                    )
                 )
             elif handler.type == "table":
                 if self.database is None or self.connection is None:
