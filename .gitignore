@@ -44,3 +44,5 @@ AGENTS.md
 .cursor/
 .vscode/
 .zed/
+.github/copilot-instructions.md
+.github/instructions/
