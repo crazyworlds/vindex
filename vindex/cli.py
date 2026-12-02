@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import difflib
-import os
 import re
 import time
 from pathlib import Path
@@ -13,7 +12,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from vindex import __version__, display_version
+from vindex import display_version
 from vindex.branding import print_banner
 from vindex.checkpoint.store import CheckpointStore
 from vindex.config import OutputHandlerConfig, load_config
@@ -21,12 +20,11 @@ from vindex.core.cleaner import Cleaner
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
-from vindex.ioc.feeds import FEEDS, KEYLESS_FEEDS, update_feed
+from vindex.ioc.feeds import FEEDS
 from vindex.models import RuleMatch, ScanResult
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
-from vindex.rules.updater import RuleUpdater
 from vindex.rules.yara_engine import DEFAULT_EXTERNALS, YaraEngine
 from vindex.scenarios import ScenarioLoader, validate_query
 from vindex.updater import UpdateRunner
@@ -52,7 +50,13 @@ def _main(
     ] = False,
     version: Annotated[
         bool | None,
-        typer.Option("--version", "-V", callback=version_callback, is_eager=True, help="Show version and exit"),
+        typer.Option(
+            "--version",
+            "-V",
+            callback=version_callback,
+            is_eager=True,
+            help="Show version and exit",
+        ),
     ] = None,
 ) -> None:
     """Vindex — Database, Files and Logs DFIR Scanner."""
@@ -212,7 +216,10 @@ def scan(
     ] = None,
     files_exclude: Annotated[
         list[str] | None,
-        typer.Option("--files-exclude", help="Exclude patterns for files (repeatable, replaces config)"),
+        typer.Option(
+            "--files-exclude",
+            help="Exclude patterns for files (repeatable, replaces config)",
+        ),
     ] = None,
     files_max_size: Annotated[
         int | None,
@@ -224,11 +231,17 @@ def scan(
     ] = None,
     files_yara_fast: Annotated[
         bool | None,
-        typer.Option("--files-yara-fast/--no-files-yara-fast", help="Fast YARA mode (no string offsets)"),
+        typer.Option(
+            "--files-yara-fast/--no-files-yara-fast",
+            help="Fast YARA mode (no string offsets)",
+        ),
     ] = None,
     files_yara_timeout: Annotated[
         int | None,
-        typer.Option("--files-yara-timeout", help="Per-file YARA timeout in seconds (0 = no limit)"),
+        typer.Option(
+            "--files-yara-timeout",
+            help="Per-file YARA timeout in seconds (0 = no limit)",
+        ),
     ] = None,
     # Logs options (replace config paths, like --db-uri)
     logs: Annotated[
@@ -237,7 +250,10 @@ def scan(
     ] = None,
     logs_exclude: Annotated[
         list[str] | None,
-        typer.Option("--logs-exclude", help="Exclude patterns for logs (repeatable, replaces config)"),
+        typer.Option(
+            "--logs-exclude",
+            help="Exclude patterns for logs (repeatable, replaces config)",
+        ),
     ] = None,
     logs_format: Annotated[
         str | None,
@@ -245,7 +261,10 @@ def scan(
     ] = None,
     logs_sigma_dirs: Annotated[
         list[str] | None,
-        typer.Option("--logs-sigma-dirs", help="Sigma rule dirs for logs (repeatable, replaces config)"),
+        typer.Option(
+            "--logs-sigma-dirs",
+            help="Sigma rule dirs for logs (repeatable, replaces config)",
+        ),
     ] = None,
     # Common scan options
     batch_size: Annotated[
@@ -266,7 +285,11 @@ def scan(
         )
     ] = None,
     output_replace: Annotated[
-        bool, typer.Option("--output-replace", help="Replace all config handlers (same as @ for each)")
+        bool,
+        typer.Option(
+            "--output-replace",
+            help="Replace all config handlers (same as @ for each)",
+        )
     ] = False,
     no_cache: Annotated[
         bool, typer.Option("--no-cache", help="Ignore the compiled-rule cache")
@@ -367,7 +390,8 @@ def scan(
                 cli_handlers[handler_type] = handler_path or None
 
             if output_replace or replace_mode:
-                # Replace mode: only the specified handlers (all for --output-replace, @-prefixed for @)
+                # Replace mode: only the specified handlers (all for
+                # --output-replace, @-prefixed for @).
                 if output_replace:
                     settings.output.handlers = [
                         OutputHandlerConfig(type=ht, path=hp) for ht, hp in cli_handlers.items()
@@ -722,7 +746,9 @@ def test_rules(
                     console.print(f"[green]OK[/green]   {kind:<6} {path}")
             except Exception as exc:  # rule errors are user-facing
                 errors += 1
-                results.append({"type": kind, "path": str(path), "status": "fail", "error": str(exc)})
+                results.append(
+                    {"type": kind, "path": str(path), "status": "fail", "error": str(exc)}
+                )
                 if output_format == "text":
                     console.print(f"[red]FAIL[/red] {kind:<6} {path} — {exc}")
 
@@ -782,7 +808,10 @@ def list_tables(
         str | None, typer.Option("--tables", help="Comma-separated table patterns to include")
     ] = None,
     exclude_tables: Annotated[
-        str | None, typer.Option("--exclude-tables", help="Comma-separated table patterns to exclude")
+        str | None,
+        typer.Option(
+            "--exclude-tables", help="Comma-separated table patterns to exclude"
+        )
     ] = None,
     schema: Annotated[
         str | None, typer.Option("--schema", help="Database schema to inspect")
@@ -806,8 +835,14 @@ def list_tables(
                     console.print("[yellow]No tables found[/yellow]")
                 return
 
-            include_patterns = [t.strip() for t in tables.split(",") if t.strip()] if tables else None
-            exclude_patterns = [t.strip() for t in exclude_tables.split(",") if t.strip()] if exclude_tables else None
+            include_patterns = (
+                [t.strip() for t in tables.split(",") if t.strip()] if tables else None
+            )
+            exclude_patterns = (
+                [t.strip() for t in exclude_tables.split(",") if t.strip()]
+                if exclude_tables
+                else None
+            )
 
             import fnmatch
             def matches(name: str) -> bool:
@@ -864,7 +899,10 @@ def scenarios(
         bool, typer.Option("--check", help="Validate every scenario query")
     ] = False,
     severity: Annotated[
-        str | None, typer.Option("--severity", help="Filter by severity: LOW, MEDIUM, HIGH, CRITICAL")
+        str | None,
+        typer.Option(
+            "--severity", help="Filter by severity: LOW, MEDIUM, HIGH, CRITICAL"
+        )
     ] = None,
     tags: Annotated[
         str | None, typer.Option("--tags", help="Comma-separated tags to filter (AND match)")
@@ -1074,9 +1112,12 @@ def _perform_update(
             }, indent=2))
         else:
             console.print(f"[bold]Dry run:[/bold] would update '{only}'")
-            console.print(f"  Base rules (YARA/Sigma): {'yes' if only in ('all', 'base', 'emergency') else 'no'}")
-            console.print(f"  Extra sources: {'yes' if only in ('all', 'sources', 'emergency') else 'no'}")
-            console.print(f"  IOC feeds: {'yes' if only in ('all', 'feeds', 'emergency') else 'no'}")
+            base = "yes" if only in ("all", "base", "emergency") else "no"
+            console.print(f"  Base rules (YARA/Sigma): {base}")
+            sources = "yes" if only in ("all", "sources", "emergency") else "no"
+            console.print(f"  Extra sources: {sources}")
+            feeds = "yes" if only in ("all", "feeds", "emergency") else "no"
+            console.print(f"  IOC feeds: {feeds}")
             
             # Show source details
             if only in ("all", "sources", "emergency"):
@@ -1153,7 +1194,11 @@ def update(
     # update-rules compatibility (hidden from help)
     kind: Annotated[
         str | None,
-        typer.Option("--kind", help="[DEPRECATED] Use --only base instead: yara, sigma, all", hidden=True),
+        typer.Option(
+            "--kind",
+            help="[DEPRECATED] Use --only base instead: yara, sigma, all",
+            hidden=True,
+        ),
     ] = None,
     yara_dest: Annotated[
         str | None,
@@ -1174,14 +1219,27 @@ def update(
     # update-iocs compatibility (hidden from help)
     feed: Annotated[
         str | None,
-        typer.Option("--feed", help="[DEPRECATED] Use --only feeds instead: feed name, comma-separated, or 'all'", hidden=True),
+        typer.Option(
+            "--feed",
+            help="[DEPRECATED] Use --only feeds instead: feed name, comma-separated, or 'all'",
+            hidden=True,
+        ),
     ] = None,
     dest: Annotated[
         str | None,
-        typer.Option("--dest", help="[DEPRECATED] Destination directory for normalized CSV files", hidden=True),
+        typer.Option(
+            "--dest",
+            help="[DEPRECATED] Destination directory for normalized CSV files",
+            hidden=True,
+        ),
     ] = None,
     list_feeds: Annotated[
-        bool, typer.Option("--list-feeds", help="[DEPRECATED] List available feeds and exit", hidden=True),
+        bool,
+        typer.Option(
+            "--list-feeds",
+            help="[DEPRECATED] List available feeds and exit",
+            hidden=True,
+        ),
     ] = False,
 ) -> None:
     """Update base rule sets (YARA/Sigma), extra repositories and IOC feeds in one run.
@@ -1204,7 +1262,10 @@ def update(
         if kind.lower() in ("yara", "sigma"):
             only = "base"  # still updates both, but user intent is base rules
     if any(v is not None for v in (yara_dest, sigma_dest, yara_url, sigma_url)):
-        console.print("[yellow]--yara-dest/--sigma-dest/--yara-url/--sigma-url are deprecated; use config file[/yellow]")
+        console.print(
+            "[yellow]--yara-dest/--sigma-dest/--yara-url/--sigma-url are "
+            "deprecated; use config file[/yellow]"
+        )
 
     # Handle deprecated flags from update-iocs
     if list_feeds:
@@ -1273,7 +1334,9 @@ def scans_clear(
     console.print(f"[green]Deleted {removed} checkpoint row(s) for {scan_id}[/green]")
 
 
-clean_app = typer.Typer(help="Eradication and recovery: quarantine, delete, or restore matched items.")
+clean_app = typer.Typer(
+    help="Eradication and recovery: quarantine, delete, or restore matched items."
+)
 app.add_typer(clean_app, name="clean")
 
 

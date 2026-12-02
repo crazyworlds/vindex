@@ -18,7 +18,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from vindex import __version__, display_version
+from vindex import display_version
 from vindex.exceptions import VindexError
 from vindex.log import log
 

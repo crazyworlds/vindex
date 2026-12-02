@@ -16,7 +16,7 @@ def test_default_is_pypi(monkeypatch):
 
 
 def test_detects_local_direct_url(monkeypatch, tmp_path):
-    url = "file://" + str(tmp_path)
+    url = tmp_path.as_uri()
     monkeypatch.setattr(up, "_direct_url", lambda: {"url": url, "dir_info": {}})
     plan = up.plan_upgrade()
     assert plan.kind == "local"
@@ -27,7 +27,7 @@ def test_detects_local_direct_url(monkeypatch, tmp_path):
 
 
 def test_detects_editable(monkeypatch, tmp_path):
-    url = "file://" + str(tmp_path)
+    url = tmp_path.as_uri()
     monkeypatch.setattr(
         up, "_direct_url", lambda: {"url": url, "dir_info": {"editable": True}}
     )
@@ -76,9 +76,14 @@ def test_python_override_used_and_not_blocked(monkeypatch):
 
 
 def test_find_venv_python(tmp_path, monkeypatch):
-    venv = tmp_path / ".venv" / "bin"
+    if sys.platform == "win32":
+        venv = tmp_path / ".venv" / "Scripts"
+        executable = "python.exe"
+    else:
+        venv = tmp_path / ".venv" / "bin"
+        executable = "python"
     venv.mkdir(parents=True)
-    py = venv / "python"
+    py = venv / executable
     py.write_text("")
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
     monkeypatch.chdir(tmp_path)
@@ -88,9 +93,14 @@ def test_find_venv_python(tmp_path, monkeypatch):
 
 
 def test_venv_project_requires_pyproject(tmp_path):
-    venv = tmp_path / ".venv" / "bin"
+    if sys.platform == "win32":
+        venv = tmp_path / ".venv" / "Scripts"
+        executable = "python.exe"
+    else:
+        venv = tmp_path / ".venv" / "bin"
+        executable = "python"
     venv.mkdir(parents=True)
-    py = venv / "python"
+    py = venv / executable
     py.write_text("")
     # No pyproject.toml -> not a project root.
     assert up.venv_project(str(py)) is None
