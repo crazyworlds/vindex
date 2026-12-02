@@ -759,8 +759,10 @@ ruff check vindex tests
 mypy vindex            # optional static type check
 ```
 
-Continuous integration runs lint, tests (Python 3.11–3.13) and a wheel build
-via GitHub Actions.
+Continuous integration runs lint and the full test suite (Python 3.11–3.13) on
+Linux, a wheel build, and an install/CLI smoke test on Windows and macOS. The
+full suite stays on Linux because some test fixtures build platform-specific
+paths; the application code itself is portable.
 
 ---
 
