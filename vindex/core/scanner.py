@@ -74,8 +74,14 @@ def _truncate_row(row: dict[str, Any]) -> dict[str, Any]:
 class Scanner:
     """Main scan orchestration across database, rules, IOCs, and outputs."""
 
-    def __init__(self, settings: VindexSettings | None = None, use_cache: bool = True) -> None:
+    def __init__(
+        self,
+        settings: VindexSettings | None = None,
+        use_cache: bool = True,
+        verbose: bool = False,
+    ) -> None:
         self.settings = settings or load_config()
+        self.verbose = verbose
         self.database: AbstractDatabase | None = None
         self.connection: AbstractConnection | None = None
         self._connections: list[AbstractConnection] = []
@@ -161,6 +167,16 @@ class Scanner:
         }
         return self._cache.config_hash(cfg)
 
+    def _skip_rule(self, path: Any, exc: Exception) -> None:
+        """Report a rule that failed to compile.
+
+        Individual skips are noisy with the full external ruleset (dozens of
+        unsupported Sigma/YARA constructs), so they are only shown with
+        ``--verbose``. The per-engine summary line still reports the count.
+        """
+        if self.verbose:
+            print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+
     async def load_rules(self) -> None:
         """Load and compile the rule sets required by the enabled modules."""
 
@@ -217,7 +233,7 @@ class Scanner:
                 def _on_rule_error(path: Any, exc: Exception) -> None:
                     nonlocal skipped
                     skipped += 1
-                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+                    self._skip_rule(path, exc)
 
                 compiled_rules = engine.compile_many(paths, on_error=_on_rule_error)
                 elapsed = time.perf_counter() - started
@@ -236,7 +252,7 @@ class Scanner:
                     try:
                         compiled = engine.compile(path)
                     except Exception as exc:  # skip rules that fail to compile
-                        print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+                        self._skip_rule(path, exc)
                         continue
                     if self._use_cache:
                         self._cache.set(str(path), config_hash, compiled)
@@ -251,13 +267,13 @@ class Scanner:
                         "DSL", self.dsl_engine.compile(path.read_text(encoding="utf-8"))
                     )
                 except Exception as exc:
-                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+                    self._skip_rule(path, exc)
 
             for path in discover_rule_files(self.settings.rules.python_dirs, (".py",)):
                 try:
                     self.registry.register("PYTHON", self.python_engine.compile(str(path)))
                 except Exception as exc:
-                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+                    self._skip_rule(path, exc)
 
         self.log_sigma_rules = []
         if "logs" in modules:
@@ -268,7 +284,7 @@ class Scanner:
                 try:
                     self.log_sigma_rules.append(self.log_sigma_engine.compile(path))
                 except Exception as exc:
-                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+                    self._skip_rule(path, exc)
 
     async def load_iocs(self) -> None:
         """Load IOCs from every configured source and build the matcher."""
@@ -798,6 +814,7 @@ class Scanner:
             self.log_sigma_engine,
             self.log_sigma_rules,
             self.ioc_matcher,
+            verbose=self.verbose,
         )
         started = time.perf_counter()
         results = await scanner.scan()

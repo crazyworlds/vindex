@@ -93,8 +93,10 @@ class LogScanner:
         sigma_engine: SigmaEngine,
         sigma_rules: list[SigmaCompiledRule],
         ioc_matcher: IOCMatcher | None,
+        verbose: bool = False,
     ) -> None:
         self.settings = settings
+        self.verbose = verbose
         self.config = settings.logs
         self.sigma_engine = sigma_engine
         self.sigma_rules = sigma_rules
@@ -131,15 +133,21 @@ class LogScanner:
         done = 0
         progress_lines = 0
         progress_matches = 0
+        total = len(paths)
+        step = max(1, total // 10)
 
         def record(found: list[RuleMatch], count: int) -> None:
             nonlocal done, progress_lines, progress_matches
             done += 1
             progress_lines += count
             progress_matches += len(found)
+            # Throttle progress to ~10 updates instead of one per file (every
+            # file with --verbose); always report the final file.
+            if not self.verbose and done % step and done != total:
+                return
             elapsed = max(time.monotonic() - started, 1e-9)
             print(
-                f"[vindex] logs: {done}/{len(paths)} file(s), "
+                f"[vindex] logs: {done}/{total} file(s), "
                 f"{progress_lines} line(s), {progress_matches} match(es), "
                 f"{progress_lines / elapsed:.0f} lines/s",
                 file=sys.stderr,

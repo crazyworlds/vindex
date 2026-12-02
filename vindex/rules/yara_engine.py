@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import tempfile
 import threading
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,11 @@ from vindex.rules.yara_prune import drop_noise_rules
 # Result of a pruning pass, per source file: ``None`` means the file is used
 # unchanged, otherwise it is the path of the pruned copy.
 _PRUNED: dict[Path, Path | None] = {}
+
+# yara-python emits a RuntimeWarning ("too many matches for string ...") when a
+# string exceeds its internal match limit on a large input. It does not change
+# the scan result, so suppress it to keep the scan output readable.
+warnings.filterwarnings("ignore", message="too many matches", category=RuntimeWarning)
 
 
 def _pruned_source(path: Path, destination: Path = Path("/tmp")) -> str | None:

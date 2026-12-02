@@ -173,6 +173,10 @@ def scan(
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Show the plan without scanning")
     ] = False,
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", "-v", help="Show per-rule skip details and progress"),
+    ] = False,
 ) -> None:
     """Scan database, files, and/or logs against configured rules and IOCs."""
 
@@ -274,7 +278,7 @@ def scan(
                 )
                 settings.output.handlers = merged
 
-        scanner = Scanner(settings, use_cache=not no_cache)
+        scanner = Scanner(settings, use_cache=not no_cache, verbose=verbose)
 
         if dry_run:
             console.print(

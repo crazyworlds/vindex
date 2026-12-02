@@ -255,6 +255,7 @@ vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 | `--output TYPE[:PATH]` | Output handler: jsonl, sarif, console, table |
 | `--no-cache` | Ignore the compiled-rule cache |
 | `--dry-run` | Show the scan plan without scanning |
+| `-v, --verbose` | Show per-rule skip details and one progress line per file |
 
 ## List tables
 

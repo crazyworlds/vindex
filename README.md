@@ -247,6 +247,7 @@ Useful `scan` options:
 | `--output TYPE[:PATH]` | Repeatable output handler |
 | `--no-cache` | Ignore the compiled-rule cache |
 | `--dry-run` | Print the scan plan and exit |
+| `-v, --verbose` | Show per-rule skip details and one progress line per file |
 
 ---
 
