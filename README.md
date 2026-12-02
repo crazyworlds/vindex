@@ -4,6 +4,8 @@
   <img src="assets/vindex-logo.svg" alt="Vindex — Database, Files and Logs DFIR Scanner" width="420">
 </p>
 
+> ⚠️ **Work in Progress** — This project is under active development. APIs, CLI, configuration, and rule sets may change between releases. Use with caution in production environments.
+
 **Database scanner for incident response** — inspect database contents against
 YARA rules, Sigma rules, custom DSL rules, Python callables and indicator
 feeds (IOC), without wiping or "condemning" the evidence first.
@@ -134,11 +136,21 @@ vindex upgrade --check  # show the exact command without running it
 
 `vindex upgrade` reads pip's `direct_url.json` to find where Vindex came from
 (PyPI, a git URL, a local checkout, or an editable install), optionally runs
-`git pull --ff-only`, then reruns `pip install`. Useful flags:
-`--source PATH|git+URL|SPEC`, `--no-deps`, `--editable/--no-editable`,
+`git pull --ff-only`, then reruns `pip install`.
+
+You do **not** need to activate the venv first: when Vindex runs outside a
+virtualenv, `vindex upgrade` looks for a project `.venv`/`venv`/`env` (walking
+up from the current directory, or `VIRTUAL_ENV`), and installs into that
+interpreter instead of the system Python. Pass `--python .venv/bin/python` to
+force a target, or `--no-venv` to disable auto-detection.
+
+On an externally-managed system Python (PEP 668), if no venv is found, the
+command refuses with a clear message instead of failing inside pip; use
+`--break-system-packages` to override. Other flags: `--source PATH|git+URL|SPEC`,
+`--no-deps` (faster, keeps dependencies), `--editable/--no-editable`,
 `--no-pull`, `--yes`.
 
-Manual equivalent inside the venv:
+Manual equivalent inside the active venv (note the trailing `.`):
 
 ```bash
 pip install --force-reinstall --no-deps .

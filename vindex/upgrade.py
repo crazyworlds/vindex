@@ -10,6 +10,7 @@ refreshes the code and the installed copy.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import urllib.parse
@@ -32,6 +33,8 @@ class UpgradePlan:
     source: str | None
     pull: bool
     pip_args: list[str]
+    interpreter: str = ""
+    blocked_reason: str | None = None
 
     def describe(self) -> str:
         if self.kind == "pypi":
@@ -41,6 +44,20 @@ class UpgradePlan:
         if self.kind == "git":
             return f"reinstall from git ({self.source})"
         return f"reinstall from {self.source}"
+
+
+def _in_venv() -> bool:
+    return sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+
+
+def _externally_managed() -> bool:
+    try:
+        import sysconfig
+
+        marker = Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED"
+        return marker.exists()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _direct_url() -> dict | None:
@@ -71,12 +88,63 @@ def _is_git_repo(path: str | None) -> bool:
     return bool(path) and (Path(path) / ".git").exists()
 
 
+def _venv_python(directory: Path) -> str | None:
+    for name in (".venv", "venv", "env"):
+        base = directory / name
+        for candidate in (base / "bin" / "python", base / "Scripts" / "python.exe"):
+            if candidate.exists():
+                return str(candidate)
+    return None
+
+
+def find_venv_python(start: Path | None = None) -> str | None:
+    """Find a project virtualenv's interpreter by walking up from ``start``.
+
+    Also honours an already-set ``VIRTUAL_ENV``. Returns ``None`` when nothing
+    is found. Used to re-enter the venv when ``vindex`` is run from a system or
+    pipx install outside it.
+    """
+
+    env = os.environ.get("VIRTUAL_ENV")
+    if env:
+        for candidate in (
+            Path(env) / "bin" / "python",
+            Path(env) / "Scripts" / "python.exe",
+        ):
+            if candidate.exists():
+                return str(candidate)
+
+    directory = (start or Path.cwd()).resolve()
+    for current in (directory, *directory.parents):
+        found = _venv_python(current)
+        if found:
+            return found
+        if (current / ".git").exists():
+            break
+    return None
+
+
+def venv_project(python: str) -> Path | None:
+    """Return the project directory that owns a venv interpreter, if any."""
+
+    # Do not resolve symlinks: a venv's bin/python usually points at the base
+    # interpreter, so resolving would leave the venv directory.
+    resolved = Path(os.path.abspath(python))
+    for parent in resolved.parents:
+        if (parent / "pyproject.toml").exists():
+            return parent
+    return None
+
+
+
 def plan_upgrade(
     source: str | None = None,
     *,
     no_deps: bool = False,
     editable: bool | None = None,
     pull: bool | None = None,
+    python: str | None = None,
+    break_system: bool = False,
 ) -> UpgradePlan:
     """Build the upgrade plan from the install metadata (or an override)."""
 
@@ -119,7 +187,14 @@ def plan_upgrade(
     if do_pull is None:
         do_pull = kind in {"local", "editable", "git"} and _is_git_repo(resolved)
 
-    pip_args = [sys.executable, "-m", "pip", "install", "--upgrade", *deps_flag]
+    interpreter = python or sys.executable
+    pip_args = [interpreter, "-m", "pip", "install", "--upgrade", *deps_flag]
+    if break_system:
+        pip_args.append("--break-system-packages")
+    # A local checkout can carry the same version string; force the rebuild so
+    # pulled code actually replaces the installed copy.
+    if kind in {"local", "editable"}:
+        pip_args.append("--force-reinstall")
     if source is None and kind == "pypi" and resolved is None:
         pip_args.append(_PYPI_NAME)
     elif is_editable and resolved:
@@ -130,12 +205,28 @@ def plan_upgrade(
     else:
         pip_args.append(_PYPI_NAME)
 
+    blocked: str | None = None
+    if (
+        python is None
+        and not _in_venv()
+        and _externally_managed()
+        and not break_system
+    ):
+        blocked = (
+            "The running Python is externally managed (PEP 668) and is not a "
+            "virtualenv, so pip would refuse to install. Activate the project "
+            "venv first (source .venv/bin/activate), or pass "
+            "--python .venv/bin/python, or use --break-system-packages."
+        )
+
     return UpgradePlan(
         version=__version__,
         kind=kind,
         source=resolved,
         pull=bool(do_pull),
         pip_args=pip_args,
+        interpreter=interpreter,
+        blocked_reason=blocked,
     )
 
 

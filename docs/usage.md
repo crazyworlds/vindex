@@ -31,17 +31,20 @@ run `python run.py`. Remember to `deactivate` when finished, and delete
 
 Pulling new code does not update an existing install; reinstall it. One command
 detects how Vindex was installed and reinstalls (including `git pull` for a
-local checkout):
+local checkout). It also auto-detects a project `.venv` when run outside a
+virtualenv, so you don't have to activate it first:
 
 ```bash
 git pull
-vindex upgrade            # detect source, pull, reinstall
+vindex upgrade            # detect source/venv, pull, reinstall
 vindex upgrade --check    # show the command without running it
 vindex upgrade --no-pull  # skip git pull
+vindex upgrade --no-venv  # do not auto-use a project .venv
 ```
 
-Flags: `--source PATH|git+URL|SPEC`, `--no-deps`, `--editable/--no-editable`,
-`--yes`. Manual equivalent:
+Flags: `--source PATH|git+URL|SPEC`, `--python PATH`, `--no-deps`,
+`--editable/--no-editable`, `--break-system-packages`, `--yes`. Manual
+equivalent (inside the active venv, note the trailing `.`):
 
 ```bash
 pip install --force-reinstall --no-deps .

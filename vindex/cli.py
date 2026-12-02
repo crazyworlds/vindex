@@ -109,6 +109,27 @@ def upgrade(
         bool | None,
         typer.Option("--editable/--no-editable", help="Install in editable mode"),
     ] = None,
+    python: Annotated[
+        str | None,
+        typer.Option(
+            "--python",
+            help="Interpreter to install into (e.g. .venv/bin/python); default: current",
+        ),
+    ] = None,
+    break_system: Annotated[
+        bool,
+        typer.Option(
+            "--break-system-packages",
+            help="Allow pip to modify an externally-managed Python (PEP 668)",
+        ),
+    ] = False,
+    no_venv: Annotated[
+        bool,
+        typer.Option(
+            "--no-venv",
+            help="Do not auto-detect and use a project .venv when run outside one",
+        ),
+    ] = False,
     yes: Annotated[
         bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")
     ] = False,
@@ -120,14 +141,44 @@ def upgrade(
     ``--check`` to see the exact command without running it.
     """
 
-    from vindex.upgrade import plan_upgrade, run_upgrade
+    from vindex.upgrade import (
+        _in_venv,
+        find_venv_python,
+        plan_upgrade,
+        run_upgrade,
+        venv_project,
+    )
 
-    plan = plan_upgrade(source, no_deps=no_deps, editable=editable, pull=pull)
+    python_to_use = python
+    if python_to_use is None and not no_venv and not _in_venv():
+        detected = find_venv_python()
+        if detected:
+            python_to_use = detected
+            console.print(f"Using project venv: [dim]{detected}[/]")
+            if source is None:
+                project = venv_project(detected)
+                if project is not None:
+                    source = str(project)
+
+    plan = plan_upgrade(
+        source,
+        no_deps=no_deps,
+        editable=editable,
+        pull=pull,
+        python=python_to_use,
+        break_system=break_system,
+    )
     console.print(f"[bold]Vindex[/] current version: [cyan]{plan.version}[/]")
     console.print(f"Install source: {plan.describe()}")
+    console.print(f"Interpreter: [dim]{plan.interpreter}[/]")
     if plan.pull and plan.source:
         console.print(f"git pull: [dim]git -C {plan.source} pull --ff-only[/]")
     console.print(f"Command: [dim]{' '.join(plan.pip_args)}[/]")
+    if plan.blocked_reason:
+        style = "yellow" if check else "red"
+        console.print(f"[{style}]{plan.blocked_reason}[/{style}]")
+        if not check:
+            raise typer.Exit(1)
     if check:
         return
     if not yes and console.is_terminal:

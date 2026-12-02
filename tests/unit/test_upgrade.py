@@ -46,3 +46,53 @@ def test_no_deps_flag(monkeypatch):
     monkeypatch.setattr(up, "_direct_url", lambda: None)
     plan = up.plan_upgrade(no_deps=True)
     assert "--no-deps" in plan.pip_args
+
+
+def test_blocked_when_externally_managed_without_venv(monkeypatch):
+    monkeypatch.setattr(up, "_direct_url", lambda: None)
+    monkeypatch.setattr(up, "_in_venv", lambda: False)
+    monkeypatch.setattr(up, "_externally_managed", lambda: True)
+    plan = up.plan_upgrade()
+    assert plan.blocked_reason is not None
+    assert "virtualenv" in plan.blocked_reason
+
+
+def test_break_system_packages_unblocks_and_flags(monkeypatch):
+    monkeypatch.setattr(up, "_direct_url", lambda: None)
+    monkeypatch.setattr(up, "_in_venv", lambda: False)
+    monkeypatch.setattr(up, "_externally_managed", lambda: True)
+    plan = up.plan_upgrade(break_system=True)
+    assert plan.blocked_reason is None
+    assert "--break-system-packages" in plan.pip_args
+
+
+def test_python_override_used_and_not_blocked(monkeypatch):
+    monkeypatch.setattr(up, "_direct_url", lambda: None)
+    monkeypatch.setattr(up, "_in_venv", lambda: False)
+    monkeypatch.setattr(up, "_externally_managed", lambda: True)
+    plan = up.plan_upgrade(python=".venv/bin/python")
+    assert plan.pip_args[0] == ".venv/bin/python"
+    assert plan.blocked_reason is None
+
+
+def test_find_venv_python(tmp_path, monkeypatch):
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    py = venv / "python"
+    py.write_text("")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    monkeypatch.chdir(tmp_path)
+    found = up.find_venv_python()
+    assert found is not None and found.endswith("python")
+    assert up.venv_project(found) == tmp_path
+
+
+def test_venv_project_requires_pyproject(tmp_path):
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    py = venv / "python"
+    py.write_text("")
+    # No pyproject.toml -> not a project root.
+    assert up.venv_project(str(py)) is None
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    assert up.venv_project(str(py)) == tmp_path
