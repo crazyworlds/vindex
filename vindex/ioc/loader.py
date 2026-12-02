@@ -159,3 +159,25 @@ def _stix_pattern_type(pattern: str) -> str:
     if "url:value" in p:
         return IOCType.URL
     return IOCType.REGEX
+
+
+def load_configured(config: object) -> list[IOCEntry]:
+    """Load every IOC source declared in an ``iocs`` configuration block.
+
+    Used by the main scanner and by log-scan worker processes, so both build
+    the same matcher without duplicating the source list.
+    """
+
+    entries: list[IOCEntry] = []
+    for directory in getattr(config, "dirs", []) or []:
+        entries.extend(IOCLoader.load_directory(directory))
+    sources = (
+        (getattr(config, "csv_files", []) or [], IOCLoader.load_csv),
+        (getattr(config, "misp_files", []) or [], IOCLoader.load_misp_json),
+        (getattr(config, "stix_files", []) or [], IOCLoader.load_stix2),
+    )
+    for files, loader in sources:
+        for file_path in files:
+            if Path(file_path).expanduser().exists():
+                entries.extend(loader(file_path))
+    return entries

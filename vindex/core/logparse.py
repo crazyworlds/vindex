@@ -41,11 +41,32 @@ _ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+def _match_apache(line: str) -> tuple[re.Match[str] | None, str | None]:
+    """Match a combined/access line, tolerating a leading virtual host.
+
+    Apache virtual-host logs prefix the client address with the vhost name
+    (``example.com 1.2.3.4 - - [...]``), which the plain pattern rejects. Try
+    the line as-is first, then drop the first token; the dropped token is
+    returned so it can be exposed as ``vhost``.
+    """
+
+    match = _APACHE.match(line)
+    if match is not None:
+        return match, None
+    if " " in line:
+        first, rest = line.split(" ", 1)
+        if first and not first.startswith("["):
+            match = _APACHE.match(rest)
+            if match is not None:
+                return match, first
+    return None, None
+
+
 def detect_format(line: str) -> str:
     stripped = line.lstrip()
     if stripped.startswith("{"):
         return "json"
-    if _APACHE.match(line):
+    if _match_apache(line)[0] is not None:
         return "apache"
     if _SYSLOG.match(line):
         return "syslog"
@@ -79,12 +100,14 @@ def parse_line(line: str, fmt: str = "auto") -> tuple[dict[str, Any], str]:
 
 
 def _parse_apache(line: str) -> dict[str, Any]:
-    match = _APACHE.match(line)
+    match, vhost = _match_apache(line)
     if match is None:
         return {}
     fields: dict[str, Any] = {
         key: value for key, value in match.groupdict().items() if value is not None
     }
+    if vhost:
+        fields["vhost"] = vhost
     request = fields.pop("request", "")
     parts = request.split()
     if len(parts) >= 3:

@@ -158,6 +158,34 @@ detection:
 Sigma field names are auto-discovered against table columns. Overrides can be
 configured under `sigma_mapping.overrides` in `config.yaml`.
 
+## Log matching
+
+The `logs` module applies the rules in `logs.sigma_dirs` line by line. The
+default is the small curated `rules/internal/web-logs` pack; add
+`rules/external/sigma` for the full SigmaHQ set.
+
+Rule selection avoids evaluating thousands of irrelevant predicates per line:
+
+- Field-based rules are gated by the fields they read. If an Apache line has no
+  `Image` or `CommandLine`, Windows process rules are skipped without being
+  executed. The gate is derived from the predicate itself: it is enabled only
+  when the predicate is false on a row with no fields.
+- Keyword and negation-only rules run only for their Sigma `logsource`: web
+  rules for Apache/Nginx/JSON/raw logs, Linux rules for syslog, and curated
+  rules without a `logsource` everywhere. This also prevents a proxy rule such
+  as "empty user agent" from firing on VMware logs that have no user agent at
+  all.
+- A missing field is never treated as an empty string. `field: null` and
+  `field|exists: false` remain the ways to match absence; `field: ''` matches
+  only a present, empty value.
+
+`scan.use_processes: true` runs log files in worker processes because Sigma
+evaluation is CPU-bound in Python. On the reference 964 MB / 5.14M-line log set
+the full SigmaHQ set plus 6,896 IOCs completes in about 13 minutes with 8
+workers; without field gating and log-source filtering the same scan takes
+hours. The parser also accepts virtual-host-prefixed Apache access logs
+(`example.com 1.2.3.4 - - [...]`), which are common on shared hosts.
+
 ## DSL
 
 JSON/YAML predicate rules with `column`, `op`, and `value`.

@@ -56,6 +56,9 @@ class SigmaCompiledRule(CompiledRule):
         detection: Any,
         predicate: Predicate | None = None,
         sql_where: str | None = None,
+        gate_fields: frozenset[str] | None = None,
+        gate_enabled: bool = False,
+        logsource: dict[str, Any] | None = None,
     ) -> None:
         self._rule_id = rule_id
         self._source_path = source_path
@@ -65,6 +68,12 @@ class SigmaCompiledRule(CompiledRule):
         self._detection = detection
         self._predicate = predicate
         self._sql_where = sql_where
+        # Fields the rule reads. When none of them is present in a row, the
+        # predicate is guaranteed false (see SigmaEngine._gate_metadata), so
+        # row scanners can skip it.
+        self._gate_fields = frozenset(gate_fields or ())
+        self._gate_enabled = bool(gate_enabled)
+        self._logsource = dict(logsource or {})
 
     @property
     def rule_id(self) -> str:
@@ -113,6 +122,22 @@ class SigmaCompiledRule(CompiledRule):
 
         return self._sql_where
 
+    @property
+    def gate_fields(self) -> frozenset[str]:
+        return self._gate_fields
+
+    @property
+    def logsource(self) -> dict[str, Any]:
+        """Sigma ``logsource`` block, used to select rules per log format."""
+
+        return self._logsource
+
+    @property
+    def gate_enabled(self) -> bool:
+        """True when a row lacking every ``gate_fields`` key cannot match."""
+
+        return self._gate_enabled
+
 
 class SigmaEngine(AbstractRuleEngine):
     """Sigma rules evaluated in memory, with optional SQL translation."""
@@ -150,6 +175,7 @@ class SigmaEngine(AbstractRuleEngine):
 
         detection = raw.get("detection") or {}
         predicate = self._build_predicate(detection, source_path)
+        gate_fields, gate_enabled = self._gate_metadata(detection, predicate)
 
         rule_id = f"sigma:{source_path}"
         return SigmaCompiledRule(
@@ -161,6 +187,9 @@ class SigmaEngine(AbstractRuleEngine):
             detection=detection,
             predicate=predicate,
             sql_where=self._translate_to_sql(raw) if self.mode in ("sql", "auto") else None,
+            gate_fields=gate_fields,
+            gate_enabled=gate_enabled,
+            logsource=raw.get("logsource") or {},
         )
 
     def evaluate(self, compiled: CompiledRule, row: dict[str, Any]) -> bool:
@@ -510,6 +539,58 @@ class SigmaEngine(AbstractRuleEngine):
 
     # -- detection compilation ----------------------------------------------
 
+    def _gate_metadata(
+        self, detection: dict[str, Any], predicate: Predicate
+    ) -> tuple[frozenset[str], bool]:
+        """Compute a safe "no fields present" shortcut for a compiled rule.
+
+        A field-based Sigma rule evaluates to false when every field it reads is
+        absent. Keyword, ``exists`` and ``null`` selections can match without a
+        named field, so rules using them are never gated. The decision is made
+        by evaluating the predicate against an empty row: if that is false, the
+        same predicate cannot match a row missing all of its fields.
+        """
+
+        fields: set[str] = set()
+        gated = True
+        for name, value in detection.items():
+            if name in ("condition", "timeframe"):
+                continue
+            selection_fields, safe = self._selection_gate_fields(value)
+            fields |= selection_fields
+            gated = gated and safe
+        if not gated or not fields:
+            return frozenset(fields), False
+        try:
+            if predicate({}):
+                return frozenset(fields), False
+        except Exception:
+            return frozenset(fields), False
+        return frozenset(fields), True
+
+    def _selection_gate_fields(self, selection: Any) -> tuple[set[str], bool]:
+        """Return ``(fields, safe_to_gate)`` for one selection block."""
+
+        if isinstance(selection, dict):
+            fields: set[str] = set()
+            for raw_key, value in selection.items():
+                field, modifiers = self._split_modifiers(str(raw_key))
+                fields.add(field)
+                if "exists" in modifiers or value is None:
+                    return fields, False
+            return fields, True
+        if isinstance(selection, list):
+            if all(not isinstance(item, (dict, list)) for item in selection):
+                return set(), False  # keyword list: matches any row value
+            fields = set()
+            safe = True
+            for item in selection:
+                item_fields, item_safe = self._selection_gate_fields(item)
+                fields |= item_fields
+                safe = safe and item_safe
+            return fields, safe
+        return set(), False
+
     def _build_predicate(self, detection: dict[str, Any], source: str) -> Predicate:
         """Compile a Sigma detection block into a row predicate."""
 
@@ -596,7 +677,7 @@ class SigmaEngine(AbstractRuleEngine):
                 return left_text.endswith(right_text)
             return left_text == right_text
 
-        return lambda row, f=field, refs=references: any(
+        return lambda row, f=field, refs=references: _get(row, f) is not None and any(
             _compare(_get(row, f), _get(row, reference))
             for reference in refs
             if _get(row, reference) is not None
@@ -648,9 +729,15 @@ class SigmaEngine(AbstractRuleEngine):
         if not matchers:
             return lambda row: False
 
+        # A missing field must not match a literal (including an empty string):
+        # Sigma expresses absence with |exists or a null value, handled above.
         if match_all:
-            return lambda row, ms=matchers, f=field: all(m(_get(row, f)) for m in ms)
-        return lambda row, ms=matchers, f=field: any(m(_get(row, f)) for m in ms)
+            return lambda row, ms=matchers, f=field: (
+                (cell := _get(row, f)) is not None and all(m(cell) for m in ms)
+            )
+        return lambda row, ms=matchers, f=field: (
+            (cell := _get(row, f)) is not None and any(m(cell) for m in ms)
+        )
 
     def _value_matcher(
         self, modifiers: list[str], value: Any, cased: bool = False

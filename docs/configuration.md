@@ -29,7 +29,7 @@ scan:
   exclude_tables: ["tmp_*"]
   batch_size: 10000
   max_workers: 8
-  use_processes: false
+  use_processes: true       # worker processes for CPU-heavy log Sigma matching
   resume: false
   scan_id: null
   yara_max_blob_size: 67108864
@@ -199,6 +199,23 @@ original line, so keyword and field rules both work. IOC matching runs on every
 line and on the parsed `user_agent` field, so IP/CIDR and known malicious
 user-agent indicators are both detected. Use `--files` / `--logs` on the command line to add paths and enable the
 module without editing the configuration.
+
+Two filters keep large log sets manageable:
+
+- **Field gating.** A rule that only reads named fields (for example
+  `Image|endswith`) is evaluated only when the line provides at least one of
+  those fields. A missing field never matches an empty literal, so a rule such
+  as `c-useragent: ''` does not fire on every line that has no user agent.
+- **Log-source filtering.** Keyword and negation-only rules can match any text.
+  They run only when their Sigma `logsource` matches the parsed format: web
+  rules for Apache/Nginx/JSON/raw logs (`product: web`, `service: access-log`,
+  `category: webserver`, `proxy`) and Linux rules for syslog. Rules without a
+  `logsource` (the curated `rules/internal/web-logs` pack) always run.
+
+With `use_processes: true` the files are scanned by worker processes, which is
+what makes the full SigmaHQ set practical on multi-million-line logs. Keep
+`sigma_dirs` limited to `rules/internal/web-logs` for a fast web-log profile,
+and add the external Sigma sets when full coverage is needed.
 
 ## Database authentication
 

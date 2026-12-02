@@ -390,3 +390,70 @@ def test_unknown_modifier_is_rejected():
         SigmaEngine().compile(
             {"title": "x", "detection": {"s": {"a|bogus": 1}, "condition": "s"}}
         )
+
+
+def test_missing_field_does_not_match_empty_literal():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "empty user agent",
+            "detection": {"selection": {"c-useragent": ""}, "condition": "selection"},
+        }
+    )
+    assert asyncio.run(engine.scan_batch(_batch([{}]), rule)) == []
+    assert len(asyncio.run(engine.scan_batch(_batch([{"c-useragent": ""}]), rule))) == 1
+
+
+def test_missing_field_does_not_match_contains_empty():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "empty contains",
+            "detection": {"selection": {"CommandLine|contains": ""}, "condition": "selection"},
+        }
+    )
+    assert asyncio.run(engine.scan_batch(_batch([{}]), rule)) == []
+    assert len(asyncio.run(engine.scan_batch(_batch([{"CommandLine": "x"}]), rule))) == 1
+
+
+def test_exists_false_still_matches_absent_field():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "absent",
+            "detection": {"selection": {"Image|exists": False}, "condition": "selection"},
+        }
+    )
+    assert len(asyncio.run(engine.scan_batch(_batch([{}]), rule))) == 1
+    assert asyncio.run(engine.scan_batch(_batch([{"Image": "x"}]), rule)) == []
+
+
+def test_gate_metadata_for_field_rule():
+    rule = SigmaEngine().compile(
+        {
+            "title": "field",
+            "detection": {"selection": {"Image|endswith": "\\cmd.exe"}, "condition": "selection"},
+        }
+    )
+    assert rule.gate_enabled
+    assert rule.gate_fields == frozenset({"Image"})
+
+
+def test_gate_metadata_disabled_for_keyword_rule():
+    rule = SigmaEngine().compile(
+        {
+            "title": "keyword",
+            "detection": {"keywords": ["evil"], "condition": "keywords"},
+        }
+    )
+    assert not rule.gate_enabled
+
+
+def test_gate_metadata_disabled_for_negation_only_rule():
+    rule = SigmaEngine().compile(
+        {
+            "title": "not selection",
+            "detection": {"selection": {"Image": "x"}, "condition": "not selection"},
+        }
+    )
+    assert not rule.gate_enabled

@@ -104,13 +104,7 @@ class LogsConfig(BaseModel):
     paths: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
     format: str = "auto"  # auto | apache | json | syslog | kv | raw
-    sigma_dirs: list[str] = Field(
-        default_factory=lambda: [
-            "rules/external/sigma",
-            "rules/external/extra/sigma",
-            "rules/internal/web-logs",
-        ]
-    )
+    sigma_dirs: list[str] = Field(default_factory=lambda: ["rules/internal/web-logs"])
     max_line_length: int = 65_536
     ioc_matching: bool = True
 

@@ -4,7 +4,7 @@ scan:
   exclude_tables: ["tmp_*"]
   batch_size: 10000
   max_workers: 8
-  use_processes: false       # true for CPU-heavy rules
+  use_processes: true        # run CPU-heavy log Sigma rules in worker processes
   resume: false
   scan_id: null              # auto-generate if null
   yara_max_blob_size: 67108864   # 64MB, 0 = no limit

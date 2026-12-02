@@ -4,18 +4,84 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import multiprocessing
+import os
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from vindex.config import VindexSettings
 from vindex.core.logparse import parse_line
 from vindex.core.paths import expand_paths
 from vindex.exceptions import VindexError
+from vindex.ioc.loader import load_configured
 from vindex.ioc.matcher import IOCMatcher
 from vindex.models import RuleMatch, ScanResult
+from vindex.rules.registry import discover_rule_files
 from vindex.rules.sigma_engine import SigmaCompiledRule, SigmaEngine
 
 _FORMATS = {"auto", "apache", "nginx", "combined", "json", "syslog", "kv", "raw"}
 _EXCERPT = 500
+
+
+def _logsource_applies(logsource: dict[str, object], fmt: str) -> bool:
+    """Whether a rule written for a Sigma log source should run on ``fmt``."""
+
+    if not logsource:
+        return True  # curated rules without a log source
+    category = str(logsource.get("category") or "").lower()
+    product = str(logsource.get("product") or "").lower()
+    service = str(logsource.get("service") or "").lower()
+
+    if fmt in ("apache", "nginx", "combined", "raw", "json", "kv"):
+        # ``raw`` is what the parser returns for PHP errors and for access
+        # logs with a leading virtual-host field, so web rules still apply.
+        return (
+            product in ("web", "apache", "nginx", "httpd")
+            or service in ("access-log", "access_log", "apache", "nginx", "httpd")
+            or category in ("webserver", "proxy")
+        )
+    if fmt == "syslog":
+        return product in ("linux", "unix") or service in (
+            "sshd",
+            "auditd",
+            "syslog",
+            "cron",
+            "sudo",
+            "systemd",
+            "pam",
+        )
+    return False
+
+
+_WORKER: LogScanner | None = None
+
+
+def _init_worker(settings_payload: dict) -> None:
+    """Compile rules and build the IOC matcher once per worker process."""
+
+    global _WORKER
+    settings = VindexSettings.model_validate(settings_payload)
+    engine = SigmaEngine(mode="memory")
+    rules: list[SigmaCompiledRule] = []
+    for path in discover_rule_files(settings.logs.sigma_dirs, (".yml", ".yaml")):
+        try:
+            compiled = engine.compile(path)
+        except Exception:
+            continue
+        if isinstance(compiled, SigmaCompiledRule):
+            rules.append(compiled)
+    indicators = load_configured(settings.iocs)
+    matcher = IOCMatcher(indicators) if indicators else None
+    _WORKER = LogScanner(settings, engine, rules, matcher)
+
+
+def _scan_path(path: str) -> tuple[list[RuleMatch], int, str | None]:
+    if _WORKER is None:  # pragma: no cover - pool initializer always runs
+        return [], 0, "log worker was not initialized"
+    return _WORKER._scan_file(Path(path))
 
 
 class LogScanner:
@@ -32,6 +98,18 @@ class LogScanner:
         self.config = settings.logs
         self.sigma_engine = sigma_engine
         self.sigma_rules = sigma_rules
+        # Index the rules so a line only visits the ones that can match it:
+        # field-gated rules are reached through one of their fields, while
+        # keyword/negation rules are filtered by log source at match time.
+        self._always: list[tuple[SigmaCompiledRule, dict[str, object]]] = [
+            (rule, rule.logsource) for rule in sigma_rules if not rule.gate_enabled
+        ]
+        self._by_field: dict[str, list[SigmaCompiledRule]] = {}
+        for rule in sigma_rules:
+            if not rule.gate_enabled:
+                continue
+            for field in rule.gate_fields:
+                self._by_field.setdefault(field, []).append(rule)
         self.ioc_matcher = ioc_matcher
         fmt = self.config.format.lower()
         if fmt not in _FORMATS:
@@ -49,13 +127,41 @@ class LogScanner:
             )
 
         paths = list(expand_paths(self.config.paths, exclude=self.config.exclude))
-        semaphore = asyncio.Semaphore(max(1, self.settings.scan.max_workers))
+        started = time.monotonic()
+        done = 0
+        progress_lines = 0
+        progress_matches = 0
 
-        async def _one(path: Path) -> tuple[list[RuleMatch], int, str | None]:
-            async with semaphore:
-                return await asyncio.to_thread(self._scan_file, path)
+        def record(found: list[RuleMatch], count: int) -> None:
+            nonlocal done, progress_lines, progress_matches
+            done += 1
+            progress_lines += count
+            progress_matches += len(found)
+            elapsed = max(time.monotonic() - started, 1e-9)
+            print(
+                f"[vindex] logs: {done}/{len(paths)} file(s), "
+                f"{progress_lines} line(s), {progress_matches} match(es), "
+                f"{progress_lines / elapsed:.0f} lines/s",
+                file=sys.stderr,
+            )
 
-        raw = await asyncio.gather(*(_one(path) for path in paths))
+        if self.settings.scan.use_processes and len(paths) > 1:
+            print(
+                f"[vindex] logs: {len(paths)} file(s), worker processes enabled",
+                file=sys.stderr,
+            )
+            raw = await self._scan_in_processes(paths, record)
+        else:
+            semaphore = asyncio.Semaphore(max(1, self.settings.scan.max_workers))
+
+            async def _one(path: Path) -> tuple[list[RuleMatch], int, str | None]:
+                async with semaphore:
+                    result = await asyncio.to_thread(self._scan_file, path)
+                record(result[0], result[1])
+                return result
+
+            raw = await asyncio.gather(*(_one(path) for path in paths))
+
         matches: list[RuleMatch] = []
         errors: list[str] = []
         lines = 0
@@ -75,6 +181,37 @@ class LogScanner:
             )
         ]
 
+    async def _scan_in_processes(
+        self, paths: list[Path], record: Any
+    ) -> list[tuple[list[RuleMatch], int, str | None]]:
+        """Scan files across processes: rule evaluation is CPU- and GIL-bound."""
+
+        workers = max(
+            1,
+            min(self.settings.scan.max_workers, len(paths), os.cpu_count() or 1),
+        )
+        payload = self.settings.model_dump(mode="json")
+        context = multiprocessing.get_context("spawn")
+        loop = asyncio.get_running_loop()
+        raw: list[tuple[list[RuleMatch], int, str | None]] = []
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=context,
+            initializer=_init_worker,
+            initargs=(payload,),
+        ) as pool:
+            futures = [
+                loop.run_in_executor(pool, _scan_path, str(path)) for path in paths
+            ]
+            for future in asyncio.as_completed(futures):
+                try:
+                    result = await future
+                except Exception as exc:  # pragma: no cover - worker failure
+                    result = ([], 0, f"{type(exc).__name__}: {exc}")
+                record(result[0], result[1])
+                raw.append(result)
+        return raw
+
     def _scan_file(self, path: Path) -> tuple[list[RuleMatch], int, str | None]:
         matches: list[RuleMatch] = []
         lines = 0
@@ -83,6 +220,11 @@ class LogScanner:
             with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
                 for line_no, raw_line in enumerate(handle, start=1):
                     lines += 1
+                    if self.settings.scan.use_processes and lines % 200_000 == 0:
+                        print(
+                            f"[vindex] logs: {path.name}: {lines} line(s)",
+                            file=sys.stderr,
+                        )
                     line = raw_line.rstrip("\r\n")
                     if not line:
                         continue
@@ -110,7 +252,21 @@ class LogScanner:
         fmt: str,
     ) -> list[RuleMatch]:
         matches: list[RuleMatch] = []
-        for rule in self.sigma_rules:
+        candidates: list[SigmaCompiledRule] = []
+        seen: set[int] = set()
+        for rule, logsource in self._always:
+            # Keyword and negation-only rules can match on text alone; run
+            # them only for the log sources they were written for.
+            if _logsource_applies(logsource, fmt):
+                candidates.append(rule)
+                seen.add(id(rule))
+        for field in fields:
+            for rule in self._by_field.get(field, ()):
+                if id(rule) not in seen:
+                    seen.add(id(rule))
+                    candidates.append(rule)
+
+        for rule in candidates:
             if not self.sigma_engine.evaluate(rule, fields):
                 continue
             matches.append(

@@ -15,7 +15,7 @@ from vindex.config import OutputHandlerConfig, VindexSettings, load_config
 from vindex.db.base import AbstractConnection, AbstractDatabase
 from vindex.db.factory import create_database
 from vindex.exceptions import DatabaseError, VindexError
-from vindex.ioc.loader import IOCLoader
+from vindex.ioc.loader import load_configured
 from vindex.ioc.matcher import IOCMatcher
 from vindex.models import RuleMatch, ScanResult, TableSpec
 from vindex.output.base import AbstractOutputHandler
@@ -273,19 +273,7 @@ class Scanner:
     async def load_iocs(self) -> None:
         """Load IOCs from every configured source and build the matcher."""
 
-        iocs: list[Any] = []
-        for directory in self.settings.iocs.dirs:
-            iocs.extend(IOCLoader.load_directory(directory))
-
-        sources = (
-            (self.settings.iocs.csv_files, IOCLoader.load_csv),
-            (self.settings.iocs.misp_files, IOCLoader.load_misp_json),
-            (self.settings.iocs.stix_files, IOCLoader.load_stix2),
-        )
-        for files, loader in sources:
-            for file_path in files:
-                if Path(file_path).expanduser().exists():
-                    iocs.extend(loader(file_path))
+        iocs = load_configured(self.settings.iocs)
 
         print(
             f"[vindex] IOCs: {len(iocs)} indicator(s) from "

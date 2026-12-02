@@ -173,7 +173,10 @@ logs:
 File scanning applies YARA rules, file hashes (sha256/sha1/md5), filename IOCs
 and text IOCs. Log scanning parses Apache/Nginx combined, JSON, syslog,
 `key=value` and raw lines, evaluates the Sigma rules in `logs.sigma_dirs`
-(default `rules/internal/web-logs`) and matches IOCs on every line. Findings carry the
+(default `rules/internal/web-logs`) and matches IOCs on every line. Field rules
+are gated on the fields present in the line, and keyword/negation rules run only
+for their Sigma `logsource`; with `scan.use_processes: true` files are spread
+across worker processes. Findings carry the
 file path and line number in `meta` and `matched_data`; the `files`/`logs`
 module summaries report files or lines scanned.
 
