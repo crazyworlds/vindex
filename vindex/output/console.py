@@ -37,8 +37,14 @@ class ConsoleHandler(AbstractOutputHandler):
 
     def write_result(self, result: ScanResult) -> None:
         console = self._get_console()
+        # Skip tables with no findings, and incremental file/log chunks that
+        # carry no real totals (rows_scanned=0), to keep the console readable.
+        if not result.matches and not result.errors:
+            return
+        if result.rows_scanned == 0 and not result.errors:
+            return
         console.print(
-            f"[dim]Table {result.table}: {result.rows_scanned} rows scanned, "
+            f"[dim]Table {result.table}: {result.rows_scanned:,} rows scanned, "
             f"{len(result.matches)} matches[/dim]"
         )
         for err in result.errors:

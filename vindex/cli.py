@@ -307,19 +307,68 @@ def scan(
         total_rows = sum(r.rows_scanned for r in results)
         console.print(
             f"\n[bold green]Scan complete[/bold green]: "
-            f"{total_rows} item(s) scanned, {total_matches} matches"
+            f"{total_rows:,} item(s) scanned, {total_matches:,} match(es)"
         )
+
+        severity: dict[str, int] = {}
+        sources = {"database": 0, "files": 0, "logs": 0, "scenarios": 0}
+        db_tables = 0
+        db_with_findings: list[ScanResult] = []
         for result in results:
-            prefix = f"{result.schema}." if result.schema else ""
+            table = result.table or ""
+            if table == "files":
+                sources["files"] += len(result.matches)
+            elif table == "logs":
+                sources["logs"] += len(result.matches)
+            elif table.startswith("scenario:"):
+                sources["scenarios"] += len(result.matches)
+            else:
+                if table:
+                    db_tables += 1
+                sources["database"] += len(result.matches)
+                if result.matches:
+                    db_with_findings.append(result)
+            for match in result.matches:
+                severity[match.severity] = severity.get(match.severity, 0) + 1
             if result.errors:
-                console.print(f"[red]{prefix}{result.table}: {len(result.errors)} error(s)[/red]")
+                prefix = f"{result.schema}." if result.schema else ""
+                console.print(
+                    f"[red]{prefix}{result.table}: {len(result.errors)} error(s)[/red]"
+                )
                 for error in result.errors:
                     console.print(f"  - {error}")
-            else:
+
+        sev_line = "  ".join(
+            f"{name} {severity[name]:,}"
+            for name in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+            if severity.get(name)
+        )
+        if sev_line:
+            console.print(f"[bold]By severity:[/bold] {sev_line}")
+        console.print(
+            f"[bold]By source:[/bold] database {sources['database']:,}"
+            f" · files {sources['files']:,} · logs {sources['logs']:,}"
+            + (f" · scenarios {sources['scenarios']:,}" if sources["scenarios"] else "")
+        )
+
+        # Only tables with findings, highest first: the full table list is long
+        # and buries the results that matter.
+        db_with_findings.sort(key=lambda r: len(r.matches), reverse=True)
+        if db_with_findings:
+            console.print(
+                f"[bold]Database tables with findings[/bold] "
+                f"({len(db_with_findings)} of {db_tables}):"
+            )
+            limit = 40
+            for result in db_with_findings[:limit]:
+                prefix = f"{result.schema}." if result.schema else ""
                 console.print(
-                    f"  {prefix}{result.table}: {result.rows_scanned} rows, "
-                    f"{len(result.matches)} matches"
+                    f"  {prefix}{result.table}: {len(result.matches):,} match(es)"
+                    f" ({result.rows_scanned:,} rows)"
                 )
+            remaining = len(db_with_findings) - limit
+            if remaining > 0:
+                console.print(f"  … +{remaining} more table(s) with findings")
 
     _run_async(_scan())
 
