@@ -648,6 +648,11 @@ oriented to DFIR review and third-party verification:
   with schema and composite keys, or the `path:line` + SHA-256 for files/logs)
   and an *Evidence* panel showing the **result of that locator** — the actual
   detected row/data, not the rule's own metadata.
+- **Noise reduction**: repeated log findings are grouped per rule and client
+  (or per source file when the line has no client address), and file findings
+  are grouped when the same SHA-256 appears in several paths. Each group shows
+  the total count, distinct targets, the top targets and a few sample lines;
+  the JSONL and SARIF outputs keep every individual finding.
 - **Closed by default**: every collapsible panel starts closed, with an
   *Open all / Close all* control to expand them in one click.
 - **Readable without JavaScript**: findings, locators and evidence are rendered

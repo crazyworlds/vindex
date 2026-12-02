@@ -88,3 +88,23 @@ def test_vhost_prefixed_access_log_is_parsed():
     assert fields["remote_addr"] == "192.168.1.56"
     assert fields["path"] == "/shops/1"
     assert fields["status"] == 200
+
+
+def test_matches_carry_parsed_log_context(tmp_path):
+    rule = {
+        "title": "scanner",
+        "logsource": {"product": "web", "service": "access-log"},
+        "detection": {"keywords": ["scanner"], "condition": "keywords"},
+    }
+    line = (
+        '10.1.2.3 - - [14/Jun/2026:03:10:02 +0200] '
+        '"GET /shops/1?scanner=1 HTTP/1.1" 200 210 "-" "Mozilla/5.0"'
+    )
+    matches = _scan(tmp_path, line, rule)
+    assert len(matches) == 1
+    meta = matches[0].meta
+    assert meta["remote_addr"] == "10.1.2.3"
+    assert meta["path"] == "/shops/1?scanner=1"
+    assert meta["method"] == "GET"
+    assert meta["status"] == 200
+    assert meta["user_agent"] == "Mozilla/5.0"

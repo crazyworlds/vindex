@@ -266,6 +266,11 @@ class LogScanner:
                     seen.add(id(rule))
                     candidates.append(rule)
 
+        context = {
+            key: fields[key]
+            for key in ("remote_addr", "method", "path", "status", "user_agent", "vhost")
+            if fields.get(key) not in (None, "")
+        }
         for rule in candidates:
             if not self.sigma_engine.evaluate(rule, fields):
                 continue
@@ -282,6 +287,7 @@ class LogScanner:
                         "file": str(path),
                         "line": line_no,
                         "log_format": fmt,
+                        **context,
                     },
                     matched_data={"line": line[:_EXCERPT], "log_format": fmt},
                     row_pk=line_no,

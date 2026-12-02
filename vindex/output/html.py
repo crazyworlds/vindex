@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections import Counter
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -113,8 +114,9 @@ class HTMLHandler(AbstractOutputHandler):
         rows.sort(key=lambda r: (_SEVERITIES.index(r["severity"])
                                  if r["severity"] in _SEVERITIES else len(_SEVERITIES),
                                  r["table"], r["timestamp"] or ""))
-        summary = self._summary(rows, self._coverage)
-        html = _render(self.title, rows, summary)
+        entries = _group_rows(rows)
+        summary = self._summary(rows, self._coverage, entries)
+        html = _render(self.title, entries, summary)
         try:
             self.path.write_text(html, encoding="utf-8")
         except OSError as exc:
@@ -151,7 +153,9 @@ class HTMLHandler(AbstractOutputHandler):
 
     @staticmethod
     def _summary(
-        rows: list[dict[str, Any]], coverage: dict[str, Any]
+        rows: list[dict[str, Any]],
+        coverage: dict[str, Any],
+        entries: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         by_severity = {sev: 0 for sev in _SEVERITIES}
         by_origin = {"db": 0, "files": 0, "logs": 0}
@@ -182,6 +186,11 @@ class HTMLHandler(AbstractOutputHandler):
 
         return {
             "total": len(rows),
+            "groups": sum(
+                1
+                for entry in (entries or [])
+                if "rows" in entry and len(entry["rows"]) > 1
+            ),
             "by_severity": by_severity,
             "by_origin": by_origin,
             "by_type": dict(sorted(by_type.items(), key=lambda kv: -kv[1])),
@@ -320,6 +329,181 @@ def _evidence_source(row: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return row.get("matched_data") or {}, "matched content"
 
 
+_GROUP_SAMPLES = 5
+_GROUP_TARGETS = 10
+
+
+def _spread(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Pick at most ``limit`` rows spread over the group, not just the first.
+
+    A scanner probing 400 paths starts with near-identical lines; sampling
+    evenly shows the variants (payloads, extensions, encodings) instead.
+    """
+
+    if len(rows) <= limit:
+        return rows
+    step = len(rows) // limit
+    return [rows[index * step] for index in range(limit)]
+
+
+def _group_key(row: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Return the aggregation key for a row, or ``None`` to keep it individual.
+
+    Repeated log hits are the main noise source: the same rule firing on
+    thousands of request lines is one story. Group per rule and client (or per
+    file when the line has no client address). File hits group only when the
+    content is identical, i.e. the same SHA-256 was found in several paths.
+    Database rows stay individual: each primary key is a distinct artifact and
+    grouping would hide the locator.
+    """
+
+    origin = row.get("origin")
+    meta = row.get("meta") or {}
+    rule_id = str(row.get("rule_id") or "")
+    if origin == "logs":
+        client = str(meta.get("remote_addr") or "")
+        if client:
+            return ("logs", rule_id, f"client:{client}")
+        return ("logs", rule_id, f"file:{meta.get('file') or ''}")
+    if origin == "files":
+        sha = str(meta.get("sha256") or "")
+        if sha:
+            return ("files", rule_id, f"sha256:{sha}")
+    return None
+
+
+def _group_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse log and duplicate-file findings into group entries.
+
+    Returns a list where each item is either a single row or a group dict with
+    a ``rows`` list. Single-member groups are rendered as normal findings.
+    """
+
+    entries: list[dict[str, Any]] = []
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = _group_key(row)
+        if key is None:
+            entries.append(row)
+            continue
+        entry = groups.get(key)
+        if entry is None:
+            entry = {
+                "origin": row["origin"],
+                "rule_id": row["rule_id"],
+                "rule_name": row["rule_name"],
+                "rule_type": row["rule_type"],
+                "severity": row["severity"],
+                "tags": row.get("tags") or [],
+                "key": key,
+                "rows": [],
+            }
+            groups[key] = entry
+            entries.append(entry)
+        entry["rows"].append(row)
+    return entries
+
+
+def _target_table(title: str, counts: Counter[str]) -> str:
+    top = counts.most_common(_GROUP_TARGETS)
+    total = len(counts)
+    rows = "".join(
+        f"<tr><td class='mono'>{_esc(name)}</td><td class='n'>{_fmt_int(count)}</td></tr>"
+        for name, count in top
+    )
+    more = (
+        f"<p class='note'>+ {_fmt_int(total - len(top))} more</p>"
+        if total > len(top)
+        else ""
+    )
+    return (
+        f"<div class='occ'><div class='occ-title'>{_esc(title)}</div>"
+        f"<table class='bt'>{rows}</table>{more}</div>"
+    )
+
+
+def _group_html(entry: dict[str, Any]) -> str:
+    rows = entry["rows"]
+    first = rows[0]
+    meta = first.get("meta") or {}
+    origin = entry["origin"]
+    count = len(rows)
+    sev = entry["severity"]
+    sev_cls = _SEV_CLASS.get(sev, "info")
+    tags = "".join(f'<span class="tag">{_esc(t)}</span>' for t in (entry.get("tags") or []))
+    rule_id = entry["rule_id"]
+    rule_name = entry["rule_name"] or rule_id
+    rule_id_line = f'<div class="frule mono">{_esc(rule_id)}</div>'
+    item = "file" if origin == "files" else "finding"
+    item = f"{item}s" if count != 1 else item
+
+    file_counts: Counter[str] = Counter()
+    target_counts: Counter[str] = Counter()
+    for row in rows:
+        row_meta = row.get("meta") or {}
+        if row_meta.get("file"):
+            file_counts[str(row_meta["file"])] += 1
+        if origin == "logs" and row_meta.get("path"):
+            target_counts[str(row_meta["path"])] += 1
+
+    stats = [f"{_fmt_int(count)} {item}"]
+    if target_counts:
+        stats.append(f"{_fmt_int(len(target_counts))} distinct targets")
+    if origin == "logs":
+        stats.append(f"{_fmt_int(len(file_counts))} file(s)")
+
+    if origin == "logs":
+        client = meta.get("remote_addr")
+        key_label = f"client {client}" if client else str(meta.get("file") or "")
+        # A table of 400 targets that each fired once adds nothing; the
+        # sample lines below already show the probe pattern.
+        occurrences = (
+            _target_table("Top targets", target_counts)
+            if target_counts and len(target_counts) < count
+            else ""
+        )
+        samples = "".join(
+            f'<div class="sample"><div class="sloc mono">'
+            f'{_esc((row.get("meta") or {}).get("file", ""))}:'
+            f'{_esc((row.get("meta") or {}).get("line", ""))}</div>'
+            f'<pre class="val">{_esc((row.get("matched_data") or {}).get("line", ""))}</pre></div>'
+            for row in _spread(rows, _GROUP_SAMPLES)
+        )
+        more = (
+            f'<p class="note">Showing the first {_GROUP_SAMPLES} of '
+            f'{_fmt_int(count)} lines; the JSONL/SARIF output has every finding.</p>'
+            if count > _GROUP_SAMPLES
+            else ""
+        )
+        panel = (
+            f'<details class="block occp"><summary>Occurrences '
+            f'<span class="kind">{_fmt_int(count)} total</span></summary>'
+            f"{occurrences}{samples}{more}</details>"
+        )
+    else:
+        key_label = f"sha256 {meta.get('sha256')}"
+        panel = (
+            f'<details class="block occp"><summary>Locations '
+            f'<span class="kind">{_fmt_int(len(file_counts))} path(s)</span></summary>'
+            f"{_target_table('Files', file_counts)}</details>"
+        )
+
+    return f"""
+<article class="finding group" data-sev="{_esc(sev)}" data-origin="{_esc(origin)}" data-count="{count}">
+  <div class="fhead">
+    <span class="badge b-{sev_cls}">{_esc(sev)}</span>
+    <span class="fname">{_esc(rule_name)}</span>
+    <span class="chip">{_esc(entry['rule_type'])}</span>
+    <span class="chip gcount">{_fmt_int(count)} grouped</span>
+    <span class="fmeta mono">{_esc(key_label)}</span>
+  </div>
+  {rule_id_line}
+  <div class="ftags">{tags}</div>
+  <div class="gstat">{' &middot; '.join(stats)}</div>
+  {panel}
+</article>"""
+
+
 def _finding_html(row: dict[str, Any]) -> str:
     sev = row["severity"]
     sev_cls = _SEV_CLASS.get(sev, "info")
@@ -340,7 +524,7 @@ def _finding_html(row: dict[str, Any]) -> str:
     )
 
     return f"""
-<article class="finding" data-sev="{_esc(sev)}" data-origin="{_esc(row['origin'])}">
+<article class="finding" data-sev="{_esc(sev)}" data-origin="{_esc(row['origin'])}" data-count="1">
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
@@ -399,7 +583,13 @@ def _breakdown_table(
     return f"<h2>{_esc(title)}</h2><table class='bt'>{head}{body}</table>"
 
 
-def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
+def _entry_html(entry: dict[str, Any]) -> str:
+    if "rows" in entry:
+        return _group_html(entry) if len(entry["rows"]) > 1 else _finding_html(entry["rows"][0])
+    return _finding_html(entry)
+
+
+def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     sev_cards = "".join(
         f'<div class="card {_SEV_CLASS[sev]}"><div class="n">{summary["by_severity"][sev]}</div>'
         f'<div class="l">{sev.capitalize()}</div></div>'
@@ -415,11 +605,13 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
         f'<span class="badge">{o.upper()}</span></label>'
         for o in ("db", "files", "logs")
     )
-    findings = "".join(_finding_html(r) for r in rows) or (
+    findings = "".join(_entry_html(entry) for entry in entries) or (
         '<p class="empty">No findings were produced by this scan.</p>'
     )
     title_html = escape(title)
     total = summary["total"]
+    groups = summary.get("groups", 0)
+    group_note = f" &middot; {_fmt_int(groups)} group(s)" if groups else ""
     icon_b64 = base64.b64encode(ICON_SVG.encode("utf-8")).decode("ascii")
     # The badge appears only on pseudonymized (.ai.*) reports: the wrapper sets
     # meta._pseudonymized on every match it transforms, and only the wrapped
@@ -428,7 +620,11 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
         '<div class="pseudo-badge" title="Report pseudonimizzato per invio a AI">'
         f'<span class="pseudo-icon">{ICON_SVG}</span>'
         "<span>Pseudonymized for AI submission</span></div>"
-        if any((row.get("meta") or {}).get("_pseudonymized") for row in rows)
+        if any(
+            (r.get("meta") or {}).get("_pseudonymized")
+            for entry in entries
+            for r in (entry["rows"] if "rows" in entry else [entry])
+        )
         else ""
     )
 
@@ -554,6 +750,19 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
   .fname{{font-weight:600;font-size:15px;}}
   .chip{{background:var(--panel-2);border:1px solid var(--border);border-radius:4px;padding:1px 7px;font-size:11px;color:var(--muted);}}
   .fmeta{{color:var(--muted);font-size:12px;margin-left:auto;}}
+  .finding.group{{background:linear-gradient(180deg,rgba(68,147,248,.04),var(--panel) 40%);}}
+  .gcount{{background:rgba(68,147,248,.14);border-color:rgba(68,147,248,.4);color:var(--accent);}}
+  .gstat{{color:var(--muted);font-size:12px;margin-top:6px;}}
+  .block.occp table.bt{{width:calc(100% - 24px);margin:0 12px 8px;border-collapse:collapse;font-size:12.5px;}}
+  .block.occp table.bt td{{padding:4px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere;word-break:break-word;}}
+  .block.occp table.bt tr:last-child td{{border-bottom:none;}}
+  .block.occp table.bt td.n{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;width:1%;padding-left:12px;}}
+  .occ-title{{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);
+    margin:0 12px 6px;}}
+  .sample{{margin:0 12px 10px;}}
+  .sloc{{color:var(--muted);font-size:11.5px;margin-bottom:3px;overflow-wrap:anywhere;}}
+  .sample pre.val{{background:var(--panel);border:1px solid var(--border);border-radius:6px;
+    padding:8px 10px;color:#9fe0a0;max-height:160px;}}
   .frule{{color:var(--muted);font-size:12px;margin:4px 0;}}
   .ftags{{margin:6px 0;}}
   .tag{{display:inline-block;background:var(--panel-2);border:1px solid var(--border);border-radius:4px;
@@ -594,7 +803,7 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
 <header class="hero">
   <div class="brand">{ICON_SVG}</div>
   <div class="hero-title">{title_html}</div>
-  <div class="hero-sub">{total} finding(s) &middot; generated {escape(_now())}</div>
+  <div class="hero-sub">{total} finding(s){group_note} &middot; generated {escape(_now())}</div>
   {pseudo_badge}
   <div class="hero-stats">
     <span><b>{total}</b> findings</span>
@@ -606,6 +815,7 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
 <main>
   <section class="cards">
     <div class="card"><div class="n">{total}</div><div class="l">Total findings</div></div>
+    <div class="card"><div class="n">{_fmt_int(groups)}</div><div class="l">Grouped entries</div></div>
     {sev_cards}
   </section>
 
@@ -624,6 +834,8 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
       <div><b>{summary["duration"]:.0f}s</b><span>file stage</span></div>
     </div>
     <div class="glance-note">
+      Repeated log findings are grouped per rule and client; identical file
+      content is grouped by SHA-256. Database rows stay individual.
       Database, files and logs run concurrently; {_fmt_int(summary["errors"])} scan error(s).
     </div>
   </section>
@@ -672,7 +884,7 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
   var count = document.getElementById('count');
   var empty = document.getElementById('empty');
   function apply(){{
-    var n = 0;
+    var n = 0, findings = 0;
     var sev = {{}};
     var origins = {{}};
     boxes.forEach(function(b){{ sev[b.value] = b.checked; }});
@@ -680,9 +892,13 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
     arts.forEach(function(a){{
       var ok = (sev[a.getAttribute('data-sev')] !== false) && (origins[a.getAttribute('data-origin')] !== false);
       a.style.display = ok ? '' : 'none';
-      if (ok) n++;
+      if (ok) {{
+        n++;
+        findings += parseInt(a.getAttribute('data-count') || '1', 10);
+      }}
     }});
-    count.textContent = n + ' / ' + arts.length + ' shown';
+    count.textContent = n + ' / ' + arts.length + ' entries · '
+      + findings.toLocaleString() + ' findings';
     empty.hidden = n !== 0;
   }}
   boxes.forEach(function(b){{ b.addEventListener('change', apply); }});

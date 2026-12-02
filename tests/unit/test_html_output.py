@@ -306,3 +306,129 @@ def test_report_shows_scan_coverage(tmp_path):
     assert "24" in html and "Table columns" in html
     assert "11.5 GB" in html
     assert "Top rules" in html
+
+
+def _log_match(rule: str, client: str, path: str, line_no: int) -> RuleMatch:
+    return RuleMatch(
+        rule_id=f"sigma:{rule}",
+        rule_type="SIGMA_MEMORY",
+        rule_name="scanner user agent",
+        severity="LOW",
+        table="/var/log/access.log",
+        row_pk=line_no,
+        meta={
+            "module": "logs",
+            "file": "/var/log/access.log",
+            "line": line_no,
+            "remote_addr": client,
+            "path": path,
+        },
+        matched_data={"line": f"{client} GET {path}"},
+    )
+
+
+def test_log_findings_are_grouped_per_rule_and_client(tmp_path):
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for i, path in enumerate(("/a", "/b", "/c"), start=1):
+        handler.write_match(_log_match("scanner", "10.0.0.1", path, i))
+    handler.write_match(_log_match("scanner", "10.0.0.2", "/d", 4))
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    # One group for the client with three hits; the other stays individual.
+    assert html.count('class="finding group"') == 1
+    assert 'data-count="3"' in html and 'data-count="1"' in html
+    assert "3 findings" in html
+    assert "3 distinct targets" in html
+    # The grouped lines stay available as samples with their locators.
+    assert "/var/log/access.log:1" in html
+    assert "Showing the first 3 of 3 lines" not in html
+
+
+def test_single_log_finding_is_not_grouped(tmp_path):
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(_log_match("scanner", "10.0.0.1", "/a", 1))
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert 'class="finding group"' not in html
+    assert 'data-count="1"' in html
+
+
+def test_log_group_without_client_groups_by_file(tmp_path):
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for i in (1, 2):
+        handler.write_match(
+            RuleMatch(
+                rule_id="sigma:error",
+                rule_type="SIGMA_MEMORY",
+                rule_name="error log",
+                severity="MEDIUM",
+                table="/var/log/error.log",
+                row_pk=i,
+                meta={"module": "logs", "file": "/var/log/error.log", "line": i},
+                matched_data={"line": "redirect limit exceeded"},
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert html.count('class="finding group"') == 1
+    assert "2 findings" in html
+
+
+def test_identical_file_content_is_grouped_by_sha256(tmp_path):
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for path in ("/var/www/a/shell.php", "/var/www/b/shell.php"):
+        handler.write_match(
+            RuleMatch(
+                rule_id="yara:webshell",
+                rule_type="YARA",
+                rule_name="webshell",
+                severity="HIGH",
+                table=path,
+                row_pk="deadbeef",
+                meta={
+                    "module": "files",
+                    "file": path,
+                    "sha256": "deadbeef",
+                },
+                matched_data={"file": path, "sha256": "deadbeef"},
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert html.count('class="finding group"') == 1
+    assert "2 files" in html
+    assert "sha256 deadbeef" in html
+    # Both paths remain listed in the group.
+    assert "/var/www/a/shell.php" in html
+    assert "/var/www/b/shell.php" in html
+
+
+def test_db_findings_are_never_grouped(tmp_path):
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for pk in (1, 2):
+        handler.write_match(
+            RuleMatch(
+                rule_id="sigma:db",
+                rule_type="SIGMA_MEMORY",
+                rule_name="db hit",
+                severity="HIGH",
+                table="wp_options",
+                row_pk=pk,
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert 'class="finding group"' not in html
+    assert html.count('class="finding"') == 2
+    assert "SELECT * FROM `wp_options` WHERE `id` = 1;" in html
+    assert "SELECT * FROM `wp_options` WHERE `id` = 2;" in html
