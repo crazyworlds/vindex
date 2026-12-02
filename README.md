@@ -739,10 +739,10 @@ vindex/
 │   │   ├── yara/          # Our own YARA signatures
 │   │   └── {generic,...}/ # Database Sigma/Python packs
 │   └── external/          # Everything `vindex update --only all` fetches (git-ignored)
-│   ├── yara/              # YARA rules
-│   ├── sigma/             # SigmaHQ rules
-│   ├── extra/             # Extra YARA/Sigma sources
-│   └── iocs/              # Normalized IOC feeds
+│       ├── yara/          # YARA rules
+│       ├── sigma/         # SigmaHQ rules
+│       ├── extra/         # Extra YARA/Sigma sources
+│       └── iocs/          # Normalized IOC feeds
 ├── tests/                 # Unit + SQLite/MySQL/PostgreSQL integration tests
 └── docs/                  # Configuration, rules and usage guides
 ```
