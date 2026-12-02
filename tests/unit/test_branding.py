@@ -59,3 +59,9 @@ def test_icon_and_logo_are_self_contained_svgs():
         assert svg.count("http") == 1
         assert 'xmlns="http://www.w3.org/2000/svg"' in svg
         assert "src=" not in svg and "href=" not in svg
+
+def test_rc_version_is_displayed_with_semver_hyphen():
+    from vindex import __version__, display_version
+
+    assert __version__ == "0.1.0rc1"  # PEP 440 canonical package version
+    assert display_version() == "0.1.0-rc1"  # human-facing SemVer style

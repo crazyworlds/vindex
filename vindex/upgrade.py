@@ -18,7 +18,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from vindex import __version__
+from vindex import __version__, display_version
 from vindex.exceptions import VindexError
 from vindex.log import log
 
@@ -221,7 +221,7 @@ def plan_upgrade(
         )
 
     return UpgradePlan(
-        version=__version__,
+        version=display_version(),
         kind=kind,
         source=resolved,
         pull=bool(do_pull),

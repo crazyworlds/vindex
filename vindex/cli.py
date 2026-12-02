@@ -13,7 +13,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from vindex import __version__
+from vindex import __version__, display_version
 from vindex.branding import print_banner
 from vindex.checkpoint.store import CheckpointStore
 from vindex.config import OutputHandlerConfig, load_config
@@ -41,7 +41,7 @@ console = Console()
 
 def version_callback(value: bool) -> None:
     if value:
-        console.print(f"[bold #F59E0B]Vindex[/] [dim]v{__version__}[/]")
+        console.print(f"[bold #F59E0B]Vindex[/] [dim]v{display_version()}[/]")
         raise typer.Exit()
 
 
@@ -58,7 +58,7 @@ def _main(
     """Vindex — Database, Files and Logs DFIR Scanner."""
 
     if not no_banner:
-        print_banner(console, __version__, compact=not console.is_terminal)
+        print_banner(console, display_version(), compact=not console.is_terminal)
 
 
 def _run_async(coro) -> None:
@@ -78,7 +78,7 @@ def _run_async(coro) -> None:
 def version() -> None:
     """Show the Vindex version."""
 
-    console.print(f"[bold #F59E0B]Vindex[/] [dim]v{__version__}[/]")
+    console.print(f"[bold #F59E0B]Vindex[/] [dim]v{display_version()}[/]")
 
 
 @app.command()
