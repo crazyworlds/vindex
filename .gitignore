@@ -24,6 +24,11 @@ venv/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+# Local SQLite targets / test databases
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
 
 # Local / agent state (not project code)
 .kilo/
