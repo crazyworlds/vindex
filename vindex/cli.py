@@ -216,6 +216,16 @@ def scan(
             settings.database.uri = db_uri
             if "sql" not in settings.scan.modules:
                 settings.scan.modules.append("sql")
+        # Quick scans: when the user targets files and/or logs on the CLI
+        # without a database, drop the default `sql` module (there is nothing
+        # to connect to). A configured database keeps the sql module enabled.
+        database_configured = bool(settings.database.uri) or bool(settings.database.type)
+        if (
+            "sql" in settings.scan.modules
+            and not database_configured
+            and ("files" in settings.scan.modules or "logs" in settings.scan.modules)
+        ):
+            settings.scan.modules = [m for m in settings.scan.modules if m != "sql"]
         if tables:
             settings.scan.tables = [t.strip() for t in tables.split(",") if t.strip()]
         if exclude_tables:

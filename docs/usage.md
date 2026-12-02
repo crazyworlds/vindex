@@ -41,6 +41,45 @@ Edit `config.yaml` and set at least `database.uri`. Supported URI schemes:
 
 `${ENV:VAR}` placeholders in the YAML file are resolved from the environment.
 
+## First run: download the rules
+
+**Run `vindex update` before anything else.** Vindex only ships the curated
+`rules/internal/` packs; the bulk of the YARA, Sigma and IOC rule sets is
+downloaded. Without this step `rules/external/` is empty and scans find almost
+nothing.
+
+```bash
+vindex update            # = --only all: base archives + extra sources + IOC feeds
+```
+
+## Quick scans (no config file needed)
+
+For a fast look you can scan a single target straight from the command line.
+`--db-uri`, `--files` and `--logs` each enable their module automatically and do
+not require a configuration file (the defaults under `rules/` are used, so run
+`vindex update` first).
+
+```bash
+# Database — pick the URI scheme for your engine
+vindex scan --db-uri "sqlite:///target.db"
+vindex scan --db-uri "mysql://user:pass@localhost:3306/app"
+vindex scan --db-uri "postgresql://user:pass@localhost:5432/app"
+
+# Files — a directory, repeated paths and exclude globs
+vindex scan --files /var/www/html
+vindex scan --files /srv/site1 --files /srv/site2 \
+    --files-exclude "*.log" "*/cache/*"
+
+# Logs — access/error logs; format auto-detected (override with --logs-format)
+vindex scan --logs /var/log/httpd
+vindex scan --logs "/var/log/nginx/access.log" --logs-format apache
+```
+
+Combine modules in one run with repeated flags, e.g.
+`vindex scan --db-uri "sqlite:///target.db" --files /var/www/html --logs /var/log/httpd`.
+For everything else (tables, batch size, workers, outputs, resume) use a config
+file, as described below.
+
 ## Update everything
 
 ```bash
@@ -96,7 +135,7 @@ the destination directories.
 ## Update IOC feeds
 
 ```bash
-vindex update --list-feeds
+vindex update --list
 vindex update --only feeds
 vindex update --only feeds --feed tweetfeed,c2intel-domains,et-compromised
 ```
@@ -232,8 +271,8 @@ vindex test-rules --rules-dir intel
 ## Manage checkpoints
 
 ```bash
-vindex list-scans
-vindex list-scans --scan-id case-001 --clear
+vindex scans list
+vindex scans clear --scan-id case-001
 ```
 
 Checkpoints live in `~/.cache/vindex/checkpoints.db`. To resume, keep the same
@@ -299,5 +338,5 @@ vindex scan --config config.yaml
 - **Sigma push-down not used** — it requires Sigma as the only engine and all rules translatable; otherwise use `sigma_mode: memory`.
 - **A pack rule never matches** — its columns are absent from the table; verify with `vindex list-tables`.
 - **Keyed feeds skipped** — set `ABUSECH_AUTH_KEY` or pass `--abusech-key`.
-- **Resume does nothing** — reuse the same `scan.scan_id` with `scan.resume: true` (or `--resume`); check `vindex list-scans`.
+- **Resume does nothing** — reuse the same `scan.scan_id` with `scan.resume: true` (or `--resume`); check `vindex scans list`.
 - **A rule fails to compile** — run `vindex test-rules --rules-dir <dir>` for the exact error.

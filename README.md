@@ -111,12 +111,6 @@ BSD is not part of the CI matrix yet. The Vindex code itself uses only portable
 Python APIs (no Linux-specific syscalls); the blockers are third-party binary
 wheels.
 
-For development (editable install plus test and lint tooling):
-
-```bash
-pip install -e ".[dev]"
-```
-
 ### 3. Verify
 
 ```bash
@@ -140,12 +134,17 @@ console script.
 
 ## Quick start
 
+> **First action: run `vindex update`.** The repository ships only the curated
+> `rules/internal/` packs; the bulk of the YARA, Sigma and IOC rule sets is
+> downloaded. Run `vindex update` once after installing — otherwise the
+> `rules/external/` directories are empty and scans find almost nothing.
+
 ```bash
 # 1. Generate a configuration file
 vindex init-config --out config.yaml
 
-# 2. Download the official rule sets and IOC feeds
-vindex update --only all
+# 2. Download the official rule sets and IOC feeds (required before scanning)
+vindex update
 
 # 3. Inspect what would be scanned
 vindex scan --config config.yaml --db-uri "sqlite:///target.db" --dry-run
@@ -182,6 +181,34 @@ output:
       path: "results/scan.jsonl"
     - type: console
 ```
+
+### Quick scans (no config file needed)
+
+For a fast look you can scan a single target straight from the command line.
+`--db-uri`, `--files` and `--logs` each enable their module automatically and
+do not need a configuration file (the defaults under `rules/` are used, so run
+`vindex update` first).
+
+```bash
+# Database — pick the URI scheme for your engine
+vindex scan --db-uri "sqlite:///target.db"
+vindex scan --db-uri "mysql://user:pass@localhost:3306/app"
+vindex scan --db-uri "postgresql://user:pass@localhost:5432/app"
+
+# Files — a directory, repeated paths and exclude globs
+vindex scan --files /var/www/html
+vindex scan --files /srv/site1 --files /srv/site2 \
+    --files-exclude "*.log" "*/cache/*"
+
+# Logs — access/error logs; format auto-detected (override with --logs-format)
+vindex scan --logs /var/log/httpd
+vindex scan --logs "/var/log/nginx/access.log" --logs-format apache
+```
+
+Combine modules in one run with repeated flags, e.g.
+`vindex scan --db-uri "sqlite:///target.db" --files /var/www/html --logs /var/log/httpd`.
+For everything else (tables, batch size, workers, outputs, resume) use a
+config file as shown above.
 
 ---
 
@@ -438,7 +465,7 @@ keywords are rejected. A scenario whose tables are missing is skipped.
 used by the IOC loader:
 
 ```bash
-vindex update --list-feeds
+vindex update --list
 vindex update --only feeds
 vindex update --only feeds --feed tweetfeed,c2intel-ips,et-compromised
 ```
@@ -517,8 +544,8 @@ scan:
 Inspect or clear stored progress:
 
 ```bash
-vindex list-scans
-vindex list-scans --scan-id case-2026-001 --clear
+vindex scans list
+vindex scans clear --scan-id case-2026-001
 ```
 
 ---
@@ -781,7 +808,7 @@ Linux, Python 3.12 on Windows and macOS) and a wheel build via GitHub Actions.
 | Sigma push-down never engages | Push-down requires Sigma to be the only active engine and **every** Sigma rule to be translatable. Remove other engines/dirs or set `sigma_mode: memory`. |
 | A pack rule does not match | Pack rules target specific columns; a table without those columns is skipped. Confirm the table/columns with `vindex list-tables`. |
 | `urlhaus`/`threatfox` skipped | Set `ABUSECH_AUTH_KEY` (free) or pass `--abusech-key`; `--feed all` skips keyed feeds with a warning. |
-| Resume does not continue | Keep the same `scan.scan_id` and enable `scan.resume` (or `--resume`). Inspect with `vindex list-scans`. |
+| Resume does not continue | Keep the same `scan.scan_id` and enable `scan.resume` (or `--resume`). Inspect with `vindex scans list`. |
 | A rule fails to compile | Unknown Sigma modifier or invalid syntax; run `vindex test-rules --rules-dir <dir>` to see the exact error. |
 
 ---
