@@ -329,7 +329,9 @@ class Scanner:
             elif handler.type == "console":
                 concrete.append(ConsoleHandler(level=handler.level))
             elif handler.type == "html":
-                concrete.append(HTMLHandler(path or "report.html"))
+                concrete.append(
+                    HTMLHandler(path or "report.html", max_findings=handler.max_findings)
+                )
             elif handler.type == "table":
                 if self.database is None or self.connection is None:
                     raise VindexError("The 'table' output handler requires a database connection")

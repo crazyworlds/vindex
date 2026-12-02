@@ -145,6 +145,9 @@ output:
       path: "results/scan.sarif"
     - type: console
       level: "info"            # info | debug | ...
+    - type: html
+      path: "results/scan.html"
+      max_findings: 2000       # cap rendered findings (most severe); 0 = all
     - type: table              # SQLite only; needs a database connection
       database_uri: "sqlite:///results.db"
       table: "scan_results"
@@ -153,8 +156,9 @@ output:
 | Field | Applies to | Meaning |
 |-------|------------|---------|
 | `type` | all | `jsonl` \| `sarif` \| `console` \| `table` \| `html` |
-| `path` | jsonl, sarif | Output file path (created with parent directories) |
+| `path` | jsonl, sarif, html | Output file path (created with parent directories) |
 | `level` | console | Console verbosity |
+| `max_findings` | html | Cap rendered findings (most severe kept); `0` = unlimited (default 2000) |
 | `database_uri` | table | SQLite target database for results |
 | `table` | table | Results table name (default `scan_results`) |
 

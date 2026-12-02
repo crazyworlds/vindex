@@ -53,11 +53,24 @@ class HTMLHandler(AbstractOutputHandler):
     """
 
     _INTERN_LIMIT = 100_000
+    # Cap on rendered findings: the HTML report is a human summary and the
+    # full data lives in JSONL/SARIF. Capping keeps the file (and memory) from
+    # exploding on scans with tens of thousands of matches. Findings are sorted
+    # by severity, so the most severe are always kept. 0 means unlimited.
+    _DEFAULT_MAX_FINDINGS = 2000
 
-    def __init__(self, path: str, title: str = "Vindex scan report") -> None:
+    def __init__(
+        self,
+        path: str,
+        title: str = "Vindex scan report",
+        max_findings: int | None = None,
+    ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.title = title
+        self.max_findings = (
+            self._DEFAULT_MAX_FINDINGS if max_findings is None else max(0, max_findings)
+        )
         self._rows: list[dict[str, Any]] = []
         self._interned: dict[str, str] = {}
         self._coverage: dict[str, Any] = {
@@ -121,8 +134,16 @@ class HTMLHandler(AbstractOutputHandler):
         rows.sort(key=lambda r: (_SEVERITIES.index(r["severity"])
                                  if r["severity"] in _SEVERITIES else len(_SEVERITIES),
                                  r["table"], r["timestamp"] or ""))
-        entries = _group_rows(rows)
+        total = len(rows)
+        rendered = rows
+        if self.max_findings and total > self.max_findings:
+            rendered = rows[: self.max_findings]
+        entries = _group_rows(rendered)
+        # Summary counts use all rows so totals stay accurate even when the
+        # rendered list is capped.
         summary = self._summary(rows, self._coverage, entries)
+        summary["rendered"] = len(rendered)
+        summary["omitted"] = total - len(rendered)
         html = _render(self.title, entries, summary)
         try:
             self.path.write_text(html, encoding="utf-8")
@@ -131,7 +152,10 @@ class HTMLHandler(AbstractOutputHandler):
 
     @staticmethod
     def _row(match: RuleMatch) -> dict[str, Any]:
-        meta = match.meta or {}
+        meta = dict(match.meta or {})
+        # ``row_data`` is stored once at the top level; drop the copy inside
+        # ``meta`` so it is not embedded twice per finding.
+        row_data = meta.pop("row_data", None)
         module = str(meta.get("module") or "").lower()
         if module == "files":
             origin = "files"
@@ -151,7 +175,7 @@ class HTMLHandler(AbstractOutputHandler):
             "matched_data": _clip_value(match.matched_data),
             # The actual detected row (result of the locator query), when the
             # scanner captured it. Falls back to matched_data for file/log rules.
-            "row_data": _clip_value(meta.get("row_data")),
+            "row_data": _clip_value(row_data),
             "row_pk": _clip_value(match.row_pk),
             "table": match.table,
             "timestamp": match.timestamp.isoformat() if match.timestamp else None,
@@ -228,14 +252,37 @@ def _esc(value: Any) -> str:
     return escape(str(value), quote=True)
 
 
-_VALUE_LIMIT = 4096
+_VALUE_LIMIT = 1024
+_MAX_KEYS = 60
+_MAX_ITEMS = 25
 
 
 def _clip(value: Any, limit: int) -> Any:
+    """Bound a value recursively (dicts/lists included).
+
+    The report is a human summary; JSONL/SARIF keep the full data. Truncating
+    oversized strings and capping the number of keys/items keeps each finding
+    bounded, which matters on large scans where a single row can carry big
+    blobs (plugin source, HTML posts, base64 payloads).
+    """
+
     if isinstance(value, str) and len(value) > limit:
         return value[:limit] + "…"
-    if isinstance(value, bytes) and len(value) > limit:
-        return value[:limit] + b"..."
+    if isinstance(value, (bytes, bytearray)):
+        return (bytes(value[:limit]) + b"...") if len(value) > limit else value
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= _MAX_KEYS:
+                out["…"] = f"+{len(value) - _MAX_KEYS} more key(s)"
+                break
+            out[str(key)] = _clip(item, limit)
+        return out
+    if isinstance(value, (list, tuple)):
+        clipped = [_clip(item, limit) for item in value[:_MAX_ITEMS]]
+        if len(value) > _MAX_ITEMS:
+            clipped.append(f"… +{len(value) - _MAX_ITEMS} more")
+        return clipped
     return value
 
 
@@ -621,6 +668,16 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     findings = "".join(_entry_html(entry) for entry in entries) or (
         '<p class="empty">No findings were produced by this scan.</p>'
     )
+    omitted = int(summary.get("omitted") or 0)
+    truncation = (
+        '<div class="trunc"><b>Report truncated.</b> Showing the '
+        f'{_fmt_int(summary.get("rendered", summary.get("total", 0)))} most severe findings; '
+        f'{_fmt_int(omitted)} omitted. The full set is in the JSONL/SARIF '
+        "outputs (set output.handlers[].max_findings or 0 to keep them all in "
+        "the HTML report).</div>"
+        if omitted
+        else ""
+    )
     title_html = escape(title)
     total = summary["total"]
     groups = summary.get("groups", 0)
@@ -810,6 +867,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     font-size:12.5px;max-height:260px;overflow:auto;}}
   .mono{{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;}}
   .empty{{color:var(--muted);text-align:center;padding:40px;}}
+  .trunc{{margin:14px 0;padding:10px 14px;border:1px solid #d9a441;border-radius:8px;background:#3a2f12;color:#f2d79b;font-size:13px;}}
 </style>
 </head>
 <body>
@@ -883,6 +941,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     </div>
     <span class="count" id="count">{total} / {total} shown</span>
   </section>
+  {truncation}
   <section id="findings">
 {findings}
   </section>

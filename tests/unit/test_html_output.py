@@ -471,3 +471,71 @@ def test_duration_reflects_longest_module_and_file_stage(tmp_path):
     assert "file stage" in html
     # File throughput = 1 MiB / 306s, not 1 MiB / 3600s.
     assert "0.0 MB/s" in html  # 1/306 rounds to 0.0
+
+
+def test_html_truncates_findings_with_banner(tmp_path):
+    """A capped report keeps the most severe findings and shows a banner."""
+    p = tmp_path / "r.html"
+    handler = HTMLHandler(str(p), max_findings=2)
+    for i in range(5):
+        handler.write_match(
+            RuleMatch(
+                rule_id=f"x{i}",
+                rule_type="YARA",
+                rule_name=f"rule {i}",
+                severity="HIGH",
+                table="t",
+                row_pk=i,
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert "Report truncated" in html
+    assert "3 omitted" in html
+    # Totals still reflect all findings.
+    assert '<div class="n">5</div><div class="l">Total findings</div>' in html
+
+
+def test_nested_values_are_clipped(tmp_path):
+    """Oversized nested values are truncated so the report stays bounded."""
+    p = tmp_path / "r.html"
+    handler = HTMLHandler(str(p))
+    big = "A" * 5000
+    handler.write_match(
+        RuleMatch(
+            rule_id="x",
+            rule_type="PYTHON",
+            rule_name="big value",
+            severity="HIGH",
+            table="t",
+            row_pk=1,
+            matched_data={"blob": big, "nested": {"deep": big}},
+            meta={"module": "db", "row_data": {"col": big}},
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert "A" * 3000 not in html
+
+
+def test_row_data_not_duplicated_in_meta(tmp_path):
+    p = tmp_path / "r.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="x",
+            rule_type="PYTHON",
+            rule_name="dup",
+            severity="HIGH",
+            table="t",
+            row_pk=1,
+            meta={"module": "db", "row_data": {"secret": "UNIQUE_ROW_MARKER"}},
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    # Stored once (evidence), not also embedded inside the meta block.
+    assert html.count("UNIQUE_ROW_MARKER") == 1

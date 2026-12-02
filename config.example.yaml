@@ -197,6 +197,9 @@ output:
       level: "info"
     - type: html
       path: "results/scan_${TIMESTAMP}.html"
+      # Cap rendered findings (most severe kept). 0 = unlimited. The full data
+      # stays in the JSONL/SARIF handlers; the HTML is a human summary.
+      max_findings: 2000
     # - type: table
     #   database_uri: "sqlite:///results.db"
     #   table: "scan_results"
