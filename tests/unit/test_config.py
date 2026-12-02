@@ -28,10 +28,13 @@ def test_interpolate_nested_and_missing(monkeypatch):
 def test_load_config_from_yaml(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("DB_PASS", "hunter2")
     config_file = tmp_path / "config.yaml"
+    # Build the paths as POSIX strings: inside a double-quoted YAML scalar a
+    # Windows backslash starts an escape sequence (\U, \A, ...).
+    base = tmp_path.as_posix()
     config_file.write_text(
         f"""
 database:
-  uri: "sqlite:///{tmp_path}/x.db"
+  uri: "sqlite:///{base}/x.db"
   password: "${{ENV:DB_PASS}}"
 scan:
   batch_size: 123
@@ -41,7 +44,7 @@ rules:
 output:
   handlers:
     - type: "jsonl"
-      path: "{tmp_path}/out.jsonl"
+      path: "{base}/out.jsonl"
 """,
         encoding="utf-8",
     )

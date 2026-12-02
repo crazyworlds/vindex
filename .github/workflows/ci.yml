@@ -26,12 +26,18 @@ jobs:
         run: ruff check vindex tests
 
   test:
-    # Full test suite and coverage on the primary target platform.
-    runs-on: ubuntu-latest
+    # Full suite: every supported Python on Linux, plus the supported analyst
+    # platforms on the version most users install.
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        include:
+          - {os: ubuntu-latest, python-version: "3.11"}
+          - {os: ubuntu-latest, python-version: "3.12"}
+          - {os: ubuntu-latest, python-version: "3.13"}
+          - {os: windows-latest, python-version: "3.12"}
+          - {os: macos-latest, python-version: "3.12"}
 
     steps:
       - uses: actions/checkout@v4
@@ -48,36 +54,6 @@ jobs:
 
       - name: Run tests
         run: pytest -q --cov=vindex --cov-report=term-missing
-
-  smoke:
-    # Packaging and CLI smoke test on the supported analyst platforms. The full
-    # suite runs on Linux: platform-specific test fixtures (SQLite URIs, path
-    # separators) are covered there and should not gate packaging.
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-        python-version: ["3.12"]
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Check CLI entrypoint
-        run: vindex version
-
-      - name: Portable unit tests
-        run: pytest -q tests/unit/test_config.py tests/unit/test_models.py tests/unit/test_branding.py
 
   build:
     runs-on: ubuntu-latest
