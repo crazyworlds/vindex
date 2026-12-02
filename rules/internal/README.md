@@ -89,7 +89,7 @@ iocs:
 ```
 
 ```bash
-vindex update-iocs --feed all --dest rules/external/iocs
+vindex update --only feeds
 vindex scan --config config.yaml
 ```
 
@@ -152,7 +152,7 @@ signature-base. Check the license of every source before redistributing it.
 
 ## Feeds
 
-`vindex update-iocs` normalises public feeds to the CSV schema used by the IOC
+`vindex update --only feeds` normalises public feeds to the CSV schema used by the IOC
 loader:
 
 | Feed | Key | Content |

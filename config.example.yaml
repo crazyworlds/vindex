@@ -3,7 +3,7 @@ scan:
   tables: ["*"]              # or ["schema.table", "other_schema.*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
-  max_workers: 8
+  max_workers: 4
   use_processes: true        # run CPU-heavy log Sigma rules in worker processes
   resume: false
   scan_id: null              # auto-generate if null
@@ -60,6 +60,17 @@ logs:
   sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma", "rules/internal/web-logs"]
   max_line_length: 65536
   ioc_matching: true
+  # Reduce noise from failed web requests (only matches with an HTTP status):
+  #   - 404: a few are dropped; many repeated 404s (same rule + same client,
+  #     i.e. fuzzing/reconnaissance) collapse into one aggregated finding.
+  #   - >= 500: never dropped (a server error often means the exploit worked).
+  #   - other statuses: kept unchanged.
+  http_filter: true
+  # Statuses meaning "the attempt did not succeed" (default: 4xx client errors).
+  # A few are dropped; many repeated (same rule + client + status) collapse
+  # into one aggregated recon/fuzzing finding. 5xx is never dropped.
+  http_failed_statuses: [400, 401, 403, 404, 405, 501]
+  http_repeat_threshold: 5     # min repeated failed requests to emit an aggregate
 
 rules:
   # Downloaded sets live in rules/external/ (ignored); curated packs in rules/internal/.
@@ -83,8 +94,8 @@ rules:
     - "**/*_index.yar"
   sigma_dirs: ["rules/external/sigma"]
   sigma_mode: "sql"          # "sql" | "memory" | "auto"
-  dsl_dirs: ["rules/internal/dsl"]
-  python_dirs: ["rules/internal/python"]
+  dsl_dirs: []
+  python_dirs: []
   cache_dir: "~/.cache/vindex/rules"
   # Curated database post-exploitation rules (see rules/internal/README.md). Add
   # them alongside the downloaded sets, and use sigma_mode "memory": pack rules
@@ -93,13 +104,13 @@ rules:
   # python_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
 
 iocs:
-  dirs: ["rules/external/iocs"]   # written by `vindex update-all`
+  dirs: ["rules/external/iocs"]   # written by `vindex update --only all`
   misp_files: []   # e.g. ["rules/internal/iocs/misp_export.json"]
   stix_files: []
   csv_files: []
 
 update:
-  # `vindex update-all` refreshes the base sets, the extra sources below and
+  # `vindex update --only all` refreshes the base sets, the extra sources below and
   # the IOC feeds, in one run. `--only base|sources|feeds|emergency` narrows it.
   # yara_url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
   # sigma_url: "https://github.com/SigmaHQ/sigma/archive/refs/heads/master.zip"

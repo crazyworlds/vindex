@@ -171,6 +171,8 @@ class LogScanner:
             if error:
                 errors.append(error)
 
+        matches = self._apply_http_filter(matches)
+
         return [
             ScanResult(
                 table="logs",
@@ -328,3 +330,101 @@ class LogScanner:
             }
             matches.append(match)
         return matches
+
+    def _apply_http_filter(self, matches: list[RuleMatch]) -> list[RuleMatch]:
+        """Reduce noise from failed web requests.
+
+        A request whose HTTP status means it did *not* succeed (by default the
+        4xx client errors: 400/401/403/404/405/501) is treated as noise, the
+        same way a 404 is. A few such requests are dropped; many repeated ones
+        from the same client for the same rule and status (fuzzing /
+        reconnaissance) collapse into a single aggregated finding. Any other
+        status is kept unchanged — in particular 5xx, which often signals a
+        *successful* exploit that made the server error. Only matches that
+        carry an HTTP ``status`` are considered.
+        """
+
+        if not self.config.http_filter:
+            return matches
+
+        failed = {int(code) for code in self.config.http_failed_statuses}
+        if not failed:
+            return matches
+
+        threshold = max(1, self.config.http_repeat_threshold)
+        kept: list[RuleMatch] = []
+        groups: dict[tuple[str, str, int], list[RuleMatch]] = {}
+
+        for match in matches:
+            meta = match.meta or {}
+            if meta.get("module") != "logs":
+                kept.append(match)
+                continue
+            status = meta.get("status")
+            if status is None:
+                kept.append(match)
+                continue
+            try:
+                status_int = int(status)
+            except (TypeError, ValueError):
+                kept.append(match)
+                continue
+            if status_int not in failed:
+                kept.append(match)
+                continue
+            client = str(meta.get("remote_addr") or meta.get("client") or "")
+            groups.setdefault((match.rule_id, client, status_int), []).append(match)
+
+        for (_rule_id, _client, _status), items in groups.items():
+            if len(items) < threshold:
+                continue  # too few failed requests: discard as noise
+            kept.append(self._aggregate_failed(items))
+
+        return kept
+
+    @staticmethod
+    def _aggregate_failed(items: list[RuleMatch]) -> RuleMatch:
+        """Build one recon/fuzzing finding from repeated failed requests."""
+
+        first = items[0]
+        status = int((first.meta or {}).get("status"))
+        targets = sorted({str(m.meta.get("path") or m.table) for m in items})
+        samples: list[dict[str, object]] = []
+        for match in items[:5]:
+            line = (match.matched_data or {}).get("line")
+            if line:
+                samples.append(
+                    {
+                        "file": match.meta.get("file"),
+                        "line": match.meta.get("line"),
+                        "text": line,
+                    }
+                )
+        meta = dict(first.meta)
+        meta.update(
+            {
+                "aggregated": True,
+                "occurrences": len(items),
+                "http_status": status,
+                "client": first.meta.get("remote_addr") or first.meta.get("client"),
+                "distinct_targets": len(targets),
+                "targets": targets[:20],
+            }
+        )
+        return RuleMatch(
+            rule_id=first.rule_id,
+            rule_type=first.rule_type,
+            rule_name=f"{first.rule_name} (repeated {status} probes)",
+            severity=first.severity,
+            tags=list(first.tags),
+            meta=meta,
+            matched_data={
+                "log_format": first.matched_data.get("log_format"),
+                "occurrences": len(items),
+                "http_status": status,
+                "sample_lines": samples,
+            },
+            row_pk=first.row_pk,
+            table=first.table,
+            timestamp=first.timestamp,
+        )

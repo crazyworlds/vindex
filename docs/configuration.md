@@ -28,7 +28,7 @@ scan:
   tables: ["*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
-  max_workers: 8
+  max_workers: 4
   use_processes: true       # worker processes for CPU-heavy log Sigma matching
   resume: false
   scan_id: null
@@ -41,8 +41,8 @@ rules:
   yara_exclude: ["**/utils/**", "**/deprecated/**", "**/includes/**", "**/index*.yar"]
   sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
   sigma_mode: "sql"
-  dsl_dirs: ["rules/external/dsl"]
-  python_dirs: ["rules/external/python"]
+  dsl_dirs: []
+  python_dirs: []
   cache_dir: "~/.cache/vindex/rules"
 
 iocs:
@@ -152,7 +152,7 @@ output:
 
 | Field | Applies to | Meaning |
 |-------|------------|---------|
-| `type` | all | `jsonl` \| `sarif` \| `console` \| `table` |
+| `type` | all | `jsonl` \| `sarif` \| `console` \| `table` \| `html` |
 | `path` | jsonl, sarif | Output file path (created with parent directories) |
 | `level` | console | Console verbosity |
 | `database_uri` | table | SQLite target database for results |
@@ -283,7 +283,7 @@ path, four an absolute one.
 
 ## Update sources
 
-`vindex update-all` reads the `update` section (the same settings are used by
+`vindex update --only all` reads the `update` section (the same settings are used by
 `vindex update --only …`):
 
 ```yaml

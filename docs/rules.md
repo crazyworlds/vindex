@@ -341,7 +341,7 @@ To get equivalent coverage, point `update.sources` at the public upstreams:
 
 | Kind | Source | Notes |
 |---|---|---|
-| Sigma | `SigmaHQ/sigma` (base) | downloaded by `vindex update-rules`/`update`, includes `rules-emerging-threats` |
+| Sigma | `SigmaHQ/sigma` (base) | downloaded by `vindex update`, includes `rules-emerging-threats` |
 | YARA | `Yara-Rules/rules` | GPL-2.0 |
 | YARA | `Neo23x0/signature-base` | Detection Rule License 1.1 |
 | YARA | `CitizenLab/malware-signatures` | CC BY 4.0; installed by default |

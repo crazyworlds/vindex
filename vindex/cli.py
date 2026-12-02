@@ -39,11 +39,21 @@ app = typer.Typer(
 console = Console()
 
 
+def version_callback(value: bool) -> None:
+    if value:
+        console.print(f"[bold #F59E0B]Vindex[/] [dim]v{__version__}[/]")
+        raise typer.Exit()
+
+
 @app.callback()
 def _main(
     no_banner: Annotated[
         bool, typer.Option("--no-banner", help="Suppress the startup banner")
     ] = False,
+    version: Annotated[
+        bool | None,
+        typer.Option("--version", "-V", callback=version_callback, is_eager=True, help="Show version and exit"),
+    ] = None,
 ) -> None:
     """Vindex — Database, Files and Logs DFIR Scanner."""
 
@@ -78,32 +88,75 @@ def scan(
         str | None,
         typer.Option("--modules", help="Comma-separated modules: sql, files, logs"),
     ] = None,
-    files: Annotated[
-        list[str] | None,
-        typer.Option("--files", help="File or directory to scan (repeatable)"),
-    ] = None,
-    logs: Annotated[
-        list[str] | None,
-        typer.Option("--logs", help="Log file, directory or glob (repeatable)"),
-    ] = None,
+    # Database options
     db_uri: Annotated[str | None, typer.Option("--db-uri", help="Override database URI")] = None,
     tables: Annotated[str | None, typer.Option("--tables", help="Comma-separated tables")] = None,
     exclude_tables: Annotated[
         str | None, typer.Option("--exclude-tables", help="Comma-separated table patterns to skip")
     ] = None,
+    # Files options (replace config paths, like --db-uri)
+    files: Annotated[
+        list[str] | None,
+        typer.Option("--files", help="File/directory to scan (repeatable, replaces config paths)"),
+    ] = None,
+    files_exclude: Annotated[
+        list[str] | None,
+        typer.Option("--files-exclude", help="Exclude patterns for files (repeatable, replaces config)"),
+    ] = None,
+    files_max_size: Annotated[
+        int | None,
+        typer.Option("--files-max-size", help="Max file size in bytes (overrides config)"),
+    ] = None,
+    files_follow_symlinks: Annotated[
+        bool | None,
+        typer.Option("--files-follow-symlinks/--no-files-follow-symlinks", help="Follow symlinks"),
+    ] = None,
+    files_yara_fast: Annotated[
+        bool | None,
+        typer.Option("--files-yara-fast/--no-files-yara-fast", help="Fast YARA mode (no string offsets)"),
+    ] = None,
+    files_yara_timeout: Annotated[
+        int | None,
+        typer.Option("--files-yara-timeout", help="Per-file YARA timeout in seconds (0 = no limit)"),
+    ] = None,
+    # Logs options (replace config paths, like --db-uri)
+    logs: Annotated[
+        list[str] | None,
+        typer.Option("--logs", help="Log file/directory/glob (repeatable, replaces config paths)"),
+    ] = None,
+    logs_exclude: Annotated[
+        list[str] | None,
+        typer.Option("--logs-exclude", help="Exclude patterns for logs (repeatable, replaces config)"),
+    ] = None,
+    logs_format: Annotated[
+        str | None,
+        typer.Option("--logs-format", help="Log format: auto, apache, json, syslog, kv, raw"),
+    ] = None,
+    logs_sigma_dirs: Annotated[
+        list[str] | None,
+        typer.Option("--logs-sigma-dirs", help="Sigma rule dirs for logs (repeatable, replaces config)"),
+    ] = None,
+    # Common scan options
     batch_size: Annotated[
         int | None, typer.Option("--batch-size", help="Rows per batch (default: from config)")
     ] = None,
     workers: Annotated[
-        int | None, typer.Option("--workers", help="Parallel table workers (default: from config)")
+        int | None, typer.Option("--workers", help="Parallel workers (default: from config)")
     ] = None,
     resume: Annotated[
         bool | None,
         typer.Option("--resume/--no-resume", help="Resume from the last checkpoint"),
     ] = None,
     output: Annotated[
-        list[str] | None, typer.Option("--output", help="Output handler: type[:path]")
+        list[str] | None,
+        typer.Option(
+            "--output",
+            help="Output handler: type[:path] (appends to config); @type replaces that handler"
+        )
     ] = None,
+    output_replace: Annotated[
+        bool, typer.Option("--output-replace", help="Replace all config handlers (same as @ for each)")
+    ] = False,
     no_cache: Annotated[
         bool, typer.Option("--no-cache", help="Ignore the compiled-rule cache")
     ] = False,
@@ -121,7 +174,7 @@ def scan(
         bool, typer.Option("--dry-run", help="Show the plan without scanning")
     ] = False,
 ) -> None:
-    """Scan database contents against the configured rules and IOCs."""
+    """Scan database, files, and/or logs against configured rules and IOCs."""
 
     async def _scan() -> None:
         settings = load_config(config)
@@ -133,16 +186,36 @@ def scan(
             settings.scan.modules = [
                 module.strip() for module in modules.split(",") if module.strip()
             ]
-        if files:
-            settings.files.paths.extend(files)
-            if "files" not in settings.scan.modules:
+        # Files: replace paths (like --db-uri), auto-enable module
+        if files is not None:
+            settings.files.paths = list(files)
+            if files and "files" not in settings.scan.modules:
                 settings.scan.modules.append("files")
-        if logs:
-            settings.logs.paths.extend(logs)
-            if "logs" not in settings.scan.modules:
+        if files_exclude is not None:
+            settings.files.exclude = list(files_exclude)
+        if files_max_size is not None:
+            settings.files.max_file_size = files_max_size
+        if files_follow_symlinks is not None:
+            settings.files.follow_symlinks = files_follow_symlinks
+        if files_yara_fast is not None:
+            settings.files.yara_fast = files_yara_fast
+        if files_yara_timeout is not None:
+            settings.files.yara_timeout = files_yara_timeout
+        # Logs: replace paths (like --db-uri), auto-enable module
+        if logs is not None:
+            settings.logs.paths = list(logs)
+            if logs and "logs" not in settings.scan.modules:
                 settings.scan.modules.append("logs")
+        if logs_exclude is not None:
+            settings.logs.exclude = list(logs_exclude)
+        if logs_format is not None:
+            settings.logs.format = logs_format
+        if logs_sigma_dirs is not None:
+            settings.logs.sigma_dirs = list(logs_sigma_dirs)
         if db_uri:
             settings.database.uri = db_uri
+            if "sql" not in settings.scan.modules:
+                settings.scan.modules.append("sql")
         if tables:
             settings.scan.tables = [t.strip() for t in tables.split(",") if t.strip()]
         if exclude_tables:
@@ -157,13 +230,39 @@ def scan(
             settings.scan.resume = resume
 
         if output:
-            handlers = []
+            # Build a dict of CLI handlers by type for deduplication
+            # @type means "this handler is part of the replacement set" (selective replace)
+            cli_handlers = {}
+            replace_mode = False
             for spec in output:
                 handler_type, _, handler_path = spec.partition(":")
-                handlers.append(
-                    OutputHandlerConfig(type=handler_type, path=handler_path or None)
+                if handler_type.startswith("@"):
+                    replace_mode = True
+                    handler_type = handler_type[1:]
+                cli_handlers[handler_type] = handler_path or None
+
+            if output_replace or replace_mode:
+                # Replace mode: only the specified handlers (all for --output-replace, @-prefixed for @)
+                if output_replace:
+                    settings.output.handlers = [
+                        OutputHandlerConfig(type=ht, path=hp) for ht, hp in cli_handlers.items()
+                    ]
+                else:
+                    # Selective replace: only keep @-prefixed handlers
+                    settings.output.handlers = [
+                        OutputHandlerConfig(type=ht, path=hp) for ht, hp in cli_handlers.items()
+                    ]
+            else:
+                # Merge: start with config handlers not overridden by CLI
+                merged = [
+                    h for h in settings.output.handlers
+                    if h.type not in cli_handlers
+                ]
+                # Add CLI handlers (override or new)
+                merged.extend(
+                    OutputHandlerConfig(type=ht, path=hp) for ht, hp in cli_handlers.items()
                 )
-            settings.output.handlers = handlers
+                settings.output.handlers = merged
 
         scanner = Scanner(settings, use_cache=not no_cache)
 
@@ -259,6 +358,9 @@ def ai_decode(
     fuzzy: Annotated[
         bool, typer.Option("--fuzzy/--no-fuzzy", help="Tolerate LLM-mutated tokens")
     ] = True,
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format: text, json")
+    ] = "text",
 ) -> None:
     """Restore original values in an AI response using a scan's mapping DB."""
 
@@ -279,75 +381,215 @@ def ai_decode(
     finally:
         store.close()
 
-    if output:
-        Path(output).expanduser().write_text(decoded, encoding="utf-8")
-        console.print(
-            f"[green]Decoded[/green] {len(pairs)} mapping(s) -> {output}"
-        )
+    if output_format == "json":
+        import json
+        result = {"decoded": decoded, "mappings_used": len(pairs)}
+        if output:
+            Path(output).expanduser().write_text(json.dumps(result, indent=2), encoding="utf-8")
+        else:
+            console.print(json.dumps(result, indent=2))
     else:
-        console.print(decoded)
+        if output:
+            Path(output).expanduser().write_text(decoded, encoding="utf-8")
+            console.print(f"[green]Decoded[/green] {len(pairs)} mapping(s) -> {output}")
+        else:
+            console.print(decoded)
 
 
 @app.command()
 def init_config(
     out: Annotated[str, typer.Option("--out", "-o", help="Output config path")] = "config.yaml",
+    preset: Annotated[
+        str | None, typer.Option("--preset", help="Preset: minimal, full (default: full)")
+    ] = "full",
 ) -> None:
-    """Generate a starter configuration file."""
+    """Generate a starter configuration file.
 
-    source = Path("config.example.yaml")
-    if not source.exists():
-        console.print("[red]config.example.yaml not found[/red]")
-        raise typer.Exit(code=1)
-    Path(out).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-    console.print(f"[green]Config written to {out}[/green]")
+    Presets:
+      full      All sections with commented examples (from config.example.yaml)
+      minimal   Essential sections only, uncommented for quick start
+    """
+
+    if preset == "minimal":
+        config_text = MINIMAL_CONFIG
+    elif preset == "full":
+        source = Path("config.example.yaml")
+        if not source.exists():
+            console.print("[red]config.example.yaml not found[/red]")
+            raise typer.Exit(code=1)
+        config_text = source.read_text(encoding="utf-8")
+    else:
+        console.print(f"[red]Unknown preset: {preset}. Use 'minimal' or 'full'[/red]")
+        raise typer.Exit(code=2)
+
+    Path(out).write_text(config_text, encoding="utf-8")
+    console.print(f"[green]Config written to {out}[/green] (preset: {preset})")
+
+
+MINIMAL_CONFIG = """
+# Vindex minimal configuration — uncomment and adjust as needed
+scan:
+  modules: ["sql"]          # sql, files, logs
+  # tables: ["*"]
+  # batch_size: 10000
+
+database:
+  uri: "sqlite:///target.db"
+  # type: postgresql
+  # host: localhost
+  # username: vindex
+  # password: ${ENV:DB_PASSWORD}
+  # database: app
+
+files:
+  paths: []                 # e.g. ["/var/www", "/tmp/uploads"]
+  exclude: ["**/.git/**", "**/node_modules/**"]
+  max_file_size: 67108864
+
+logs:
+  paths: []                 # e.g. ["/var/log/nginx/*.log"]
+  format: auto
+  sigma_dirs: ["rules/external/sigma", "rules/internal/web-logs"]
+
+rules:
+  yara_dirs: ["rules/internal/yara", "rules/external/yara"]
+  sigma_dirs: ["rules/external/sigma"]
+  cache_dir: "~/.cache/vindex/rules"
+
+iocs:
+  dirs: ["rules/external/iocs"]
+
+update:
+  sigma_dest: "rules/external/sigma"
+  yara_dest: "rules/external/yara"
+  extra_rules_dir: "rules/external/extra"
+  ioc_dir: "rules/external/iocs"
+  feeds:
+    - tweetfeed
+    - c2intel-domains
+    - c2intel-ips
+    - et-compromised
+    - spamhaus-drop
+    - openphish
+  standard_sources: true
+
+output:
+  handlers:
+    - type: console
+    - type: html
+      path: "results/scan_${TIMESTAMP}.html"
+""".strip() + "\n"
 
 
 @app.command()
 def test_rules(
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
     rules_dir: Annotated[
-        str, typer.Option("--rules-dir", help="Rules directory to validate")
-    ] = "intel",
+        str | None,
+        typer.Option("--rules-dir", help="Rules directory to validate (default: config rule dirs)"),
+    ] = None,
+    types: Annotated[
+        str | None,
+        typer.Option("--type", help="Comma-separated rule types: yara, sigma, dsl, python"),
+    ] = None,
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format: text, json")
+    ] = "text",
 ) -> None:
-    """Validate rule syntax without scanning."""
+    """Validate rule syntax without scanning.
+
+    By default, uses rule directories from config (rules.yara_dirs, rules.sigma_dirs, etc.).
+    Use --rules-dir to override with a specific directory.
+    Use --type to limit validation to specific rule types.
+    """
 
     async def _test() -> None:
-        base = Path(rules_dir).expanduser()
-        if not base.exists():
-            console.print(f"[yellow]Rules directory {base} does not exist[/yellow]")
-            return
+        settings = load_config(config)
+        selected_types = (
+            [t.strip() for t in types.split(",") if t.strip()]
+            if types
+            else ["yara", "sigma", "dsl", "python"]
+        )
+
+        # Determine directories to scan
+        dirs: list[Path] = []
+        if rules_dir:
+            dirs.append(Path(rules_dir).expanduser())
+        else:
+            # Use config directories
+            if "yara" in selected_types:
+                dirs.extend(Path(d).expanduser() for d in settings.rules.yara_dirs)
+            if "sigma" in selected_types:
+                dirs.extend(Path(d).expanduser() for d in settings.rules.sigma_dirs)
+            if "dsl" in selected_types:
+                dirs.extend(Path(d).expanduser() for d in settings.rules.dsl_dirs)
+            if "python" in selected_types:
+                dirs.extend(Path(d).expanduser() for d in settings.rules.python_dirs)
+
+        # Deduplicate while preserving order
+        seen = set()
+        unique_dirs = []
+        for d in dirs:
+            if d not in seen:
+                seen.add(d)
+                unique_dirs.append(d)
 
         errors = 0
         checked = 0
+        results: list[dict] = []
 
         def check(kind: str, path: Path, loader) -> None:
             nonlocal errors, checked
             checked += 1
             try:
                 loader(path)
-                console.print(f"[green]OK[/green]   {kind:<6} {path}")
+                results.append({"type": kind, "path": str(path), "status": "ok", "error": None})
+                if output_format == "text":
+                    console.print(f"[green]OK[/green]   {kind:<6} {path}")
             except Exception as exc:  # rule errors are user-facing
                 errors += 1
-                console.print(f"[red]FAIL[/red] {kind:<6} {path} — {exc}")
+                results.append({"type": kind, "path": str(path), "status": "fail", "error": str(exc)})
+                if output_format == "text":
+                    console.print(f"[red]FAIL[/red] {kind:<6} {path} — {exc}")
 
         yara = YaraEngine()
         sigma = SigmaEngine()
         dsl = DslEngine()
         python = PythonEngine()
 
-        for path in sorted(base.rglob("*.yar")) + sorted(base.rglob("*.yara")):
-            check(
-                "yara",
-                path,
-                lambda p: yara.compile(filepath=str(p), externals=DEFAULT_EXTERNALS),
-            )
-        for path in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):
-            check("sigma", path, lambda p: sigma.compile(str(p)))
-        for path in sorted(base.rglob("*.json")):
-            check("dsl", path, lambda p: dsl.compile(p.read_text(encoding="utf-8")))
-        for path in sorted(base.rglob("*.py")):
-            check("python", path, lambda p: python.compile(str(p)))
+        for base in unique_dirs:
+            if not base.exists():
+                if output_format == "text":
+                    console.print(f"[yellow]Rules directory {base} does not exist[/yellow]")
+                continue
 
-        console.print(f"\n{checked} rule(s) checked, {errors} error(s)")
+            if "yara" in selected_types:
+                for path in sorted(base.rglob("*.yar")) + sorted(base.rglob("*.yara")):
+                    check(
+                        "yara",
+                        path,
+                        lambda p: yara.compile(filepath=str(p), externals=DEFAULT_EXTERNALS),
+                    )
+            if "sigma" in selected_types:
+                for path in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):
+                    check("sigma", path, lambda p: sigma.compile(str(p)))
+            if "dsl" in selected_types:
+                for path in sorted(base.rglob("*.json")):
+                    check("dsl", path, lambda p: dsl.compile(p.read_text(encoding="utf-8")))
+            if "python" in selected_types:
+                for path in sorted(base.rglob("*.py")):
+                    check("python", path, lambda p: python.compile(str(p)))
+
+        if output_format == "json":
+            import json
+            console.print(json.dumps({
+                "checked": checked,
+                "errors": errors,
+                "results": results
+            }, indent=2))
+        else:
+            console.print(f"\n{checked} rule(s) checked, {errors} error(s)")
+
         if errors:
             raise typer.Exit(code=1)
 
@@ -362,6 +604,18 @@ def list_tables(
     config: Annotated[
         str | None, typer.Option("--config", "-c", help="Config file (YAML)")
     ] = None,
+    tables: Annotated[
+        str | None, typer.Option("--tables", help="Comma-separated table patterns to include")
+    ] = None,
+    exclude_tables: Annotated[
+        str | None, typer.Option("--exclude-tables", help="Comma-separated table patterns to exclude")
+    ] = None,
+    schema: Annotated[
+        str | None, typer.Option("--schema", help="Database schema to inspect")
+    ] = None,
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format: text, json")
+    ] = "text",
 ) -> None:
     """Show tables and columns in a database."""
 
@@ -370,66 +624,61 @@ def list_tables(
         database = create_database(db_uri, db_config)
         connection = await database.connect(db_uri, db_config)
         try:
-            tables = await database.list_tables(connection, None)
-            if not tables:
-                console.print("[yellow]No tables found[/yellow]")
+            table_list = await database.list_tables(connection, schema)
+            if not table_list:
+                if output_format == "json":
+                    console.print("[]")
+                else:
+                    console.print("[yellow]No tables found[/yellow]")
                 return
-            for table in tables:
-                columns = await database.get_columns(connection, table, None)
-                console.print(f"\n[bold]{table}[/bold] ({len(columns)} column(s))")
-                for column in columns:
-                    flags = ""
-                    if column.is_primary_key:
-                        flags += " [PK]"
-                    if column.is_nullable:
-                        flags += " NULL"
-                    console.print(f"  {column.name} ({column.type}){flags}")
+
+            include_patterns = [t.strip() for t in tables.split(",") if t.strip()] if tables else None
+            exclude_patterns = [t.strip() for t in exclude_tables.split(",") if t.strip()] if exclude_tables else None
+
+            import fnmatch
+            def matches(name: str) -> bool:
+                if include_patterns and not any(fnmatch.fnmatch(name, p) for p in include_patterns):
+                    return False
+                if exclude_patterns and any(fnmatch.fnmatch(name, p) for p in exclude_patterns):
+                    return False
+                return True
+
+            filtered = [t for t in table_list if matches(t)]
+
+            if output_format == "json":
+                import json
+                result = []
+                for table in filtered:
+                    columns = await database.get_columns(connection, table, schema)
+                    result.append({
+                        "table": table,
+                        "schema": schema,
+                        "columns": [
+                            {
+                                "name": c.name,
+                                "type": c.type,
+                                "is_primary_key": c.is_primary_key,
+                                "is_nullable": c.is_nullable,
+                            }
+                            for c in columns
+                        ]
+                    })
+                console.print(json.dumps(result, indent=2))
+            else:
+                for table in filtered:
+                    columns = await database.get_columns(connection, table, schema)
+                    console.print(f"\n[bold]{table}[/bold] ({len(columns)} column(s))")
+                    for column in columns:
+                        flags = ""
+                        if column.is_primary_key:
+                            flags += " [PK]"
+                        if column.is_nullable:
+                            flags += " NULL"
+                        console.print(f"  {column.name} ({column.type}){flags}")
         finally:
             await connection.close()
 
     _run_async(_list())
-
-
-@app.command()
-def update_rules(
-    kind: Annotated[
-        str, typer.Option("--kind", help="Which rule set to update: yara, sigma or all")
-    ] = "all",
-    yara_dest: Annotated[
-        str, typer.Option("--yara-dest", help="YARA destination directory")
-    ] = "rules/external/yara",
-    sigma_dest: Annotated[
-        str, typer.Option("--sigma-dest", help="Sigma destination directory")
-    ] = "rules/external/sigma",
-    yara_url: Annotated[
-        str | None, typer.Option("--yara-url", help="Override YARA archive URL")
-    ] = None,
-    sigma_url: Annotated[
-        str | None, typer.Option("--sigma-url", help="Override Sigma archive URL")
-    ] = None,
-) -> None:
-    """Download the official YARA and Sigma rule sets from upstream repositories.
-
-    This command updates rule files only. Use ``vindex update-all`` to also
-    refresh the public IOC feeds and the extra intel sources.
-    """
-
-    kind = kind.lower()
-    if kind not in ("yara", "sigma", "all"):
-        console.print("[red]--kind must be one of: yara, sigma, all[/red]")
-        raise typer.Exit(code=2)
-
-    updater = RuleUpdater()
-
-    if kind in ("yara", "all"):
-        with console.status("Downloading YARA rules..."):
-            destination = updater.update_yara(source_url=yara_url, dest_dir=yara_dest)
-        console.print(f"[green]YARA rules updated[/green] → {destination}")
-
-    if kind in ("sigma", "all"):
-        with console.status("Downloading Sigma rules..."):
-            destination = updater.update_sigma(source_url=sigma_url, dest_dir=sigma_dest)
-        console.print(f"[green]Sigma rules updated[/green] → {destination}")
 
 
 @app.command()
@@ -440,6 +689,21 @@ def scenarios(
     check: Annotated[
         bool, typer.Option("--check", help="Validate every scenario query")
     ] = False,
+    severity: Annotated[
+        str | None, typer.Option("--severity", help="Filter by severity: LOW, MEDIUM, HIGH, CRITICAL")
+    ] = None,
+    tags: Annotated[
+        str | None, typer.Option("--tags", help="Comma-separated tags to filter (AND match)")
+    ] = None,
+    enabled_only: Annotated[
+        bool, typer.Option("--enabled-only/--all", help="Show only enabled scenarios")
+    ] = True,
+    names_only: Annotated[
+        bool, typer.Option("--names-only", help="Output only scenario names (for scripting)")
+    ] = False,
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format: text, json")
+    ] = "text",
 ) -> None:
     """List the read-only SQL correlation scenarios and optionally validate them."""
 
@@ -451,16 +715,49 @@ def scenarios(
         raise typer.Exit(code=1) from None
 
     if not loaded:
-        console.print("[yellow]No scenarios configured.[/yellow]")
+        if output_format == "json":
+            console.print("[]")
+        else:
+            console.print("[yellow]No scenarios configured.[/yellow]")
         return
 
+    # Filter
+    if severity:
+        loaded = [s for s in loaded if s.severity.upper() == severity.upper()]
+    if tags:
+        tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+        loaded = [s for s in loaded if all(t in s.tags for t in tag_list)]
+    if enabled_only:
+        loaded = [s for s in loaded if s.enabled]
+
     failures = 0
+    results = []
+
     for scenario in loaded:
         tables = ", ".join(f"{alias}={suffix}" for alias, suffix in scenario.tables.items())
-        console.print(
-            f"[bold]{scenario.name}[/bold] ({scenario.severity}) "
-            f"tables: {tables or '-'} source: {scenario.source or 'config'}"
-        )
+        scenario_result = {
+            "name": scenario.name,
+            "description": scenario.description,
+            "severity": scenario.severity,
+            "tags": scenario.tags,
+            "enabled": scenario.enabled,
+            "tables": dict(scenario.tables),
+            "source": scenario.source or "config",
+            "queries": {
+                "query": scenario.query,
+                "mysql": scenario.mysql,
+                "postgresql": scenario.postgresql,
+                "sqlite": scenario.sqlite,
+            },
+            "limit": scenario.limit,
+            "validation": {}
+        }
+
+        if names_only:
+            if output_format == "text":
+                console.print(scenario.name)
+            continue
+
         if check:
             queries = {
                 "query": scenario.query,
@@ -473,9 +770,28 @@ def scenarios(
                     continue
                 try:
                     validate_query(sql)
+                    scenario_result["validation"][dialect] = {"valid": True}
                 except VindexError as exc:
                     failures += 1
-                    console.print(f"  [red]{dialect}: {exc}[/red]")
+                    scenario_result["validation"][dialect] = {"valid": False, "error": str(exc)}
+                    if output_format == "text":
+                        console.print(f"  [red]{dialect}: {exc}[/red]")
+
+        if output_format == "text" and not names_only:
+            console.print(
+                f"[bold]{scenario.name}[/bold] ({scenario.severity}) "
+                f"tables: {tables or '-'} source: {scenario.source or 'config'}"
+            )
+
+        results.append(scenario_result)
+
+    if output_format == "json":
+        import json
+        console.print(json.dumps({
+            "scenarios": results,
+            "total": len(results),
+            "validation_failures": failures if check else 0
+        }, indent=2))
 
     if check and failures:
         raise typer.Exit(code=1)
@@ -486,6 +802,8 @@ def _perform_update(
     only: str,
     abusech_key: str | None,
     list_sources: bool,
+    dry_run: bool = False,
+    output_format: str = "text",
 ) -> None:
     """Shared implementation for ``update`` and ``update-all``."""
 
@@ -501,24 +819,116 @@ def _perform_update(
         )
         raise typer.Exit(code=2)
 
+    runner = UpdateRunner(settings)
+
     if list_sources:
         update_config = settings.update
-        console.print(
-            f"[bold]base[/bold] sigma={update_config.sigma_dest} "
-            f"yara={update_config.yara_dest}"
-        )
-        console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
-        console.print(f"[bold]IOC dir[/bold] {update_config.ioc_dir}")
-        console.print(f"[bold]feeds[/bold] {', '.join(update_config.feeds) or '(none)'}")
-        runner = UpdateRunner(settings)
-        for source in runner.sources():
-            state = "on" if source.enabled else "off"
+        if output_format == "json":
+            import json
+            sources_list = []
+            for source in runner.sources():
+                sources_list.append({
+                    "name": source.name,
+                    "kind": source.kind,
+                    "url": source.url,
+                    "enabled": source.enabled,
+                })
+            console.print(json.dumps({
+                "base": {
+                    "sigma_dest": update_config.sigma_dest,
+                    "yara_dest": update_config.yara_dest,
+                },
+                "extra_rules_dir": update_config.extra_rules_dir,
+                "ioc_dir": update_config.ioc_dir,
+                "feeds": update_config.feeds,
+                "sources": sources_list,
+            }, indent=2))
+        else:
             console.print(
-                f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
+                f"[bold]base[/bold] sigma={update_config.sigma_dest} "
+                f"yara={update_config.yara_dest}"
             )
+            console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
+            console.print(f"[bold]IOC dir[/bold] {update_config.ioc_dir}")
+            console.print(f"[bold]feeds[/bold] {', '.join(update_config.feeds) or '(none)'}")
+            for source in runner.sources():
+                state = "on" if source.enabled else "off"
+                console.print(
+                    f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
+                )
         return
 
-    results = UpdateRunner(settings).run(only=only, auth_key=abusech_key)
+    if dry_run:
+        # Show what would be updated without actually doing it
+        if output_format == "json":
+            import json
+            sources_list = []
+            if only in ("all", "sources", "emergency"):
+                for source in runner.sources():
+                    sources_list.append({
+                        "name": source.name,
+                        "kind": source.kind,
+                        "url": source.url,
+                        "enabled": source.enabled,
+                    })
+            
+            feeds_list = []
+            if only in ("all", "feeds", "emergency"):
+                update_config = settings.update
+                for feed_name in update_config.feeds:
+                    if feed_name in FEEDS:
+                        spec = FEEDS[feed_name]
+                        feeds_list.append({
+                            "name": feed_name,
+                            "requires_key": spec.requires_key,
+                            "description": spec.description,
+                        })
+                    else:
+                        feeds_list.append({
+                            "name": feed_name,
+                            "requires_key": False,
+                            "description": "Not configured",
+                        })
+            
+            console.print(json.dumps({
+                "scope": only,
+                "base_rules": only in ("all", "base", "emergency"),
+                "extra_sources": only in ("all", "sources", "emergency"),
+                "ioc_feeds": only in ("all", "feeds", "emergency"),
+                "sources": sources_list,
+                "feeds": feeds_list,
+            }, indent=2))
+        else:
+            console.print(f"[bold]Dry run:[/bold] would update '{only}'")
+            console.print(f"  Base rules (YARA/Sigma): {'yes' if only in ('all', 'base', 'emergency') else 'no'}")
+            console.print(f"  Extra sources: {'yes' if only in ('all', 'sources', 'emergency') else 'no'}")
+            console.print(f"  IOC feeds: {'yes' if only in ('all', 'feeds', 'emergency') else 'no'}")
+            
+            # Show source details
+            if only in ("all", "sources", "emergency"):
+                console.print("\n[bold]Extra sources:[/bold]")
+                for source in runner.sources():
+                    state = "on" if source.enabled else "off"
+                    console.print(
+                        f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
+                    )
+            
+            # Show feed details
+            if only in ("all", "feeds", "emergency"):
+                console.print("\n[bold]IOC feeds:[/bold]")
+                update_config = settings.update
+                for feed_name in update_config.feeds:
+                    if feed_name in FEEDS:
+                        spec = FEEDS[feed_name]
+                        marker = "key" if spec.requires_key else "free"
+                        console.print(f"  {feed_name:16} [{marker}] {spec.description}")
+                    else:
+                        console.print(f"  {feed_name:16} [unknown] Not configured")
+            
+            console.print("\n[yellow]Use without --dry-run to perform the update[/yellow]")
+        return
+
+    results = runner.run(only=only, auth_key=abusech_key)
     failures = 0
     indicators = 0
     for result in results:
@@ -560,125 +970,197 @@ def update(
     list_sources: Annotated[
         bool, typer.Option("--list", help="Show configured sources and feeds")
     ] = False,
-) -> None:
-    """Update base rule sets, extra repositories and IOC feeds in one run."""
-
-    _perform_update(config, only, abusech_key, list_sources)
-
-
-@app.command("update-all")
-def update_all(
-    config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
-    ] = None,
-    abusech_key: Annotated[
-        str | None,
-        typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
-    ] = None,
-    list_sources: Annotated[
-        bool, typer.Option("--list", help="Show configured sources and feeds")
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show what would be updated without doing it")
     ] = False,
-) -> None:
-    """Update everything: YARA/Sigma rules, extra sources and IOC feeds."""
-
-    _perform_update(config, "all", abusech_key, list_sources)
-
-
-@app.command()
-def update_iocs(
-    feed: Annotated[
-        str, typer.Option("--feed", help="Feed name, comma-separated list, or 'all'")
-    ] = "all",
-    dest: Annotated[
-        str, typer.Option("--dest", help="Destination directory for normalized CSV files")
-    ] = "rules/external/iocs",
-    abusech_key: Annotated[
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format for --list/--dry-run: text, json")
+    ] = "text",
+    # update-rules compatibility (hidden from help)
+    kind: Annotated[
         str | None,
-        typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
+        typer.Option("--kind", help="[DEPRECATED] Use --only base instead: yara, sigma, all", hidden=True),
+    ] = None,
+    yara_dest: Annotated[
+        str | None,
+        typer.Option("--yara-dest", help="[DEPRECATED] YARA destination directory", hidden=True),
+    ] = None,
+    sigma_dest: Annotated[
+        str | None,
+        typer.Option("--sigma-dest", help="[DEPRECATED] Sigma destination directory", hidden=True),
+    ] = None,
+    yara_url: Annotated[
+        str | None,
+        typer.Option("--yara-url", help="[DEPRECATED] Override YARA archive URL", hidden=True),
+    ] = None,
+    sigma_url: Annotated[
+        str | None,
+        typer.Option("--sigma-url", help="[DEPRECATED] Override Sigma archive URL", hidden=True),
+    ] = None,
+    # update-iocs compatibility (hidden from help)
+    feed: Annotated[
+        str | None,
+        typer.Option("--feed", help="[DEPRECATED] Use --only feeds instead: feed name, comma-separated, or 'all'", hidden=True),
+    ] = None,
+    dest: Annotated[
+        str | None,
+        typer.Option("--dest", help="[DEPRECATED] Destination directory for normalized CSV files", hidden=True),
     ] = None,
     list_feeds: Annotated[
-        bool, typer.Option("--list", help="List available feeds and exit")
+        bool, typer.Option("--list-feeds", help="[DEPRECATED] List available feeds and exit", hidden=True),
     ] = False,
 ) -> None:
-    """Download public IOC feeds (abuse.ch, C2IntelFeeds, OpenPhish, ...)."""
+    """Update base rule sets (YARA/Sigma), extra repositories and IOC feeds in one run.
 
+    Use ``--only`` to limit the scope:
+    - base: official YARA and Sigma rule sets
+    - sources: extra repositories (configured in update.sources)
+    - feeds: public IOC feeds (configured in update.feeds)
+    - emergency: sources + feeds (fast intel refresh)
+    - all: everything (default)
+
+    Use ``--list`` to show configured sources and feeds.
+    Use ``--dry-run`` to preview what would be updated.
+    Deprecated flags from ``update-rules`` and ``update-iocs`` are accepted for compatibility.
+    """
+
+    # Handle deprecated flags from update-rules
+    if kind is not None:
+        console.print("[yellow]--kind is deprecated; use --only base instead[/yellow]")
+        if kind.lower() in ("yara", "sigma"):
+            only = "base"  # still updates both, but user intent is base rules
+    if any(v is not None for v in (yara_dest, sigma_dest, yara_url, sigma_url)):
+        console.print("[yellow]--yara-dest/--sigma-dest/--yara-url/--sigma-url are deprecated; use config file[/yellow]")
+
+    # Handle deprecated flags from update-iocs
     if list_feeds:
         for name, spec in FEEDS.items():
             marker = "key" if spec.requires_key else "free"
             console.print(f"[bold]{name:16}[/bold] [{marker}] {spec.description}")
         return
+    if feed is not None:
+        console.print("[yellow]--feed is deprecated; use --only feeds instead[/yellow]")
+        only = "feeds"
+    if dest is not None:
+        console.print("[yellow]--dest is deprecated; use config file update.ioc_dir[/yellow]")
 
-    selection = feed.strip().lower()
-    if selection == "all":
-        names = list(KEYLESS_FEEDS)
-        names.extend(name for name, spec in FEEDS.items() if spec.requires_key)
-    else:
-        names = [name.strip() for name in selection.split(",") if name.strip()]
-
-    unknown = [name for name in names if name not in FEEDS]
-    if unknown:
-        console.print(f"[red]Unknown feed(s): {', '.join(unknown)}[/red]")
-        raise typer.Exit(code=2)
-
-    updated = 0
-    for name in names:
-        spec = FEEDS[name]
-        if spec.requires_key and not (abusech_key or os.environ.get("ABUSECH_AUTH_KEY")):
-            console.print(
-                f"[yellow]skip[/yellow] {name}: set ABUSECH_AUTH_KEY or pass --abusech-key"
-            )
-            continue
-        try:
-            with console.status(f"Downloading {name}..."):
-                path, count = update_feed(name, dest, auth_key=abusech_key)
-        except VindexError as exc:
-            console.print(f"[yellow]skip[/yellow] {name}: {exc}")
-            continue
-        console.print(f"[green]{name}[/green]: {count} indicators → {path}")
-        updated += 1
-
-    if updated == 0:
-        console.print("[red]No feed could be updated.[/red]")
-        raise typer.Exit(code=1)
+    _perform_update(config, only, abusech_key, list_sources, dry_run, output_format)
 
 
-@app.command()
-def list_scans(
+scan_app = typer.Typer(help="Manage resumable scan checkpoints.")
+app.add_typer(scan_app, name="scans")
+
+
+@scan_app.command("list")
+def scans_list(
     scan_id: Annotated[str | None, typer.Option("--scan-id", help="Filter by scan id")] = None,
-    clear: Annotated[
-        bool, typer.Option("--clear", help="Delete checkpoints for the given scan")
-    ] = False,
+    db_path: Annotated[
+        str, typer.Option("--db-path", help="Checkpoint database path")
+    ] = "~/.cache/vindex/checkpoints.db",
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format: text, json")
+    ] = "text",
+) -> None:
+    """List resumable scan checkpoints."""
+
+    store = CheckpointStore(db_path)
+    rows = store.list_scans(scan_id)
+    if not rows:
+        if output_format == "json":
+            console.print("[]")
+        else:
+            console.print("[yellow]No checkpoints found[/yellow]")
+        return
+
+    if output_format == "json":
+        import json
+        console.print(json.dumps(rows, indent=2, default=str))
+    else:
+        for row in rows:
+            schema = f"{row['schema_name']}." if row["schema_name"] else ""
+            console.print(
+                f"{row['scan_id']}  {schema}{row['table_name']}  "
+                f"offset={row['last_offset']}  rows={row['rows_processed']}  "
+                f"updated={row['updated_at']}"
+            )
+
+
+@scan_app.command("clear")
+def scans_clear(
+    scan_id: Annotated[str, typer.Option("--scan-id", help="Scan ID to delete checkpoints for")],
     db_path: Annotated[
         str, typer.Option("--db-path", help="Checkpoint database path")
     ] = "~/.cache/vindex/checkpoints.db",
 ) -> None:
-    """List or clear resumable scan checkpoints."""
+    """Delete checkpoints for a scan."""
 
     store = CheckpointStore(db_path)
-
-    if clear:
-        if not scan_id:
-            console.print("[red]--clear requires --scan-id[/red]")
-            raise typer.Exit(code=2)
-        removed = store.delete(scan_id)
-        console.print(f"[green]Deleted {removed} checkpoint row(s) for {scan_id}[/green]")
-        return
-
-    rows = store.list_scans(scan_id)
-    if not rows:
-        console.print("[yellow]No checkpoints found[/yellow]")
-        return
-    for row in rows:
-        schema = f"{row['schema_name']}." if row["schema_name"] else ""
-        console.print(
-            f"{row['scan_id']}  {schema}{row['table_name']}  "
-            f"offset={row['last_offset']}  rows={row['rows_processed']}  "
-            f"updated={row['updated_at']}"
-        )
+    removed = store.delete(scan_id)
+    console.print(f"[green]Deleted {removed} checkpoint row(s) for {scan_id}[/green]")
 
 
-@app.command()
-def clean(
+clean_app = typer.Typer(help="Eradication and recovery: quarantine, delete, or restore matched items.")
+app.add_typer(clean_app, name="clean")
+
+
+@clean_app.command("list")
+def clean_list(
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    scan_id: Annotated[
+        str | None, typer.Option("--scan-id", help="Filter by scan ID")
+    ] = None,
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format: text, json")
+    ] = "text",
+) -> None:
+    """List quarantined items."""
+
+    async def _list() -> None:
+        settings = load_config(config)
+        cleaner = Cleaner(settings)
+        items = cleaner.list_quarantine(scan_id)
+        if not items:
+            if output_format == "json":
+                console.print("[]")
+            else:
+                console.print("[yellow]No quarantined items found[/yellow]")
+            return
+
+        if output_format == "json":
+            import json
+            console.print(json.dumps(items, indent=2, default=str))
+        else:
+            console.print(f"\n[bold]Quarantined items ({len(items)})[/bold]:")
+            for item in items:
+                restored = " (restored)" if item["restored_at"] else ""
+                console.print(
+                    f"  {item['quarantined_at']}  {item['original_path']}  "
+                    f"rule={item['match_rule_id']}  severity={item['match_severity']}{restored}"
+                )
+
+    _run_async(_list())
+
+
+@clean_app.command("cleanup")
+def clean_cleanup(
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    retention_days: Annotated[
+        int | None, typer.Option("--retention-days", help="Days to retain quarantine")
+    ] = None,
+) -> None:
+    """Remove old quarantine entries."""
+
+    async def _cleanup() -> None:
+        settings = load_config(config)
+        cleaner = Cleaner(settings)
+        removed = cleaner.cleanup_quarantine(retention_days)
+        console.print(f"[green]Removed {removed} old quarantine entries[/green]")
+
+    _run_async(_cleanup())
+
+
+@clean_app.command("run")
+def clean_run(
     config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
     results: Annotated[
         str | None,
@@ -701,22 +1183,16 @@ def clean(
     auto_yes: Annotated[
         bool, typer.Option("--yes", "-y", help="Auto-confirm without prompting")
     ] = False,
-    list_quarantine: Annotated[
-        bool, typer.Option("--list", help="List quarantined items")
-    ] = False,
-    cleanup_quarantine: Annotated[
-        bool, typer.Option("--cleanup-quarantine", help="Remove old quarantine entries")
-    ] = False,
-    retention_days: Annotated[
-        int | None, typer.Option("--retention-days", help="Days to retain quarantine")
-    ] = None,
     skip_backup: Annotated[
         bool, typer.Option("--skip-backup", help="Skip DFIR backup (not recommended)")
     ] = False,
+    output_format: Annotated[
+        str, typer.Option("--format", help="Output format: text, json")
+    ] = "text",
 ) -> None:
-    """Eradication and recovery: quarantine, delete, or restore matched items."""
+    """Build and execute a cleanup plan from scan results."""
 
-    async def _clean() -> None:
+    async def _run() -> None:
         settings = load_config(config)
 
         # Override clean settings from CLI
@@ -724,33 +1200,10 @@ def clean(
             settings.clean.default_action = action
         if dry_run:
             settings.clean.dry_run = True
-        if retention_days is not None:
-            settings.clean.quarantine_retention_days = retention_days
         if skip_backup:
             settings.clean.skip_backup = True
 
         cleaner = Cleaner(settings)
-
-        # List quarantine
-        if list_quarantine:
-            items = cleaner.list_quarantine(scan_id)
-            if not items:
-                console.print("[yellow]No quarantined items found[/yellow]")
-                return
-            console.print(f"\n[bold]Quarantined items ({len(items)})[/bold]:")
-            for item in items:
-                restored = " (restored)" if item["restored_at"] else ""
-                console.print(
-                    f"  {item['quarantined_at']}  {item['original_path']}  "
-                    f"rule={item['match_rule_id']}  severity={item['match_severity']}{restored}"
-                )
-            return
-
-        # Cleanup old quarantine
-        if cleanup_quarantine:
-            removed = cleaner.cleanup_quarantine(retention_days)
-            console.print(f"[green]Removed {removed} old quarantine entries[/green]")
-            return
 
         # Need scan results to build plan
         if not results and not scan_id:
@@ -766,7 +1219,6 @@ def clean(
             with open(results, encoding="utf-8") as f:
                 for line in f:
                     data = json.loads(line)
-                    # JSONLHandler writes matches directly, not wrapped in type
                     match = RuleMatch(
                         rule_id=data["rule_id"],
                         rule_type=data["rule_type"],
@@ -782,7 +1234,6 @@ def clean(
                         if data.get("timestamp")
                         else datetime.now(UTC),
                     )
-                    # Find or create ScanResult
                     schema = match.meta.get("schema")
                     existing = next(
                         (r for r in scan_results if r.table == match.table and r.schema == schema),
@@ -820,16 +1271,37 @@ def clean(
         failed = sum(1 for a in executed_plan.actions if a.status == "failed")
         skipped = sum(1 for a in executed_plan.actions if a.status == "skipped")
 
-        console.print(
-            f"\n[bold]Cleanup complete[/bold]: {done} done, "
-            f"{failed} failed, {skipped} skipped"
-        )
-        if failed:
-            for a in executed_plan.actions:
-                if a.status == "failed":
-                    console.print(f"  [red]FAILED[/red] {a.description}: {a.error}")
+        if output_format == "json":
+            import json
+            console.print(json.dumps({
+                "summary": {
+                    "done": done,
+                    "failed": failed,
+                    "skipped": skipped,
+                    "total": len(executed_plan.actions)
+                },
+                "actions": [
+                    {
+                        "description": a.description,
+                        "target_type": a.target_type,
+                        "action": a.action,
+                        "status": a.status,
+                        "error": a.error
+                    }
+                    for a in executed_plan.actions
+                ]
+            }, indent=2))
+        else:
+            console.print(
+                f"\n[bold]Cleanup complete[/bold]: {done} done, "
+                f"{failed} failed, {skipped} skipped"
+            )
+            if failed:
+                for a in executed_plan.actions:
+                    if a.status == "failed":
+                        console.print(f"  [red]FAILED[/red] {a.description}: {a.error}")
 
-    _run_async(_clean())
+    _run_async(_run())
 
 
 if __name__ == "__main__":

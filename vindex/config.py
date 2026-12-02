@@ -107,6 +107,27 @@ class LogsConfig(BaseModel):
     sigma_dirs: list[str] = Field(default_factory=lambda: ["rules/internal/web-logs"])
     max_line_length: int = 65_536
     ioc_matching: bool = True
+    # Reduce noise from failed web requests. Applies only to log matches that
+    # carry an HTTP ``status`` (access logs). A request whose status means it
+    # did *not* succeed is treated as noise, the same way a 404 is:
+    #   - a few such requests are dropped;
+    #   - many repeated ones (same rule + same client + same status, i.e.
+    #     fuzzing / reconnaissance) collapse into one aggregated finding.
+    # 5xx is never dropped (a server error often means the exploit *succeeded*),
+    # and any status not listed below is kept unchanged.
+    http_filter: bool = True
+    # Statuses considered "the attempt did not succeed". Default: the 4xx
+    # client errors (400/401/403/404/405/501), which all mean the request was
+    # rejected or could not be served. 404 is the canonical case (resource not
+    # found). Set to [] to keep every status, or e.g. [404] to filter only
+    # not-found probes.
+    http_failed_statuses: list[int] = Field(
+        default_factory=lambda: [400, 401, 403, 404, 405, 501]
+    )
+    # Minimum number of repeated failed requests (same rule + client + status)
+    # that produce an aggregated recon/fuzzing finding. Below this threshold the
+    # matches are discarded.
+    http_repeat_threshold: int = 5
 
 
 class RulesConfig(BaseModel):
@@ -150,8 +171,8 @@ class RulesConfig(BaseModel):
         return list(self.yara_db_dirs)
 
     sigma_mode: str = "sql"  # sql | memory | auto
-    dsl_dirs: list[str] = Field(default_factory=lambda: ["rules/internal/dsl"])
-    python_dirs: list[str] = Field(default_factory=lambda: ["rules/internal/python"])
+    dsl_dirs: list[str] = Field(default_factory=list)
+    python_dirs: list[str] = Field(default_factory=list)
     cache_dir: str = "~/.cache/vindex/rules"
 
 

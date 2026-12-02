@@ -799,7 +799,13 @@ class Scanner:
             self.log_sigma_rules,
             self.ioc_matcher,
         )
+        started = time.perf_counter()
         results = await scanner.scan()
+        elapsed = time.perf_counter() - started
+        # Set the duration before publishing: the HTML handler reads it from
+        # write_result() to compute the wall-clock coverage.
+        for result in results:
+            result.duration = elapsed
         await self._publish(results)
         return results
 

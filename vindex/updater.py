@@ -349,7 +349,7 @@ class UpdateRunner:
                     UpdateResult(
                         name,
                         "feed",
-                        error=f"Unknown feed {name!r}; run `vindex update-iocs --list`",
+                        error=f"Unknown feed {name!r}; run `vindex update --list`",
                     )
                 )
                 continue

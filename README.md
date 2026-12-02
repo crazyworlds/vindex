@@ -49,8 +49,8 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Databases | SQLite (built in), MySQL (asyncmy) and PostgreSQL (asyncpg) via optional extras |
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
 | IOCs | CSV, MISP JSON, STIX2 bundles; exact hashes, IP/CIDR in text, Aho-Corasick substring matching |
-| IOC feeds | `vindex update-all` pulls URLhaus, ThreatFox, TweetFeed, C2IntelFeeds, ET, Spamhaus, OpenPhish and normalises them |
-| Rule updates | `vindex update-all` refreshes the official *YARA-Rules* and *SigmaHQ* sets, standard APT/IOC sources and IOC feeds in one run |
+| IOC feeds | `vindex update --only all` pulls URLhaus, ThreatFox, TweetFeed, C2IntelFeeds, ET, Spamhaus, OpenPhish and normalises them |
+| Rule updates | `vindex update --only all` refreshes the official *YARA-Rules* and *SigmaHQ* sets, standard APT/IOC sources and IOC feeds in one run |
 | Detection packs | `rules/internal/` ships curated database post-exploitation rules (Joomla/JCE, WordPress, Drupal, Magento, PrestaShop, Moodle, phpMyAdmin, web logs, generic) |
 | Correlation | Read-only SQL scenarios join tables (recent WordPress/Joomla/Magento/PrestaShop/Moodle/Drupal admins), with custom inline or YAML hunts |
 | Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
@@ -146,7 +146,7 @@ console script.
 vindex init-config --out config.yaml
 
 # 2. Download the official rule sets and IOC feeds
-vindex update-all
+vindex update --only all
 
 # 3. Inspect what would be scanned
 vindex scan --config config.yaml --db-uri "sqlite:///target.db" --dry-run
@@ -168,11 +168,11 @@ scan:
   batch_size: 10000
 
 rules:
-  yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
+  yara_dirs: ["rules/internal/yara", "rules/external/yara", "rules/external/extra/yara"]
   yara_db_dirs: []
   sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
-  dsl_dirs: ["rules/external/dsl"]
-  python_dirs: ["rules/external/python"]
+  dsl_dirs: []
+  python_dirs: []
 
 iocs:
   dirs: ["rules/external/iocs"]
@@ -193,14 +193,18 @@ output:
 | `vindex scan` | Scan database contents, files and/or logs against rules and IOCs |
 | `vindex list-tables` | Show tables and columns of a database |
 | `vindex test-rules` | Validate rule syntax without scanning |
-| `vindex update-rules` | Download official YARA / Sigma rule sets only |
-| `vindex update-all` | Update base rules, extra sources **and** IOC feeds in one run |
-| `vindex update` | Same as `update-all`, with `--only base\|sources\|feeds\|emergency` |
+| `vindex update` | Update base rules, extra sources and IOC feeds (`--only base\|sources\|feeds\|emergency\|all`) |
 | `vindex scenarios` | List correlation scenarios (`--check` validates their SQL) |
-| `vindex update-iocs` | Download and normalise public IOC feeds |
-| `vindex list-scans` | List or clear resumable checkpoints |
+| `vindex scans list` | List resumable scan checkpoints |
+| `vindex scans clear` | Clear checkpoint rows for a scan ID |
+| `vindex clean list` | List quarantined items |
+| `vindex clean cleanup` | Remove old quarantine entries |
+| `vindex clean run` | Build and execute a cleanup plan from scan results |
+| `vindex ai-decode` | Restore original values in an AI response using a scan's mapping DB |
 | `vindex init-config` | Write a starter configuration file |
 | `vindex version` | Print the version |
+
+`vindex update-rules` and `vindex update-iocs` are kept as deprecated flags (`--kind`, `--feed`, `--dest`) of `vindex update` for backward compatibility.
 
 Useful `scan` options:
 
@@ -254,7 +258,7 @@ covers real-world rules:
 - conditions: `and`, `or`, `not`, parentheses, `1 of selection*`,
   `all of them`, `any of them`
 
-Rules downloaded with `vindex update-rules` are used as-is; no conversion is
+Rules downloaded with `vindex update` are used as-is; no conversion is
 needed. All 3164 rules of the current SigmaHQ archive compile, and detection
 fields are resolved against database columns through `sigma_mapping.overrides`:
 
@@ -431,13 +435,13 @@ keywords are rejected. A scenario whose tables are missing is skipped.
 
 ### IOC feeds
 
-`vindex update-iocs` downloads and normalises public feeds into the CSV schema
+`vindex update --only feeds` downloads and normalises public feeds into the CSV schema
 used by the IOC loader:
 
 ```bash
-vindex update-iocs --list
-vindex update-iocs --feed all --dest rules/external/iocs
-vindex update-iocs --feed tweetfeed,c2intel-ips,et-compromised --dest rules/external/iocs
+vindex update --list-feeds
+vindex update --only feeds
+vindex update --only feeds --feed tweetfeed,c2intel-ips,et-compromised
 ```
 
 Keyless feeds: `tweetfeed`, `c2intel-domains`, `c2intel-ips`, `et-compromised`,
@@ -464,9 +468,9 @@ domain,evil-c2.com,feed-1,c2,CRITICAL,"{}"
 ## Updating rules from upstream
 
 ```bash
-vindex update-rules --kind all
-vindex update-rules --kind yara  --yara-dest rules/external/yara
-vindex update-rules --kind sigma --sigma-url https://example.org/sigma.zip
+vindex update --only base
+vindex update --only sources
+vindex update --only all   # default: base + sources + feeds
 ```
 
 Defaults point at the official archives:
@@ -481,7 +485,7 @@ folder promoted to the destination root. `rules-emerging-threats` and
 ### Unified update
 
 ```bash
-vindex update-all               # rules + extra sources + IOC feeds
+vindex update --only all         # rules + extra sources + IOC feeds
 vindex update --config config.yaml
 vindex update --only sources
 vindex update --only feeds
@@ -489,9 +493,9 @@ vindex update --only emergency   # sources + feeds only, skip base archives
 vindex update --list
 ```
 
-`update-all` is the one-command refresh: YARA-Rules, SigmaHQ, the extra APT
-sources and every IOC feed, all installed under `rules/external/`. `update-rules` only
-downloads the YARA and Sigma archives.
+`vindex update --only all` is the one-command refresh: YARA-Rules, SigmaHQ, the extra APT
+sources and every IOC feed, all installed under `rules/external/`. `vindex update --only base`
+only downloads the YARA and Sigma archives.
 
 The default sources are signature-base (YARA and C2 IOCs), Trellix YARA, ESET
 YARA, Citizen Lab YARA (CC BY 4.0) and Blocklist Project ransomware domains.
@@ -734,7 +738,7 @@ vindex/
 │   ├── internal/          # Curated, versioned rules + scenarios (tracked)
 │   │   ├── yara/          # Our own YARA signatures
 │   │   └── {generic,...}/ # Database Sigma/Python packs
-│   └── external/          # Everything `vindex update-all` fetches (git-ignored)
+│   └── external/          # Everything `vindex update --only all` fetches (git-ignored)
 │   ├── yara/              # YARA rules
 │   ├── sigma/             # SigmaHQ rules
 │   ├── extra/             # Extra YARA/Sigma sources

@@ -67,6 +67,7 @@ class HTMLHandler(AbstractOutputHandler):
             "logs": 0,
             "log_bytes": 0,
             "duration": 0.0,
+            "file_duration": 0.0,
             "errors": 0,
         }
 
@@ -98,7 +99,8 @@ class HTMLHandler(AbstractOutputHandler):
         if table == "files":
             cov["files"] = max(cov["files"], result.rows_scanned)
             cov["file_bytes"] = max(cov["file_bytes"], result.bytes_scanned)
-            cov["duration"] = max(cov["duration"], result.duration)
+            if result.duration:
+                cov["file_duration"] = max(cov["file_duration"], result.duration)
         elif table == "logs":
             cov["logs"] = max(cov["logs"], result.rows_scanned)
             cov["log_bytes"] = max(cov["log_bytes"], result.bytes_scanned)
@@ -106,6 +108,11 @@ class HTMLHandler(AbstractOutputHandler):
             previous = cov["tables"].get(table)
             if previous is None or result.rows_scanned >= previous[0]:
                 cov["tables"][table] = (result.rows_scanned, result.columns_scanned)
+        # Modules run concurrently, so the wall-clock duration is the longest
+        # module, not the sum. Any module may report a duration (files, logs,
+        # each SQL table); take the maximum regardless of the module.
+        if result.duration:
+            cov["duration"] = max(cov["duration"], result.duration)
         cov["errors"] += len(result.errors)
 
     def finalize(self) -> None:
@@ -182,7 +189,12 @@ class HTMLHandler(AbstractOutputHandler):
         file_bytes = int(coverage.get("file_bytes") or 0)
         logs = int(coverage.get("logs") or 0)
         duration = float(coverage.get("duration") or 0.0)
-        throughput = file_bytes / duration / 1_048_576 if duration and file_bytes else 0.0
+        file_duration = float(coverage.get("file_duration") or 0.0)
+        throughput = (
+            file_bytes / file_duration / 1_048_576
+            if file_duration and file_bytes
+            else 0.0
+        )
 
         return {
             "total": len(rows),
@@ -203,6 +215,7 @@ class HTMLHandler(AbstractOutputHandler):
             "file_bytes": file_bytes,
             "logs": logs,
             "duration": duration,
+            "file_duration": file_duration,
             "throughput": throughput,
             "errors": int(coverage.get("errors") or 0),
         }
@@ -831,7 +844,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
       <div><b>{_fmt_int(summary["columns"])}</b><span>columns inspected</span></div>
       <div><b>{_fmt_bytes(summary["file_bytes"])}</b><span>files scanned</span></div>
       <div><b>{summary["throughput"]:.1f} MB/s</b><span>file throughput</span></div>
-      <div><b>{summary["duration"]:.0f}s</b><span>file stage</span></div>
+      <div><b>{summary["file_duration"]:.0f}s</b><span>file stage</span></div>
     </div>
     <div class="glance-note">
       Repeated log findings are grouped per rule and client; identical file

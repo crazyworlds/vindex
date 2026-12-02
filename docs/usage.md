@@ -52,7 +52,7 @@ vindex update --only emergency   # sources + feeds, skip base archives
 vindex update --list
 ```
 
-`vindex update-all` (or `vindex update --only all`) refreshes the official YARA
+`vindex update --only all` refreshes the official YARA
 and SigmaHQ archives (including `rules-emerging-threats`), the standard public
 APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, Blocklist Project),
 every additional repository/IOC list declared under `update.sources`, and the
@@ -86,9 +86,9 @@ URL does not contain "sigma"/"yara". IOC parsers: `auto`, `urls`, `domains`,
 ## Update rules from upstream
 
 ```bash
-vindex update-rules --kind all
-vindex update-rules --kind yara  --yara-dest rules/external/yara
-vindex update-rules --kind sigma --sigma-dest rules/external/sigma
+vindex update --only base
+vindex update --only sources
+vindex update --only all   # default: base + sources + feeds
 ```
 
 Downloads the official YARA-Rules and SigmaHQ archives and flattens them into
@@ -97,9 +97,9 @@ the destination directories.
 ## Update IOC feeds
 
 ```bash
-vindex update-iocs --list
-vindex update-iocs --feed all --dest rules/external/iocs
-vindex update-iocs --feed tweetfeed,c2intel-domains,et-compromised --dest rules/external/iocs
+vindex update --list-feeds
+vindex update --only feeds
+vindex update --only feeds --feed tweetfeed,c2intel-domains,et-compromised
 ```
 
 Feeds are normalised to the CSV format read by the IOC loader. `urlhaus` and
@@ -107,7 +107,7 @@ Feeds are normalised to the CSV format read by the IOC loader. `urlhaus` and
 
 ```bash
 export ABUSECH_AUTH_KEY="your-key"
-vindex update-iocs --feed urlhaus,threatfox --dest rules/external/iocs
+vindex update --only feeds --feed urlhaus,threatfox
 ```
 
 `--feed all` skips the keyed feeds with a warning when the key is absent. Point

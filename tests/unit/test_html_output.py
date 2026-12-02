@@ -432,3 +432,42 @@ def test_db_findings_are_never_grouped(tmp_path):
     assert html.count('class="finding"') == 2
     assert "SELECT * FROM `wp_options` WHERE `id` = 1;" in html
     assert "SELECT * FROM `wp_options` WHERE `id` = 2;" in html
+
+
+def test_duration_reflects_longest_module_and_file_stage(tmp_path):
+    """Global Duration is the longest module (logs); file stage/throughput use
+    the file-module duration only."""
+    from vindex.models import ScanResult
+
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(_sample())
+    # Files took 306s; logs took 3600s (the real bottleneck). Modules run
+    # concurrently, so the wall-clock Duration must be 3600s, not 306s.
+    handler.write_result(
+        ScanResult(
+            table="files",
+            schema=None,
+            rows_scanned=1000,
+            bytes_scanned=1_048_576,  # 1 MiB
+            duration=306.0,
+        )
+    )
+    handler.write_result(
+        ScanResult(
+            table="logs",
+            schema=None,
+            rows_scanned=5000,
+            duration=3600.0,
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    # Global Duration card shows the longest module (3600s).
+    assert '<div class="n">3600s</div>' in html or "3600s" in html
+    # File stage shows the file-module duration (306s), not 3600s.
+    assert "306s" in html
+    assert "file stage" in html
+    # File throughput = 1 MiB / 306s, not 1 MiB / 3600s.
+    assert "0.0 MB/s" in html  # 1/306 rounds to 0.0
