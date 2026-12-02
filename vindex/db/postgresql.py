@@ -54,7 +54,7 @@ class PostgresDatabase(AbstractDatabase):
             import asyncpg  # type: ignore
         except ImportError as exc:
             raise DatabaseError(
-                "asyncpg is not installed. Install it with `pip install vindex[postgresql]`."
+                "asyncpg is not installed. Reinstall Vindex with `pip install vindex`."
             ) from exc
 
         target = resolve_target(uri, config)

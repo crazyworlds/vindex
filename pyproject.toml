@@ -26,7 +26,9 @@ classifiers = [
     "Topic :: Database",
 ]
 
-# Minimal install: the CLI runs with SQLite + DSL/Python rules.
+# Full install: every backend is included by default (Sigma translation,
+# MySQL, PostgreSQL, STIX2, fast IOC matching). Only the development tooling
+# is optional (`pip install ".[dev]"`).
 dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
@@ -35,21 +37,16 @@ dependencies = [
     "rich>=13.7",
     "aiosqlite>=0.19",
     "yara-python>=4.3",
+    # Optional backends, now part of the default install:
+    "asyncmy>=0.2.5",        # MySQL
+    "asyncpg>=0.29",         # PostgreSQL
+    "pysigma>=0.11",         # Sigma -> SQL translation
+    "stix2>=3.1",            # STIX2 IOC bundles
+    "pyahocorasick>=2.1",    # faster IOC substring matching
 ]
 
 [project.optional-dependencies]
-mysql = ["asyncmy>=0.2.5"]
-postgresql = ["asyncpg>=0.29"]
-sigma = ["pysigma>=0.11"]
-stix = ["stix2>=3.1"]
-fast = ["pyahocorasick>=2.1"]
-all = [
-    "asyncmy>=0.2.5",
-    "asyncpg>=0.29",
-    "pysigma>=0.11",
-    "stix2>=3.1",
-    "pyahocorasick>=2.1",
-]
+# Only development/test tooling is optional.
 dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",

@@ -86,19 +86,18 @@ arm64 11+); pip selects the 4.5.2 universal2/x86_64 wheel when the 4.5.4 wheel
 requires macOS 14.
 The BSD family needs a source build (see below).
 
-Standard install (SQLite, YARA, DSL/Python rules):
+Install (every backend is included by default: SQLite, YARA, DSL/Python and
+Sigma rules, MySQL, PostgreSQL, STIX2, fast IOC matching):
 
 ```bash
 pip install .
 ```
 
-With every optional backend (Sigma translation, MySQL, PostgreSQL, STIX2):
+For development (editable install plus pytest, ruff and mypy):
 
 ```bash
-pip install ".[all]"
+pip install -e ".[dev]"
 ```
-
-Individual extras: `mysql`, `postgresql`, `sigma`, `stix`, `fast`.
 
 | Platform | Binary wheels | Notes |
 |---|---|---|

@@ -19,9 +19,8 @@ python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 
-pip install .                  # SQLite, YARA, DSL/Python rules
-# pip install ".[all]"         # Sigma, MySQL, PostgreSQL, STIX2
-# pip install -e ".[dev]"      # development (editable + pytest + ruff)
+pip install .                  # everything: SQLite, YARA, Sigma, MySQL, PostgreSQL, STIX2
+# pip install -e ".[dev]"      # development (editable + pytest + ruff + mypy)
 ```
 
 The `vindex` console script is installed into the environment. Alternatively
