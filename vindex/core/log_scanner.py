@@ -24,6 +24,9 @@ from vindex.rules.sigma_engine import SigmaCompiledRule, SigmaEngine
 
 _FORMATS = {"auto", "apache", "nginx", "combined", "json", "syslog", "kv", "raw"}
 _EXCERPT = 500
+# Minimum seconds between progress lines (keeps output readable on datasets
+# that range from a single file to millions).
+_PROGRESS_INTERVAL = 3.0
 
 
 def _logsource_applies(logsource: dict[str, object], fmt: str) -> bool:
@@ -134,18 +137,24 @@ class LogScanner:
         progress_lines = 0
         progress_matches = 0
         total = len(paths)
-        step = max(1, total // 10)
+        last_emit = started
 
         def record(found: list[RuleMatch], count: int) -> None:
-            nonlocal done, progress_lines, progress_matches
+            nonlocal done, progress_lines, progress_matches, last_emit
             done += 1
             progress_lines += count
             progress_matches += len(found)
-            # Throttle progress to ~10 updates instead of one per file (every
-            # file with --verbose); always report the final file.
-            if not self.verbose and done % step and done != total:
+            # Time-based throttle: scales from a single file to millions and
+            # always reports the final file. ``--verbose`` prints every file.
+            now = time.monotonic()
+            if (
+                not self.verbose
+                and done != total
+                and now - last_emit < _PROGRESS_INTERVAL
+            ):
                 return
-            elapsed = max(time.monotonic() - started, 1e-9)
+            last_emit = now
+            elapsed = max(now - started, 1e-9)
             print(
                 f"[vindex] logs: {done}/{total} file(s), "
                 f"{progress_lines} line(s), {progress_matches} match(es), "
@@ -227,10 +236,14 @@ class LogScanner:
         lines = 0
         try:
             opener = gzip.open if path.suffix.lower() == ".gz" else open
+            last_report = time.monotonic()
             with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
                 for line_no, raw_line in enumerate(handle, start=1):
                     lines += 1
-                    if self.settings.scan.use_processes and lines % 200_000 == 0:
+                    # In-file progress for very large logs (a single file can be
+                    # huge); time-gated so small files stay silent.
+                    if lines % 100_000 == 0 and time.monotonic() - last_report >= 5.0:
+                        last_report = time.monotonic()
                         print(
                             f"[vindex] logs: {path.name}: {lines} line(s)",
                             file=sys.stderr,

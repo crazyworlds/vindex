@@ -762,7 +762,12 @@ class Scanner:
             self.ioc_matcher,
         )
 
+        done_files = 0
+        last_emit = time.monotonic()
+
         async def _emit_chunk(results: list[Any]) -> None:
+            nonlocal done_files, last_emit
+            done_files += len(results)
             found: list[RuleMatch] = []
             for item in results:
                 if isinstance(item, ErrorMatch):
@@ -779,6 +784,15 @@ class Scanner:
                             matches=found,
                         )
                     ]
+                )
+            # Time-based progress (scales to a handful or to millions of files).
+            now = time.monotonic()
+            if now - last_emit >= 3.0:
+                last_emit = now
+                mb = scanner.stats.get("bytes", 0) / 1_048_576
+                print(
+                    f"[vindex] files: {done_files} file(s), {mb:.1f} MB",
+                    file=sys.stderr,
                 )
 
         found_errors: list[str] = []
