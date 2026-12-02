@@ -84,8 +84,8 @@ def test_dual_output_clear_and_ai(tmp_path: Path):
     assert clear_path.exists()
     assert ai_path.exists()
 
-    clear_rows = [json.loads(l) for l in clear_path.read_text().splitlines()]
-    ai_rows = [json.loads(l) for l in ai_path.read_text().splitlines()]
+    clear_rows = [json.loads(line) for line in clear_path.read_text().splitlines()]
+    ai_rows = [json.loads(line) for line in ai_path.read_text().splitlines()]
 
     # Clear report keeps the original email.
     assert any("bob@evil.com" in json.dumps(r) for r in clear_rows)

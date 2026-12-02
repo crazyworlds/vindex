@@ -10,8 +10,6 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-import pytest
-
 from vindex.config import PseudonymizationConfig
 from vindex.models import RuleMatch, ScanResult
 from vindex.pseudo import (
@@ -21,7 +19,6 @@ from vindex.pseudo import (
     PseudonymizingHandler,
     TypeRegistry,
 )
-
 
 # -- generators --------------------------------------------------------------
 
@@ -84,7 +81,7 @@ def test_registry_returns_non_overlapping_sorted_matches():
     matches = registry.find_all(text)
     spans = [(m.start, m.end) for m in matches]
     assert spans == sorted(spans)
-    for (s1, e1), (s2, e2) in zip(spans, spans[1:]):
+    for (_s1, e1), (s2, _e2) in zip(spans, spans[1:], strict=False):
         assert e1 <= s2
 
 

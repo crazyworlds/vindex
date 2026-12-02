@@ -78,7 +78,15 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
-ignore = ["B008"]  # Typer uses function calls in argument defaults
+ignore = [
+    "B008", # Typer uses function calls in argument defaults
+    "UP037", # quoted annotations are kept for TYPE_CHECKING-only imports
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The report is a single inline HTML/CSS/JS template; wrapping its source
+# lines would only hurt readability.
+"vindex/output/html.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"

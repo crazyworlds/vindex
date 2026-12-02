@@ -233,7 +233,6 @@ def _decode_fuzzy(text: str, pairs: list[tuple[str, str]]) -> str:
         return text
     # Case-insensitive candidate map: an LLM frequently upper/lowercases tokens.
     lowered_map = {pseudo.lower(): pseudo for pseudo in pseudo_map}
-    pseudos = list(pseudo_map)
 
     def _restore(match: re.Match[str]) -> str:
         token = match.group(0)
@@ -764,7 +763,7 @@ def clean(
             import json
             from datetime import UTC, datetime
 
-            with open(results, "r", encoding="utf-8") as f:
+            with open(results, encoding="utf-8") as f:
                 for line in f:
                     data = json.loads(line)
                     # JSONLHandler writes matches directly, not wrapped in type
@@ -810,7 +809,9 @@ def clean(
             await cleaner.connect_db()
 
         try:
-            executed_plan = await cleaner.execute_plan(plan, confirm=not auto_yes, auto_confirm=auto_yes)
+            executed_plan = await cleaner.execute_plan(
+                plan, confirm=not auto_yes, auto_confirm=auto_yes
+            )
         finally:
             await cleaner.close_db()
 
@@ -819,7 +820,10 @@ def clean(
         failed = sum(1 for a in executed_plan.actions if a.status == "failed")
         skipped = sum(1 for a in executed_plan.actions if a.status == "skipped")
 
-        console.print(f"\n[bold]Cleanup complete[/bold]: {done} done, {failed} failed, {skipped} skipped")
+        console.print(
+            f"\n[bold]Cleanup complete[/bold]: {done} done, "
+            f"{failed} failed, {skipped} skipped"
+        )
         if failed:
             for a in executed_plan.actions:
                 if a.status == "failed":

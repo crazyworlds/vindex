@@ -203,7 +203,8 @@ class Cleaner:
             if action == "quarantine":
                 try:
                     size = os.path.getsize(file_path)
-                    if self.clean_cfg.max_quarantine_size and size > self.clean_cfg.max_quarantine_size:
+                    max_size = self.clean_cfg.max_quarantine_size
+                    if max_size and size > max_size:
                         action = "ignore"
                         desc = f"File too large for quarantine ({size} bytes): {file_path}"
                     else:
@@ -404,7 +405,9 @@ class Cleaner:
         """Remove quarantine copy for a file (original was preserved during quarantine)."""
         with sqlite3.connect(qdb) as conn:
             cursor = conn.execute(
-                "SELECT quarantine_path FROM quarantine WHERE original_path = ? AND restored_at IS NULL ORDER BY quarantined_at DESC LIMIT 1",
+                "SELECT quarantine_path FROM quarantine "
+                "WHERE original_path = ? AND restored_at IS NULL "
+                "ORDER BY quarantined_at DESC LIMIT 1",
                 (str(path),),
             )
             row = cursor.fetchone()
@@ -426,7 +429,8 @@ class Cleaner:
         # Update quarantine DB
         with sqlite3.connect(qdb) as conn:
             conn.execute(
-                "UPDATE quarantine SET restored_at = ?, restore_path = ? WHERE original_path = ? AND quarantine_path = ?",
+                "UPDATE quarantine SET restored_at = ?, restore_path = ? "
+                "WHERE original_path = ? AND quarantine_path = ?",
                 (datetime.now(UTC).isoformat(), str(path), str(path), str(quarantine_path)),
             )
 
@@ -530,6 +534,14 @@ class Cleaner:
             action.status = "skipped"
             action.error = f"Unknown DB action: {action.action}"
 
+    def _qualified(self, schema: str | None, table: str) -> str:
+        """Return the quoted, schema-qualified table name."""
+
+        quoted = self.database.quote_identifier(table)
+        if schema:
+            return f"{self.database.quote_identifier(schema)}.{quoted}"
+        return quoted
+
     def _parse_pk_value(self, value: str) -> Any:
         # Try to parse as int, float, or keep as string
         try:
@@ -541,14 +553,24 @@ class Cleaner:
                 return value
 
     async def _quarantine_db_row(
-        self, table: str, schema: str | None, pk_columns: list[str], pk_values: dict[str, Any], action: CleanAction
+        self,
+        table: str,
+        schema: str | None,
+        pk_columns: list[str],
+        pk_values: dict[str, Any],
+        action: CleanAction,
     ) -> None:
         """Backup row then delete it (quarantine = backup + delete)."""
         await self._backup_db_row(table, schema, pk_columns, pk_values, action)
         await self._delete_db_row(table, schema, pk_columns, pk_values, action)
 
     async def _backup_db_row(
-        self, table: str, schema: str | None, pk_columns: list[str], pk_values: dict[str, Any], action: CleanAction
+        self,
+        table: str,
+        schema: str | None,
+        pk_columns: list[str],
+        pk_values: dict[str, Any],
+        action: CleanAction,
     ) -> None:
         """Backup a single row to quarantine DB."""
         qdb = self._init_quarantine_db()
@@ -558,8 +580,10 @@ class Cleaner:
         where_sql = " AND ".join(where_clauses)
         params = [pk_values[col] for col in pk_columns]
 
-        full_table = f"{self.database.quote_identifier(schema)}.{self.database.quote_identifier(table)}" if schema else self.database.quote_identifier(table)
-        row = await self.connection.fetch_one(f"SELECT * FROM {full_table} WHERE {where_sql}", params)
+        full_table = self._qualified(schema, table)
+        row = await self.connection.fetch_one(
+            f"SELECT * FROM {full_table} WHERE {where_sql}", params
+        )
 
         if not row:
             action.status = "failed"
@@ -585,7 +609,16 @@ class Cleaner:
                     action.match.rule_type if action.match else None,
                     action.match.severity if action.match else None,
                     json.dumps(action.match.tags) if action.match else None,
-                    json.dumps({**action.match.meta, "db_row": row, "pk_columns": pk_columns, "pk_values": pk_values}) if action.match else None,
+                    json.dumps(
+                        {
+                            **action.match.meta,
+                            "db_row": row,
+                            "pk_columns": pk_columns,
+                            "pk_values": pk_values,
+                        }
+                    )
+                    if action.match
+                    else None,
                     datetime.now(UTC).isoformat(),
                     self._plan.scan_id if self._plan else None,
                 ),
@@ -595,15 +628,22 @@ class Cleaner:
         action.backup_path = f"quarantine://{action.target_id}"
 
     async def _delete_db_row(
-        self, table: str, schema: str | None, pk_columns: list[str], pk_values: dict[str, Any], action: CleanAction
+        self,
+        table: str,
+        schema: str | None,
+        pk_columns: list[str],
+        pk_values: dict[str, Any],
+        action: CleanAction,
     ) -> None:
         """Delete a single row from the database."""
         where_clauses = [f"{self.database.quote_identifier(col)} = ?" for col in pk_columns]
         where_sql = " AND ".join(where_clauses)
         params = [pk_values[col] for col in pk_columns]
 
-        full_table = f"{self.database.quote_identifier(schema)}.{self.database.quote_identifier(table)}" if schema else self.database.quote_identifier(table)
-        affected = await self.connection.execute(f"DELETE FROM {full_table} WHERE {where_sql}", params)
+        full_table = self._qualified(schema, table)
+        affected = await self.connection.execute(
+            f"DELETE FROM {full_table} WHERE {where_sql}", params
+        )
 
         if affected == 0:
             action.status = "failed"
@@ -612,7 +652,12 @@ class Cleaner:
             action.status = "done"
 
     async def _restore_db_row(
-        self, table: str, schema: str | None, pk_columns: list[str], pk_values: dict[str, Any], action: CleanAction
+        self,
+        table: str,
+        schema: str | None,
+        pk_columns: list[str],
+        pk_values: dict[str, Any],
+        action: CleanAction,
     ) -> None:
         """Restore a row from quarantine backup."""
         qdb = self._init_quarantine_db()
@@ -621,7 +666,9 @@ class Cleaner:
 
         with sqlite3.connect(qdb) as conn:
             cursor = conn.execute(
-                "SELECT quarantine_path FROM quarantine WHERE original_path = ? AND restored_at IS NULL ORDER BY quarantined_at DESC LIMIT 1",
+                "SELECT quarantine_path FROM quarantine "
+                "WHERE original_path = ? AND restored_at IS NULL "
+                "ORDER BY quarantined_at DESC LIMIT 1",
                 (original_path,),
             )
             row = cursor.fetchone()
@@ -644,13 +691,16 @@ class Cleaner:
         col_sql = ", ".join(self.database.quote_identifier(c) for c in columns)
         values = [backup_data[c] for c in columns]
 
-        full_table = f"{self.database.quote_identifier(schema)}.{self.database.quote_identifier(table)}" if schema else self.database.quote_identifier(table)
-        await self.connection.execute(f"INSERT INTO {full_table} ({col_sql}) VALUES ({placeholders})", values)
+        full_table = self._qualified(schema, table)
+        await self.connection.execute(
+            f"INSERT INTO {full_table} ({col_sql}) VALUES ({placeholders})", values
+        )
 
         # Update quarantine DB
         with sqlite3.connect(qdb) as conn:
             conn.execute(
-                "UPDATE quarantine SET restored_at = ?, restore_path = ? WHERE original_path = ? AND quarantine_path = ?",
+                "UPDATE quarantine SET restored_at = ?, restore_path = ? "
+                "WHERE original_path = ? AND quarantine_path = ?",
                 (datetime.now(UTC).isoformat(), original_path, original_path, row[0]),
             )
 
@@ -664,7 +714,11 @@ class Cleaner:
         with sqlite3.connect(qdb) as conn:
             conn.row_factory = sqlite3.Row
             if scan_id:
-                cursor = conn.execute("SELECT * FROM quarantine WHERE scan_id = ? ORDER BY quarantined_at DESC", (scan_id,))
+                cursor = conn.execute(
+                    "SELECT * FROM quarantine WHERE scan_id = ? "
+                    "ORDER BY quarantined_at DESC",
+                    (scan_id,),
+                )
             else:
                 cursor = conn.execute("SELECT * FROM quarantine ORDER BY quarantined_at DESC")
             return [dict(row) for row in cursor.fetchall()]
@@ -677,7 +731,8 @@ class Cleaner:
 
         with sqlite3.connect(qdb) as conn:
             cursor = conn.execute(
-                "SELECT quarantine_path FROM quarantine WHERE quarantined_at < ? AND restored_at IS NULL",
+                "SELECT quarantine_path FROM quarantine "
+                "WHERE quarantined_at < ? AND restored_at IS NULL",
                 (datetime.fromtimestamp(cutoff, UTC).isoformat(),),
             )
             removed = 0
@@ -686,5 +741,9 @@ class Cleaner:
                 if qfile.exists():
                     qfile.unlink()
                 removed += 1
-            conn.execute("DELETE FROM quarantine WHERE quarantined_at < ? AND restored_at IS NULL", (datetime.fromtimestamp(cutoff, UTC).isoformat(),))
+            conn.execute(
+                "DELETE FROM quarantine "
+                "WHERE quarantined_at < ? AND restored_at IS NULL",
+                (datetime.fromtimestamp(cutoff, UTC).isoformat(),),
+            )
             return removed

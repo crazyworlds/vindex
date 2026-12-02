@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 
-
 _DEFAULTS = (
     # Big_Numbers0..N: regex for 20/32/48/64/128 hex chars, matches every hash,
     # UUID and minified asset.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from vindex.rules.yara_prune import drop_noise_rules
 
 SOURCE = """
@@ -68,7 +70,7 @@ def test_pruned_sources_keep_their_original_path(tmp_path):
 
     import pytest
 
-    yara = pytest.importorskip("yara")
+    pytest.importorskip("yara")
     from vindex.rules.yara_engine import YaraEngine
 
     rule_file = tmp_path / "crypto" / "signatures.yar"
@@ -83,5 +85,6 @@ def test_pruned_sources_keep_their_original_path(tmp_path):
     assert len(compiled) == 1
     hits = compiled[0].match(b'eval( 0123456789abcdef0123456789abcdef')
     assert hits, "the kept rule should still be compiled"
-    assert compiled[0].source_for(hits[0]) == str(rule_file)
-    assert "/crypto/" in compiled[0].source_for(hits[0])
+    reported = compiled[0].source_for(hits[0])
+    assert Path(reported) == rule_file
+    assert "/crypto/" in reported.replace("\\", "/")

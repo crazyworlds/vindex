@@ -141,7 +141,7 @@ def print_banner(console: "Console", version: str, *, compact: bool = False) -> 
         return
 
     rows = wordmark_rows()
-    for text, color in zip(rows, _gradient(len(rows))):
+    for text, color in zip(rows, _gradient(len(rows)), strict=True):
         console.print(f"[{color}]{text}[/]")
 
     width = len(TAGLINE)
