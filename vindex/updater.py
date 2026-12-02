@@ -7,8 +7,8 @@
   IOC lists), so teams can add their own intel without forking Vindex;
 * the IOC feeds listed under ``update.feeds``.
 
-Every source is installed into a predictable directory (``rules/extra/...`` or
-``iocs/feeds/...``) that can be added to the scan configuration as-is.
+Every source is installed into a predictable directory (``rules/external/extra/...`` or
+``rules/external/iocs/...``) that can be added to the scan configuration as-is.
 """
 
 from __future__ import annotations
@@ -65,6 +65,16 @@ IOC_PARSERS = (
     "feodo",
 )
 
+# Automated replaces every owned destination with the freshly downloaded tree
+# (see ``UpdateRunner.install_root``). This list skips specific files that are
+# valid but produce only noise on generic content (for example the "Big_Numbers"
+# hex-run helpers in the YARA-Rules crypto set, which match most CSS/JS/JSON).
+# Paths are matched against the installed path and the file name.
+RULE_DENYLIST: tuple[str, ...] = (
+    "**/crypto_signatures.yar",
+    "**/Javascript_exploit_and_obfuscation.yar",
+)
+
 
 @dataclass
 class UpdateResult:
@@ -105,6 +115,14 @@ class UpdateRunner:
             results.extend(self._update_sources())
         if only in ("all", "feeds", "emergency"):
             results.extend(self._update_feeds(auth_key))
+        if only in ("all", "sources", "emergency"):
+            removed = self.prune_installed()
+            if removed:
+                results.append(
+                    UpdateResult(
+                        "prune", "rules", None, len(removed), None
+                    )
+                )
         return results
 
     # -- base sets ----------------------------------------------------------
@@ -196,7 +214,15 @@ class UpdateRunner:
     def _install_rules(self, source: SourceConfig, kind: str) -> UpdateResult:
         base = Path(self.settings.update.extra_rules_dir) / kind / source.name
         destination = Path(source.dest) if source.dest else base
-        destination.mkdir(parents=True, exist_ok=True)
+        # Owned destinations are replaced atomically so a re-update never leaves
+        # stale or duplicated trees; user-provided destinations are merged.
+        replace = source.dest is None
+        target_root = (
+            destination.with_name(destination.name + ".new") if replace else destination
+        )
+        if replace and target_root.exists():
+            shutil.rmtree(target_root)
+        target_root.mkdir(parents=True, exist_ok=True)
 
         patterns = tuple(source.include) or RULE_PATTERNS[kind]
         suffixes = RULE_SUFFIXES[kind]
@@ -220,9 +246,11 @@ class UpdateRunner:
             else:
                 # A single rule file, not an archive.
                 suffix = next((s for s in suffixes if source.url.lower().endswith(s)), suffixes[0])
-                target = destination / f"{source.name}{suffix}"
+                target = target_root / f"{source.name}{suffix}"
                 shutil.copyfile(archive, target)
-                return UpdateResult(source.name, kind, target, 1)
+                if replace:
+                    _replace_directory(target_root, destination)
+                return UpdateResult(source.name, kind, destination, 1)
 
             # Strip the single top-level directory created by GitHub archives
             # (for example "rules-master/") so installed paths stay short.
@@ -237,6 +265,8 @@ class UpdateRunner:
                 if path.is_file()
                 and path.suffix.lower() in suffixes
                 and _matches_any(path.relative_to(root).as_posix(), patterns)
+                and not _matches_any(path.relative_to(root).as_posix(), RULE_DENYLIST)
+                and not _matches_any(path.name, RULE_DENYLIST)
             ]
             if not files:
                 raise VindexError(
@@ -245,11 +275,38 @@ class UpdateRunner:
 
             for path in files:
                 relative = path.relative_to(root)
-                target = destination / relative
+                target = target_root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, target)
 
+        if replace:
+            if destination.exists():
+                shutil.rmtree(destination)
+            target_root.rename(destination)
+
         return UpdateResult(source.name, kind, destination, len(files))
+
+    def prune_installed(self) -> list[Path]:
+        """Drop denylisted files from installs created by older versions."""
+
+        removed: list[Path] = []
+        for name in ("yara", "sigma"):
+            root = Path(self.settings.update.extra_rules_dir) / name
+            if not root.exists():
+                continue
+            for path in sorted(root.rglob("*")):
+                if not path.is_file():
+                    continue
+                relative = path.relative_to(root).as_posix()
+                if _matches_any(relative, RULE_DENYLIST) or _matches_any(
+                    path.name, RULE_DENYLIST
+                ):
+                    try:
+                        path.unlink()
+                        removed.append(path)
+                    except OSError:
+                        pass
+        return removed
 
     def _install_iocs(self, source: SourceConfig) -> UpdateResult:
         text = fetch_url_text(source.url, label=source.name)
@@ -314,6 +371,15 @@ def _check_archive_members(names: list[str], destination: Path) -> None:
         target = (destination / name).resolve()
         if not target.is_relative_to(root):
             raise VindexError(f"Archive member escapes the destination: {name}")
+
+
+def _replace_directory(source: Path, destination: Path) -> None:
+    """Replace ``destination`` with ``source`` in one step."""
+
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source.rename(destination)
 
 
 def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:

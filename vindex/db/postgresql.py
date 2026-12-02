@@ -19,6 +19,20 @@ class PostgresConnection(AbstractConnection):
     async def close(self) -> None:
         await self._conn.close()
 
+    async def execute(self, sql: str, params: list[Any] | None = None) -> int:
+        result = await self._conn.execute(sql, *(params or []))
+        # asyncpg returns "DELETE 5" etc., extract the number
+        try:
+            return int(result.split()[-1])
+        except (ValueError, IndexError):
+            return 0
+
+    async def fetch_one(
+        self, sql: str, params: list[Any] | None = None
+    ) -> dict[str, Any] | None:
+        row = await self._conn.fetchrow(sql, *(params or []))
+        return dict(row) if row else None
+
 
 class PostgresDatabase(AbstractDatabase):
     """PostgreSQL support through asyncpg.

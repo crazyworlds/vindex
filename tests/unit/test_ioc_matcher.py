@@ -146,3 +146,17 @@ def test_repeated_indicator_is_reported_once_per_cell():
     matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="evil.com", source="s")])
     matches = matcher.match_row({"note": "evil.com evil.com evil.com"}, ["note"])
     assert len(matches) == 1
+
+
+def test_short_domain_inside_a_longer_token_is_ignored():
+    # Binary noise and random identifiers used to produce hits like this.
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="u.gy", source="s")])
+    assert matcher.match_row({"note": "GIF89a;xu.gya"}, ["note"]) == []
+    assert matcher.match_row({"note": "prefix-u.gy"}, ["note"]) == []
+
+
+def test_domain_matches_standalone_and_in_subdomain():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="evil.com", source="s")])
+    assert len(matcher.match_row({"a": "visit evil.com now"}, ["a"])) == 1
+    assert len(matcher.match_row({"a": "https://cdn.evil.com/x"}, ["a"])) == 1
+    assert matcher.match_row({"a": "notevil.com"}, ["a"]) == []

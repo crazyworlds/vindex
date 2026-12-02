@@ -39,10 +39,35 @@ class JSONLHandler(AbstractOutputHandler):
         }
         try:
             self._file.write(json.dumps(payload, default=str) + "\n")
-            self._file.flush()
             self._count += 1
         except OSError as exc:
             raise OutputError(f"Failed to write JSONL match: {exc}") from exc
+
+    def write_match_async(self, match: RuleMatch) -> None:
+        """Async hook used by the scanner: no per-match flush.
+
+        Flushing every line costs an I/O syscall per finding, which matters on
+        scans with tens of thousands of matches. The file is flushed when the
+        stream is finalized.
+        """
+
+        if self._file is None:
+            self._open()
+        payload = {
+            "rule_id": match.rule_id,
+            "rule_type": match.rule_type,
+            "rule_name": match.rule_name,
+            "severity": match.severity,
+            "tags": match.tags,
+            "meta": match.meta,
+            "matched_data": match.matched_data,
+            "row_pk": match.row_pk,
+            "table": match.table,
+            "timestamp": match.timestamp.isoformat() if match.timestamp else None,
+        }
+        assert self._file is not None
+        self._file.write(json.dumps(payload, default=str) + "\n")
+        self._count += 1
 
     def write_result(self, result: ScanResult) -> None:
         # JSONL is match-centric; results are summarized at finalize time.
@@ -50,6 +75,10 @@ class JSONLHandler(AbstractOutputHandler):
 
     def finalize(self) -> None:
         if self._file is not None:
+            try:
+                self._file.flush()
+            except OSError:
+                pass
             self._file.close()
             self._file = None
 

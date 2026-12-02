@@ -13,7 +13,7 @@ from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
 from vindex.scenarios import ScenarioEngine, ScenarioLoader, resolve_tables, validate_query
 
-PACKS = Path(__file__).resolve().parents[2] / "packs" / "scenarios"
+PACKS = Path(__file__).resolve().parents[2] / "rules" / "internal" / "scenarios"
 
 
 def _settings(dirs: list[str] | None = None, inline: list[dict] | None = None) -> VindexSettings:

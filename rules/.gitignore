@@ -1,0 +1,3 @@
+# rules/internal/ holds our curated, versioned rules (tracked).
+# Everything downloaded by `vindex update-all` goes to rules/external/.
+/external/

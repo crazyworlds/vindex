@@ -2,7 +2,7 @@
 
 Feeds are converted to the CSV schema understood by :class:`IOCLoader`
 (``type,value,source,tags,severity,meta_json``) so they can be dropped into
-``iocs/feeds/`` and used by the scanner without extra configuration.
+``rules/external/iocs/`` and used by the scanner without extra configuration.
 
 Since 21 October 2026 the abuse.ch URLhaus and ThreatFox file exports require a
 free Auth-Key (``ABUSECH_AUTH_KEY``); the other feeds are public.
@@ -115,7 +115,7 @@ FEEDS: dict[str, FeedSpec] = {
     ),
     "feodo": FeedSpec(
         name="feodo",
-        url="https://feodotracker.abuse.ch/downloads/ipblocklist.csv",
+        url="https://feodotracker.abuse.ch/rules/external/ipblocklist.csv",
         parser="feodo",
         tags=("feodo", "botnet-c2"),
         severity="HIGH",

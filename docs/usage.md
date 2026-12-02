@@ -52,14 +52,15 @@ vindex update --only emergency   # sources + feeds, skip base archives
 vindex update --list
 ```
 
-`vindex update` refreshes the official YARA and SigmaHQ archives (including
-`rules-emerging-threats`), the standard public APT/IOC set (signature-base,
-Trellix, ESET, Citizen Lab, Blocklist Project), every additional
-repository/IOC list declared under `update.sources`, and the feeds
-listed under `update.feeds`. Set `standard_sources: false` to skip the built-in
-set; user sources are appended and a same-name entry overrides a standard one.
-Extra rules land in `rules/extra/sigma/<name>` or `rules/extra/yara/<name>`;
-IOC sources become one CSV per source in `iocs/feeds/`.
+`vindex update-all` (or `vindex update --only all`) refreshes the official YARA
+and SigmaHQ archives (including `rules-emerging-threats`), the standard public
+APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, Blocklist Project),
+every additional repository/IOC list declared under `update.sources`, and the
+feeds listed under `update.feeds`. Set `standard_sources: false` to skip the
+built-in set; user sources are appended and a same-name entry overrides a
+standard one.
+Extra rules land in `rules/external/extra/sigma/<name>` or `rules/external/extra/yara/<name>`;
+IOC sources become one CSV per source in `rules/external/iocs/`.
 
 ```yaml
 update:
@@ -86,8 +87,8 @@ URL does not contain "sigma"/"yara". IOC parsers: `auto`, `urls`, `domains`,
 
 ```bash
 vindex update-rules --kind all
-vindex update-rules --kind yara  --yara-dest rules/yara
-vindex update-rules --kind sigma --sigma-dest rules/sigma
+vindex update-rules --kind yara  --yara-dest rules/external/yara
+vindex update-rules --kind sigma --sigma-dest rules/external/sigma
 ```
 
 Downloads the official YARA-Rules and SigmaHQ archives and flattens them into
@@ -97,8 +98,8 @@ the destination directories.
 
 ```bash
 vindex update-iocs --list
-vindex update-iocs --feed all --dest iocs/feeds
-vindex update-iocs --feed tweetfeed,c2intel-domains,et-compromised --dest iocs/feeds
+vindex update-iocs --feed all --dest rules/external/iocs
+vindex update-iocs --feed tweetfeed,c2intel-domains,et-compromised --dest rules/external/iocs
 ```
 
 Feeds are normalised to the CSV format read by the IOC loader. `urlhaus` and
@@ -106,7 +107,7 @@ Feeds are normalised to the CSV format read by the IOC loader. `urlhaus` and
 
 ```bash
 export ABUSECH_AUTH_KEY="your-key"
-vindex update-iocs --feed urlhaus,threatfox --dest iocs/feeds
+vindex update-iocs --feed urlhaus,threatfox --dest rules/external/iocs
 ```
 
 `--feed all` skips the keyed feeds with a warning when the key is absent. Point
@@ -114,21 +115,21 @@ vindex update-iocs --feed urlhaus,threatfox --dest iocs/feeds
 
 ## Post-exploitation packs
 
-`packs/` ships curated rules for database contents: Joomla/JCE (CVE-2026-48907),
+`rules/internal/` ships curated rules for database contents: Joomla/JCE (CVE-2026-48907),
 WordPress options and content, Drupal body fields, plus generic web shell,
 obfuscated JavaScript, SQL injection, reverse shell and credential detection.
 Add them next to the downloaded rule sets:
 
 ```yaml
 rules:
-  sigma_dirs: ["rules/sigma", "packs/generic", "packs/joomla", "packs/wordpress"]
+  sigma_dirs: ["rules/external/sigma", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
   sigma_mode: memory
-  python_dirs: ["packs/generic", "packs/joomla", "packs/wordpress"]
+  python_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
 ```
 
 Use `sigma_mode: memory` when a pack rule cannot be translated to SQL; the
 push-down optimiser only engages when every active Sigma rule is translatable.
-See `packs/README.md` for the rule catalog and false-positive guidance.
+See `rules/internal/README.md` for the rule catalog and false-positive guidance.
 
 ## Correlation scenarios
 
@@ -166,15 +167,34 @@ files:
 logs:
   paths: ["/var/log/nginx/*.log*"]
   format: auto
-  sigma_dirs: ["packs/web-logs"]
+  sigma_dirs: ["rules/internal/web-logs"]
 ```
 
 File scanning applies YARA rules, file hashes (sha256/sha1/md5), filename IOCs
 and text IOCs. Log scanning parses Apache/Nginx combined, JSON, syslog,
 `key=value` and raw lines, evaluates the Sigma rules in `logs.sigma_dirs`
-(default `packs/web-logs`) and matches IOCs on every line. Findings carry the
+(default `rules/internal/web-logs`) and matches IOCs on every line. Findings carry the
 file path and line number in `meta` and `matched_data`; the `files`/`logs`
 module summaries report files or lines scanned.
+
+### Performance
+
+- All YARA files in `rules.yara_dirs` are bundled into **one compiled set**, so
+  each file is scanned in a single pass instead of once per rule file (the
+  biggest win with the full external ruleset).
+- `rules.yara_exclude` skips companion files (`utils/`, `deprecated/`,
+  `includes/`, `index*.yar`) that are not standalone detections. A file that
+  fails to compile is skipped individually; the rest keeps running.
+- YARA is **not** applied to database cells by default (`rules.yara_db_dirs`
+  is empty): the curated Sigma/Python packs cover DB contents, while generic
+  file rules only add noise and scan time.
+- Raise `scan.max_workers` on multi-core hosts: YARA releases the GIL, and
+  8 workers are typically several times faster than 1–4. Disk throughput may
+  become the limit on slow/remote VMDK mounts.
+- `files.yara_fast: true` runs YARA in fast mode (about 1.5–2× faster) at the
+  cost of string offsets in findings; `files.yara_timeout` caps pathological
+  files.
+
 
 ## Scan a database
 
@@ -204,7 +224,7 @@ vindex list-tables --db-uri "sqlite:///target.db"
 ## Validate rules
 
 ```bash
-vindex test-rules --rules-dir rules
+vindex test-rules --rules-dir intel
 ```
 
 ## Manage checkpoints

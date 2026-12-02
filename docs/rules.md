@@ -23,13 +23,77 @@ explicitly. Each match carries:
 
 ## YARA
 
-Place `.yar` or `.yara` files in the configured `rules.yara_dirs`. Rules are
-compiled with `yara-python` and scanned against BINARY, TEXT, and JSON columns.
+Place `.yar` or `.yara` files in `rules.yara_dirs` for the `files` module and,
+optionally, in `rules.yara_db_dirs` for database cells. By default the whole
+`rules.yara_dirs` set is also applied to database cells (`yara_db_full: true`);
+`yara_db_dirs` selects a smaller subset when full coverage is too expensive.
+Rules are compiled with `yara-python` and scanned against BINARY, TEXT, and
+JSON columns.
+
+Measured on the reference Joomla database (25,766 rows):
+
+| Rules applied to DB cells | Findings beyond curated packs | Duration |
+| --- | --- | --- |
+| Full set (1,425 files), threads + content cache | 0 | ~1m02s |
+| Full set, single-threaded (before those optimisations) | 0 | 12m13s |
+| `signature-base/yara/webshells` | 0 | ~9s |
+| None (curated packs only) | — | ~8s |
+
+Two optimisations make the full set affordable: matching runs in worker threads
+so it does not block the event loop, and identical cell values are matched once
+per compiled set (CMS tables repeat values heavily; the reference DB has 89%
+duplicate cells). Every affected row is still reported.
+
+These numbers are specific to a Joomla schema: file-oriented rules expect whole
+files (PE/ELF headers, script structure), and standard CMS tables store text
+fragments. A custom application that stores whole scripts, serialized objects or
+binary blobs in its tables can behave differently.
+
+The full set is therefore the default (`yara_db_full: true`), because a custom
+application may store content the curated packs do not know. Database and file
+modules run concurrently, so the DB stage overlaps the file stage instead of
+adding to it. For large schemas, switch to the cheap subset:
+
+```yaml
+rules:
+  yara_db_full: false
+  yara_db_dirs: ["rules/external/extra/yara/signature-base/yara/webshells"]
+```
+
+or list explicit directories in `rules.yara_db_dirs`. Measure with
+`time vindex scan` and choose per target.
+
+Our own YARA rules live in `rules/internal/yara/` and are loaded before the
+external sets (for example `php_obfuscated_loader.yar`, which catches the
+`eval(strrev(htmlspecialchars_decode(gzinflate(base64_decode(...)))))` chain
+seen in the reference dump and missed by signature-base).
+
+All rule files are bundled into a single compiled set, so each scanned file is
+evaluated in one YARA pass. Companion files listed in `rules.yara_exclude`
+(`utils/`, `deprecated/`, `includes/`, `index*.yar`) are not detections and are
+skipped; a rule file that fails to compile is skipped individually without
+affecting the rest of the set.
 
 Large BLOBs are streamed in chunks and skipped when they exceed
 `scan.yara_max_blob_size`.
 
-Example (`rules/yara/malicious macro.yar`):
+Two noise filters run automatically:
+
+- **Non-detection helpers** are removed from the compiled set: rules whose
+  condition is a bare keyword (`powershell`, `php_uname`, `html_upload`) or a
+  scoring fragment (`with_urls`, `without_attachments`, `without_images`,
+  `network_smtp_raw`), plus regex helpers such as `Big_Numbers*`. They are
+  building blocks for other rules, so as standalone rules they only produce
+  false positives. The removal is done in `vindex/rules/yara_prune.py`.
+- **Executable-only families** (`packers/`, `crypto/`, `antidebug_antivm/`) are
+  evaluated only on ELF/PE files and known executable extensions. Packer and
+  crypto-constant signatures produce structural matches on JPEG, ZIP and
+  document bytes when applied to arbitrary data.
+
+Both filters are reported in the docs and can be revisited by editing the
+prune list or the `_BINARY_ONLY_YARA_DIRS` constant.
+
+Example (`rules/external/yara/malicious macro.yar`):
 
 ```yara
 rule suspicious_macro
@@ -77,7 +141,7 @@ Supported detection features:
 - conditions: `and`, `or`, `not`, parentheses, `1 of selection*`,
   `all of them`, `any of them`
 
-Example (`rules/sigma/powershell_encoded_command.yml`):
+Example (`rules/external/sigma/powershell_encoded_command.yml`):
 
 ```yaml
 title: Encoded PowerShell Command
@@ -101,7 +165,7 @@ JSON/YAML predicate rules with `column`, `op`, and `value`.
 Supported operators: `eq`, `ne`, `gt`, `lt`, `gte`, `lte`, `contains`,
 `startswith`, `endswith`, `in`, `regex`, `like`.
 
-Example (`rules/dsl/suspicious_email.json`):
+Example (`rules/external/dsl/suspicious_email.json`):
 
 ```json
 {
@@ -121,7 +185,7 @@ named `rule` that accepts a row dict and returns `bool` or a `RuleMatch`.
 The rule runs in a restricted namespace (no `os`, `subprocess`, `eval`,
 `importlib`).
 
-Example (`rules/python/anomaly_detector.py`):
+Example (`rules/external/python/anomaly_detector.py`):
 
 ```python
 from vindex.models import RuleMatch
@@ -149,7 +213,25 @@ the text with a single regex and checked against exact values and CIDR ranges.
 Substring types (domains, URLs, filenames, email) share one Aho-Corasick pass per
 cell, so the cost does not grow with the number of indicators.
 
-Example CSV (`iocs/hashes.csv`):
+Domain indicators require a token boundary: `evil.com` matches inside
+`cdn.evil.com` and `evil.com/path`, but a short entry such as `u.gy` no longer
+matches `xu.gya` or random identifiers.
+
+In the `files` module the matching scope depends on the file type:
+
+| File type | Hashes | Filename IOCs | Domain/URL/content IOCs |
+| --- | --- | --- | --- |
+| Text (PHP, JS, HTML, logs, JSON, …) | yes | yes | full text |
+| PE / ELF / executable extensions | yes | yes | printable strings (`strings`-style, 4+ chars, 8 MB cap) |
+| Images, archives, other binaries | yes | yes | not scanned |
+
+Hashes are always computed and matched, so a known malware sample is detected
+whatever its format. Content indicators are restricted to text and to the
+printable strings extracted from executables: decoding arbitrary binary data
+makes short domains match byte noise inside JPEGs, which produced thousands of
+false positives in testing.
+
+Example CSV (`rules/external/iocs/hashes.csv`):
 
 ```csv
 type,value,source,tags,severity,meta_json
@@ -166,7 +248,7 @@ per dialect and a mapping from aliases to table-name suffixes:
 ```yaml
 scenarios:
   enabled: true
-  dirs: ["packs/scenarios"]
+  dirs: ["rules/internal/scenarios"]
   limit: 500
   inline:
     - name: Administrator created recently
@@ -193,7 +275,7 @@ write/DDL/file keywords (`INTO`, `LOAD_FILE`, `COPY`, `SET`, …) are rejected,
 and the connector runs the statement without autocommit writes. A scenario
 whose tables are missing is skipped silently.
 
-Bundled scenarios in `packs/scenarios/`:
+Bundled scenarios in `rules/internal/scenarios/`:
 
 | Scenario | Tables |
 |---|---|
@@ -209,11 +291,11 @@ Use `vindex scenarios --check` to validate custom queries before a scan.
 
 ## Bundled post-exploitation packs
 
-`packs/` contains curated rules for database contents: Joomla/JCE
+`rules/internal/` contains curated rules for database contents: Joomla/JCE
 (CVE-2026-48907), WordPress options and content, Drupal body fields, and generic
 web shell, obfuscated JavaScript, SQL injection, reverse shell and credential
 detection. Add the pack directories to `rules.sigma_dirs` and
-`rules.python_dirs`; see `packs/README.md` for the catalog and interpretation
+`rules.python_dirs`; see `rules/internal/README.md` for the catalog and interpretation
 guidance.
 
 ## THOR / Nextron signatures

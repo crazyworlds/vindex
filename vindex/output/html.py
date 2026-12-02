@@ -44,29 +44,76 @@ _SEV_CLASS = {
 
 
 class HTMLHandler(AbstractOutputHandler):
-    """Accumulates matches and writes a filterable HTML report on finalize."""
+    """Accumulates matches and writes a filterable HTML report on finalize.
+
+    Matches are stored as compact report rows (only the fields the report
+    renders, previews truncated and shared strings interned) so a large scan
+    does not keep thousands of full rule and source-row copies in memory.
+    """
+
+    _INTERN_LIMIT = 100_000
 
     def __init__(self, path: str, title: str = "Vindex scan report") -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.title = title
-        self._matches: list[RuleMatch] = []
+        self._rows: list[dict[str, Any]] = []
+        self._interned: dict[str, str] = {}
+        self._coverage: dict[str, Any] = {
+            "tables": {},  # table -> (rows, columns)
+            "files": 0,
+            "file_bytes": 0,
+            "logs": 0,
+            "log_bytes": 0,
+            "duration": 0.0,
+            "errors": 0,
+        }
+
+    def _intern(self, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        if len(self._interned) >= self._INTERN_LIMIT:
+            return value
+        return self._interned.setdefault(value, value)
 
     def write_match(self, match: RuleMatch) -> None:
-        self._matches.append(match)
+        row = self._row(match)
+        for key in ("rule_name", "rule_type", "table", "severity", "timestamp"):
+            row[key] = self._intern(row.get(key))
+        self._rows.append(row)
 
     def write_result(self, result: ScanResult) -> None:
-        # Findings are self-contained; the summary is derived from the matches
-        # themselves at finalize time.
-        pass
+        """Accumulate coverage counters for the report's evidence section.
+
+        The files module publishes one result per chunk with ``rows_scanned=0``
+        and a final one with the real totals, so counters take the maximum
+        instead of summing (which would double count).
+        """
+
+        cov = self._coverage
+        table = result.table or ""
+        if table.startswith("scenario:"):
+            return
+        if table == "files":
+            cov["files"] = max(cov["files"], result.rows_scanned)
+            cov["file_bytes"] = max(cov["file_bytes"], result.bytes_scanned)
+            cov["duration"] = max(cov["duration"], result.duration)
+        elif table == "logs":
+            cov["logs"] = max(cov["logs"], result.rows_scanned)
+            cov["log_bytes"] = max(cov["log_bytes"], result.bytes_scanned)
+        elif table:
+            previous = cov["tables"].get(table)
+            if previous is None or result.rows_scanned >= previous[0]:
+                cov["tables"][table] = (result.rows_scanned, result.columns_scanned)
+        cov["errors"] += len(result.errors)
 
     def finalize(self) -> None:
-        rows = [self._row(m) for m in self._matches]
+        rows = self._rows
         # Stable, review-friendly order: severity, then table, then timestamp.
         rows.sort(key=lambda r: (_SEVERITIES.index(r["severity"])
                                  if r["severity"] in _SEVERITIES else len(_SEVERITIES),
                                  r["table"], r["timestamp"] or ""))
-        summary = self._summary(rows)
+        summary = self._summary(rows, self._coverage)
         html = _render(self.title, rows, summary)
         try:
             self.path.write_text(html, encoding="utf-8")
@@ -76,29 +123,80 @@ class HTMLHandler(AbstractOutputHandler):
     @staticmethod
     def _row(match: RuleMatch) -> dict[str, Any]:
         meta = match.meta or {}
+        module = str(meta.get("module") or "").lower()
+        if module == "files":
+            origin = "files"
+        elif module == "logs":
+            origin = "logs"
+        elif match.table:
+            origin = "db"
+        else:
+            origin = "logs"
         return {
             "rule_id": match.rule_id,
             "rule_type": match.rule_type,
             "rule_name": match.rule_name,
             "severity": (match.severity or "INFO").upper(),
-            "tags": match.tags,
-            "meta": meta,
-            "matched_data": match.matched_data,
+            "tags": _clip_value(match.tags),
+            "meta": _clip_value(meta),
+            "matched_data": _clip_value(match.matched_data),
             # The actual detected row (result of the locator query), when the
             # scanner captured it. Falls back to matched_data for file/log rules.
-            "row_data": meta.get("row_data"),
-            "row_pk": match.row_pk,
+            "row_data": _clip_value(meta.get("row_data")),
+            "row_pk": _clip_value(match.row_pk),
             "table": match.table,
             "timestamp": match.timestamp.isoformat() if match.timestamp else None,
+            "origin": origin,
         }
 
     @staticmethod
-    def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    def _summary(
+        rows: list[dict[str, Any]], coverage: dict[str, Any]
+    ) -> dict[str, Any]:
         by_severity = {sev: 0 for sev in _SEVERITIES}
+        by_origin = {"db": 0, "files": 0, "logs": 0}
+        by_type: dict[str, int] = {}
+        by_rule: dict[str, int] = {}
+        affected: dict[str, set[str]] = {"db": set(), "files": set(), "logs": set()}
         for row in rows:
             sev = row["severity"]
             by_severity[sev] = by_severity.get(sev, 0) + 1
-        return {"total": len(rows), "by_severity": by_severity}
+            origin = row.get("origin") or "logs"
+            by_origin[origin] = by_origin.get(origin, 0) + 1
+            rule_type = row.get("rule_type") or "UNKNOWN"
+            by_type[rule_type] = by_type.get(rule_type, 0) + 1
+            name = row.get("rule_name") or row.get("rule_id") or "unknown"
+            by_rule[name] = by_rule.get(name, 0) + 1
+            target = row.get("table") or (row.get("meta") or {}).get("file") or ""
+            if target:
+                affected[origin].add(str(target))
+
+        tables = coverage.get("tables") or {}
+        columns = sum(entry[1] for entry in tables.values())
+        db_rows = sum(entry[0] for entry in tables.values())
+        files = int(coverage.get("files") or 0)
+        file_bytes = int(coverage.get("file_bytes") or 0)
+        logs = int(coverage.get("logs") or 0)
+        duration = float(coverage.get("duration") or 0.0)
+        throughput = file_bytes / duration / 1_048_576 if duration and file_bytes else 0.0
+
+        return {
+            "total": len(rows),
+            "by_severity": by_severity,
+            "by_origin": by_origin,
+            "by_type": dict(sorted(by_type.items(), key=lambda kv: -kv[1])),
+            "top_rules": sorted(by_rule.items(), key=lambda kv: -kv[1])[:10],
+            "affected": {key: len(value) for key, value in affected.items()},
+            "tables": len(tables),
+            "columns": columns,
+            "db_rows": db_rows,
+            "files": files,
+            "file_bytes": file_bytes,
+            "logs": logs,
+            "duration": duration,
+            "throughput": throughput,
+            "errors": int(coverage.get("errors") or 0),
+        }
 
 
 # -- rendering helpers ------------------------------------------------------
@@ -106,6 +204,27 @@ class HTMLHandler(AbstractOutputHandler):
 
 def _esc(value: Any) -> str:
     return escape(str(value), quote=True)
+
+
+_VALUE_LIMIT = 4096
+
+
+def _clip(value: Any, limit: int) -> Any:
+    if isinstance(value, str) and len(value) > limit:
+        return value[:limit] + "…"
+    if isinstance(value, bytes) and len(value) > limit:
+        return value[:limit] + b"..."
+    return value
+
+
+def _clip_value(value: Any) -> Any:
+    """Bound what the report keeps in memory for a single finding.
+
+    Rows are capped to a handful of preview fields; oversized values (large
+    HTML posts, plugin source, base64 blobs) are truncated with an ellipsis.
+    """
+
+    return _clip(value, _VALUE_LIMIT)
 
 
 def _sql_ident(name: str) -> str:
@@ -221,7 +340,7 @@ def _finding_html(row: dict[str, Any]) -> str:
     )
 
     return f"""
-<article class="finding" data-sev="{_esc(sev)}">
+<article class="finding" data-sev="{_esc(sev)}" data-origin="{_esc(row['origin'])}">
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
@@ -239,6 +358,47 @@ def _finding_html(row: dict[str, Any]) -> str:
 </article>"""
 
 
+def _fmt_int(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return _esc(value)
+
+
+def _fmt_bytes(value: int) -> str:
+    size = float(value or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
+def _breakdown_table(
+    title: str,
+    items: list[tuple[str, int, int | None]],
+    first_header: str = "Source",
+) -> str:
+    has_targets = any(targets is not None for _name, _count, targets in items)
+    head = f"<tr><th>{_esc(first_header)}</th><th class='n'>Findings</th>"
+    if has_targets:
+        head += "<th class='n'>Affected</th>"
+    head += "</tr>"
+    body = "".join(
+        f"<tr><td>{_esc(name)}</td><td class='n'>{_fmt_int(count)}</td>"
+        + (
+            f"<td class='n'>{_fmt_int(targets)}</td>"
+            if has_targets and targets is not None
+            else ("<td class='n'>&mdash;</td>" if has_targets else "")
+        )
+        + "</tr>"
+        for name, count, targets in items
+    )
+    return f"<h2>{_esc(title)}</h2><table class='bt'>{head}{body}</table>"
+
+
 def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     sev_cards = "".join(
         f'<div class="card {_SEV_CLASS[sev]}"><div class="n">{summary["by_severity"][sev]}</div>'
@@ -250,12 +410,57 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
         f'<span class="badge b-{_SEV_CLASS[sev]}">{sev}</span></label>'
         for sev in _SEVERITIES
     )
+    origin_boxes = "".join(
+        f'<label><input type="checkbox" class="originbox" value="{o}" checked>'
+        f'<span class="badge">{o.upper()}</span></label>'
+        for o in ("db", "files", "logs")
+    )
     findings = "".join(_finding_html(r) for r in rows) or (
         '<p class="empty">No findings were produced by this scan.</p>'
     )
     title_html = escape(title)
     total = summary["total"]
     icon_b64 = base64.b64encode(ICON_SVG.encode("utf-8")).decode("ascii")
+    # The badge appears only on pseudonymized (.ai.*) reports: the wrapper sets
+    # meta._pseudonymized on every match it transforms, and only the wrapped
+    # handler's rows carry it.
+    pseudo_badge = (
+        '<div class="pseudo-badge" title="Report pseudonimizzato per invio a AI">'
+        f'<span class="pseudo-icon">{ICON_SVG}</span>'
+        "<span>Pseudonymized for AI submission</span></div>"
+        if any((row.get("meta") or {}).get("_pseudonymized") for row in rows)
+        else ""
+    )
+
+    items = summary["files"] + summary["tables"] + summary["logs"]
+    coverage_cards = "".join(
+        f'<div class="card cov"><div class="n">{_fmt_int(value)}</div>'
+        f'<div class="l">{label}</div></div>'
+        for value, label in (
+            (items, "Items scanned"),
+            (summary["files"], "Files"),
+            (summary["tables"], "Tables"),
+            (summary["columns"], "Table columns"),
+            (_fmt_bytes(summary["file_bytes"]), "Data scanned"),
+            (f'{summary["duration"]:.0f}s' if summary["duration"] else "&mdash;", "Duration"),
+        )
+    )
+    origin_cards = "".join(
+        f'<div class="ocard o-{key}">'
+        f'<div class="on">{_fmt_int(summary["by_origin"].get(key, 0))}</div>'
+        f'<div class="ol">{label}</div>'
+        f'<div class="oa">{_fmt_int(summary["affected"].get(key, 0))} affected</div></div>'
+        for key, label in (("db", "Database"), ("files", "Files"), ("logs", "Logs"))
+    )
+    type_table = _breakdown_table(
+        "Rule type",
+        [(name, count, None) for name, count in summary["by_type"].items()],
+        first_header="Rule type",
+    )
+    top_rules = "".join(
+        f'<li><span class="mono">{_esc(name)}</span><span class="trn">{count}</span></li>'
+        for name, count in summary["top_rules"]
+    ) or '<li class="ev-empty">No rules produced findings.</li>'
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -273,12 +478,21 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
   *{{box-sizing:border-box;}}
   body{{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
     background:var(--bg);color:var(--text);font-size:14px;line-height:1.45;}}
-  header{{padding:14px 24px;background:var(--panel);border-bottom:1px solid var(--border);
-    display:flex;align-items:center;gap:14px;}}
-  header .brand{{width:46px;height:46px;flex:0 0 auto;line-height:0;}}
-  header .brand svg{{width:100%;height:100%;display:block;}}
-  header h1{{font-size:18px;margin:0;font-weight:600;}}
-  header .gen{{color:var(--muted);font-size:12px;margin-top:3px;}}
+  header.hero{{padding:36px 24px 30px;text-align:center;border-bottom:1px solid var(--border);
+    background:radial-gradient(1200px 220px at 50% -40%,rgba(68,147,248,.35),transparent 70%),
+      linear-gradient(180deg,#141b24 0%,var(--panel) 100%);}}
+  header.hero .brand{{width:64px;height:64px;margin:0 auto 10px;line-height:0;
+    filter:drop-shadow(0 6px 18px rgba(68,147,248,.35));}}
+  header.hero .brand svg{{width:100%;height:100%;display:block;}}
+  header.hero .hero-title{{font-size:24px;font-weight:700;letter-spacing:.01em;}}
+  header.hero .hero-sub{{color:var(--muted);font-size:13px;margin-top:4px;}}
+  .pseudo-badge{{display:inline-flex;align-items:center;gap:6px;margin-top:14px;padding:4px 12px;
+    background:var(--panel-2);border:1px solid var(--border);border-radius:999px;font-size:11px;color:var(--muted);}}
+  .pseudo-icon{{width:16px;height:16px;flex:0 0 auto;opacity:0.7;line-height:0;}}
+  .pseudo-icon svg{{width:100%;height:100%;display:block;}}
+  header.hero .hero-stats{{display:flex;justify-content:center;gap:26px;flex-wrap:wrap;margin-top:16px;
+    color:var(--muted);font-size:13px;}}
+  header.hero .hero-stats b{{color:var(--text);font-size:16px;margin-right:5px;font-variant-numeric:tabular-nums;}}
   main{{padding:20px 24px 80px;max-width:1200px;margin:0 auto;}}
   .cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px;margin-bottom:18px;}}
   .card{{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px 16px;}}
@@ -286,6 +500,38 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
   .card .l{{color:var(--muted);font-size:12px;margin-top:6px;text-transform:uppercase;letter-spacing:.04em;}}
   .card.crit .n{{color:var(--critical);}} .card.high .n{{color:var(--high);}}
   .card.med .n{{color:var(--medium);}} .card.low .n{{color:var(--low);}} .card.info .n{{color:var(--info);}}
+  .card.cov .n{{font-size:22px;color:var(--text);}}
+  .impact{{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:0 0 18px;}}
+  .impact-col{{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px 16px;
+    min-width:0;overflow:hidden;}}
+  .origins{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}}
+  .ocard{{background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:10px;text-align:center;min-width:0;}}
+  .ocard .on{{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;}}
+  .ocard .ol{{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:2px;}}
+  .ocard .oa{{font-size:11px;color:var(--muted);margin-top:4px;}}
+  .ocard.o-db .on{{color:var(--accent);}} .ocard.o-files .on{{color:var(--medium);}}
+  .ocard.o-logs .on{{color:var(--info);}}
+  .glance{{background:linear-gradient(135deg,rgba(68,147,248,.10),rgba(34,211,238,.05));
+    border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin:0 0 18px;}}
+  .glance-title{{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);
+    font-weight:600;margin-bottom:10px;}}
+  .glance-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;}}
+  .glance-grid div{{display:flex;flex-direction:column;gap:2px;min-width:0;}}
+  .glance-grid b{{font-size:18px;font-variant-numeric:tabular-nums;color:var(--text);overflow-wrap:anywhere;}}
+  .glance-grid span{{font-size:12px;color:var(--muted);}}
+  .glance-note{{margin-top:12px;font-size:12px;color:var(--muted);}}
+  .impact-col h2{{font-size:12px;margin:0 0 8px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;font-weight:600;}}
+  .impact table.bt{{width:100%;border-collapse:collapse;font-size:13px;}}
+  .impact table.bt th{{text-align:left;color:var(--muted);font-weight:600;padding:4px 0;font-size:11px;
+    text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--border);}}
+  .impact table.bt td{{padding:5px 0;border-bottom:1px solid var(--border);}}
+  .impact table.bt tr:last-child td{{border-bottom:none;}}
+  .impact table.bt td.n{{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}}
+  .toprules{{margin:0;padding-left:20px;font-size:13px;}}
+  .toprules li{{margin:4px 0;display:flex;gap:12px;justify-content:space-between;align-items:flex-start;min-width:0;}}
+  .toprules .mono{{overflow-wrap:anywhere;word-break:break-word;min-width:0;flex:1;line-height:1.3;}}
+  .toprules .trn{{color:var(--muted);font-variant-numeric:tabular-nums;flex:0 0 auto;}}
+  .note{{margin-top:10px;color:var(--muted);font-size:12px;}}
   .filters{{position:sticky;top:0;z-index:5;background:var(--panel);border:1px solid var(--border);
     border-radius:8px;padding:14px 16px;margin-bottom:18px;display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;}}
   .filters .group{{display:flex;flex-direction:column;gap:6px;}}
@@ -345,11 +591,16 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
 </style>
 </head>
 <body>
-<header>
+<header class="hero">
   <div class="brand">{ICON_SVG}</div>
-  <div class="head-text">
-    <h1>{title_html}</h1>
-    <div class="gen">{total} finding(s) &middot; generated {escape(_now())}</div>
+  <div class="hero-title">{title_html}</div>
+  <div class="hero-sub">{total} finding(s) &middot; generated {escape(_now())}</div>
+  {pseudo_badge}
+  <div class="hero-stats">
+    <span><b>{total}</b> findings</span>
+    <span><b>{_fmt_int(summary["files"])}</b> files</span>
+    <span><b>{_fmt_int(summary["tables"])}</b> tables</span>
+    <span><b>{_fmt_bytes(summary["file_bytes"])}</b> scanned</span>
   </div>
 </header>
 <main>
@@ -357,10 +608,46 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
     <div class="card"><div class="n">{total}</div><div class="l">Total findings</div></div>
     {sev_cards}
   </section>
+
+  <section class="cards">
+    {coverage_cards}
+  </section>
+
+  <section class="glance">
+    <div class="glance-title">Scan at a glance</div>
+    <div class="glance-grid">
+      <div><b>{_fmt_int(summary["db_rows"])}</b><span>database rows</span></div>
+      <div><b>{_fmt_int(summary["tables"])}</b><span>tables</span></div>
+      <div><b>{_fmt_int(summary["columns"])}</b><span>columns inspected</span></div>
+      <div><b>{_fmt_bytes(summary["file_bytes"])}</b><span>files scanned</span></div>
+      <div><b>{summary["throughput"]:.1f} MB/s</b><span>file throughput</span></div>
+      <div><b>{summary["duration"]:.0f}s</b><span>file stage</span></div>
+    </div>
+    <div class="glance-note">
+      Database, files and logs run concurrently; {_fmt_int(summary["errors"])} scan error(s).
+    </div>
+  </section>
+
+  <section class="impact">
+    <div class="impact-col">
+      <h2>Findings by origin</h2>
+      <div class="origins">{origin_cards}</div>
+    </div>
+    <div class="impact-col">{type_table}</div>
+    <div class="impact-col">
+      <h2>Top rules</h2>
+      <ol class="toprules">{top_rules}</ol>
+    </div>
+  </section>
+
   <section class="filters">
     <div class="group">
       <label>Severity</label>
       <div class="sev-toggles">{sev_boxes}</div>
+    </div>
+    <div class="group">
+      <label>Origin</label>
+      <div class="sev-toggles">{origin_boxes}</div>
     </div>
     <div class="group">
       <label>Panels</label>
@@ -381,14 +668,17 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
   "use strict";
   var arts = Array.prototype.slice.call(document.querySelectorAll('.finding'));
   var boxes = Array.prototype.slice.call(document.querySelectorAll('.sevbox'));
+  var originBoxes = Array.prototype.slice.call(document.querySelectorAll('.originbox'));
   var count = document.getElementById('count');
   var empty = document.getElementById('empty');
   function apply(){{
     var n = 0;
     var sev = {{}};
+    var origins = {{}};
     boxes.forEach(function(b){{ sev[b.value] = b.checked; }});
+    originBoxes.forEach(function(b){{ origins[b.value] = b.checked; }});
     arts.forEach(function(a){{
-      var ok = (sev[a.getAttribute('data-sev')] !== false);
+      var ok = (sev[a.getAttribute('data-sev')] !== false) && (origins[a.getAttribute('data-origin')] !== false);
       a.style.display = ok ? '' : 'none';
       if (ok) n++;
     }});
@@ -396,6 +686,7 @@ def _render(title: str, rows: list[dict[str, Any]], summary: dict[str, Any]) -> 
     empty.hidden = n !== 0;
   }}
   boxes.forEach(function(b){{ b.addEventListener('change', apply); }});
+  originBoxes.forEach(function(b){{ b.addEventListener('change', apply); }});
   function setAll(open){{
     Array.prototype.forEach.call(document.querySelectorAll('.finding details'), function(d){{ d.open = open; }});
   }}

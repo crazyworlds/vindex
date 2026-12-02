@@ -20,6 +20,24 @@ class MySQLConnection(AbstractConnection):
     async def close(self) -> None:
         self._conn.close()
 
+    async def execute(self, sql: str, params: list[Any] | None = None) -> int:
+        normalized = sql.replace("?", "%s")
+        async with self._conn.cursor() as cursor:
+            await cursor.execute(normalized, params or [])
+            return cursor.rowcount
+
+    async def fetch_one(
+        self, sql: str, params: list[Any] | None = None
+    ) -> dict[str, Any] | None:
+        normalized = sql.replace("?", "%s")
+        async with self._conn.cursor() as cursor:
+            await cursor.execute(normalized, params or [])
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            names = [description[0] for description in cursor.description or []]
+            return dict(zip(names, row, strict=False))
+
 
 class MySQLDatabase(AbstractDatabase):
     """MySQL/MariaDB support through asyncmy.

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import os
+import re
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -14,15 +17,17 @@ from vindex import __version__
 from vindex.branding import print_banner
 from vindex.checkpoint.store import CheckpointStore
 from vindex.config import OutputHandlerConfig, load_config
+from vindex.core.cleaner import Cleaner
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
 from vindex.ioc.feeds import FEEDS, KEYLESS_FEEDS, update_feed
+from vindex.models import RuleMatch, ScanResult
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
 from vindex.rules.updater import RuleUpdater
-from vindex.rules.yara_engine import YaraEngine
+from vindex.rules.yara_engine import DEFAULT_EXTERNALS, YaraEngine
 from vindex.scenarios import ScenarioLoader, validate_query
 from vindex.updater import UpdateRunner
 
@@ -102,6 +107,16 @@ def scan(
     no_cache: Annotated[
         bool, typer.Option("--no-cache", help="Ignore the compiled-rule cache")
     ] = False,
+    ai_report: Annotated[
+        bool | None,
+        typer.Option(
+            "--ai-report/--no-ai-report",
+            help="Enable/disable pseudonymized AI report (dual .ai.* output)",
+        ),
+    ] = None,
+    ai_suffix: Annotated[
+        str | None, typer.Option("--ai-suffix", help="Suffix for AI-targeted files (default: .ai)")
+    ] = None,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Show the plan without scanning")
     ] = False,
@@ -110,6 +125,10 @@ def scan(
 
     async def _scan() -> None:
         settings = load_config(config)
+        if ai_report is not None:
+            settings.pseudonymization.enabled = ai_report
+        if ai_suffix:
+            settings.pseudonymization.ai_suffix = ai_suffix
         if modules:
             settings.scan.modules = [
                 module.strip() for module in modules.split(",") if module.strip()
@@ -192,6 +211,84 @@ def scan(
     _run_async(_scan())
 
 
+_PSEUDO_TOKEN_RE = re.compile(r"[A-Za-z0-9_@.\-:/]+")
+_FUZZY_CUTOFF = 0.9
+_FUZZY_MIN_LEN = 6
+
+
+def _decode_exact(text: str, pairs: list[tuple[str, str]]) -> str:
+    """Replace exact pseudonym tokens with originals, longest token first."""
+
+    for pseudo, original in sorted(pairs, key=lambda pair: -len(pair[0])):
+        if pseudo and pseudo in text:
+            text = text.replace(pseudo, original)
+    return text
+
+
+def _decode_fuzzy(text: str, pairs: list[tuple[str, str]]) -> str:
+    """Best-effort restore of LLM-mutated tokens (casing/punctuation drift)."""
+
+    pseudo_map = {pseudo: original for pseudo, original in pairs if pseudo}
+    if not pseudo_map:
+        return text
+    # Case-insensitive candidate map: an LLM frequently upper/lowercases tokens.
+    lowered_map = {pseudo.lower(): pseudo for pseudo in pseudo_map}
+    pseudos = list(pseudo_map)
+
+    def _restore(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token in pseudo_map:
+            return pseudo_map[token]
+        lowered = token.lower()
+        if lowered in lowered_map:
+            return pseudo_map[lowered_map[lowered]]
+        if len(token) < _FUZZY_MIN_LEN:
+            return token
+        close = difflib.get_close_matches(lowered, list(lowered_map), n=1, cutoff=_FUZZY_CUTOFF)
+        return pseudo_map[lowered_map[close[0]]] if close else token
+
+    return _PSEUDO_TOKEN_RE.sub(_restore, text)
+
+
+@app.command()
+def ai_decode(
+    mapping: Annotated[str, typer.Option("--mapping", help="SQLite mapping DB")],
+    input: Annotated[str, typer.Option("--input", help="LLM response file (JSON/JSONL/text)")],
+    output: Annotated[
+        str | None, typer.Option("--output", help="Decoded output path (default: stdout)")
+    ] = None,
+    fuzzy: Annotated[
+        bool, typer.Option("--fuzzy/--no-fuzzy", help="Tolerate LLM-mutated tokens")
+    ] = True,
+) -> None:
+    """Restore original values in an AI response using a scan's mapping DB."""
+
+    from vindex.pseudo import MappingStore
+
+    mapping_path = Path(mapping).expanduser()
+    if not mapping_path.exists():
+        console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+        raise typer.Exit(code=1)
+
+    store = MappingStore.from_path(mapping_path)
+    try:
+        pairs = store.pairs()
+        text = Path(input).expanduser().read_text(encoding="utf-8")
+        decoded = _decode_exact(text, pairs)
+        if fuzzy:
+            decoded = _decode_fuzzy(decoded, pairs)
+    finally:
+        store.close()
+
+    if output:
+        Path(output).expanduser().write_text(decoded, encoding="utf-8")
+        console.print(
+            f"[green]Decoded[/green] {len(pairs)} mapping(s) -> {output}"
+        )
+    else:
+        console.print(decoded)
+
+
 @app.command()
 def init_config(
     out: Annotated[str, typer.Option("--out", "-o", help="Output config path")] = "config.yaml",
@@ -210,7 +307,7 @@ def init_config(
 def test_rules(
     rules_dir: Annotated[
         str, typer.Option("--rules-dir", help="Rules directory to validate")
-    ] = "rules",
+    ] = "intel",
 ) -> None:
     """Validate rule syntax without scanning."""
 
@@ -239,7 +336,11 @@ def test_rules(
         python = PythonEngine()
 
         for path in sorted(base.rglob("*.yar")) + sorted(base.rglob("*.yara")):
-            check("yara", path, lambda p: yara.compile(str(p)))
+            check(
+                "yara",
+                path,
+                lambda p: yara.compile(filepath=str(p), externals=DEFAULT_EXTERNALS),
+            )
         for path in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):
             check("sigma", path, lambda p: sigma.compile(str(p)))
         for path in sorted(base.rglob("*.json")):
@@ -297,10 +398,10 @@ def update_rules(
     ] = "all",
     yara_dest: Annotated[
         str, typer.Option("--yara-dest", help="YARA destination directory")
-    ] = "rules/yara",
+    ] = "rules/external/yara",
     sigma_dest: Annotated[
         str, typer.Option("--sigma-dest", help="Sigma destination directory")
-    ] = "rules/sigma",
+    ] = "rules/external/sigma",
     yara_url: Annotated[
         str | None, typer.Option("--yara-url", help="Override YARA archive URL")
     ] = None,
@@ -308,7 +409,11 @@ def update_rules(
         str | None, typer.Option("--sigma-url", help="Override Sigma archive URL")
     ] = None,
 ) -> None:
-    """Download the official YARA and Sigma rule sets from upstream repositories."""
+    """Download the official YARA and Sigma rule sets from upstream repositories.
+
+    This command updates rule files only. Use ``vindex update-all`` to also
+    refresh the public IOC feeds and the extra intel sources.
+    """
 
     kind = kind.lower()
     if kind not in ("yara", "sigma", "all"):
@@ -377,24 +482,13 @@ def scenarios(
         raise typer.Exit(code=1)
 
 
-@app.command()
-def update(
-    config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
-    ] = None,
-    only: Annotated[
-        str,
-        typer.Option("--only", help="What to update: base, sources, feeds, emergency or all"),
-    ] = "all",
-    abusech_key: Annotated[
-        str | None,
-        typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
-    ] = None,
-    list_sources: Annotated[
-        bool, typer.Option("--list", help="Show configured sources and feeds")
-    ] = False,
+def _perform_update(
+    config: str | None,
+    only: str,
+    abusech_key: str | None,
+    list_sources: bool,
 ) -> None:
-    """Update base rule sets, extra repositories and IOC feeds in one run."""
+    """Shared implementation for ``update`` and ``update-all``."""
 
     try:
         settings = load_config(config)
@@ -415,6 +509,7 @@ def update(
             f"yara={update_config.yara_dest}"
         )
         console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
+        console.print(f"[bold]IOC dir[/bold] {update_config.ioc_dir}")
         console.print(f"[bold]feeds[/bold] {', '.join(update_config.feeds) or '(none)'}")
         runner = UpdateRunner(settings)
         for source in runner.sources():
@@ -426,9 +521,12 @@ def update(
 
     results = UpdateRunner(settings).run(only=only, auth_key=abusech_key)
     failures = 0
+    indicators = 0
     for result in results:
         if result.ok:
             detail = f"{result.count} item(s)" if result.count else "done"
+            if result.kind in ("ioc", "feed"):
+                indicators += result.count
             console.print(
                 f"[green]{result.name}[/green] ({result.kind}): {detail} → {result.path}"
             )
@@ -436,9 +534,55 @@ def update(
             failures += 1
             console.print(f"[yellow]skip[/yellow] {result.name}: {result.error}")
 
+    if results:
+        console.print(
+            f"[bold]IOC indicators loaded:[/bold] {indicators} → "
+            f"{settings.update.ioc_dir}"
+        )
+
     if results and failures == len(results):
         console.print("[red]Nothing could be updated.[/red]")
         raise typer.Exit(code=1)
+
+
+@app.command()
+def update(
+    config: Annotated[
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+    ] = None,
+    only: Annotated[
+        str,
+        typer.Option("--only", help="What to update: base, sources, feeds, emergency or all"),
+    ] = "all",
+    abusech_key: Annotated[
+        str | None,
+        typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
+    ] = None,
+    list_sources: Annotated[
+        bool, typer.Option("--list", help="Show configured sources and feeds")
+    ] = False,
+) -> None:
+    """Update base rule sets, extra repositories and IOC feeds in one run."""
+
+    _perform_update(config, only, abusech_key, list_sources)
+
+
+@app.command("update-all")
+def update_all(
+    config: Annotated[
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+    ] = None,
+    abusech_key: Annotated[
+        str | None,
+        typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
+    ] = None,
+    list_sources: Annotated[
+        bool, typer.Option("--list", help="Show configured sources and feeds")
+    ] = False,
+) -> None:
+    """Update everything: YARA/Sigma rules, extra sources and IOC feeds."""
+
+    _perform_update(config, "all", abusech_key, list_sources)
 
 
 @app.command()
@@ -448,7 +592,7 @@ def update_iocs(
     ] = "all",
     dest: Annotated[
         str, typer.Option("--dest", help="Destination directory for normalized CSV files")
-    ] = "iocs/feeds",
+    ] = "rules/external/iocs",
     abusech_key: Annotated[
         str | None,
         typer.Option("--abusech-key", help="abuse.ch Auth-Key (or ABUSECH_AUTH_KEY)"),
@@ -532,6 +676,156 @@ def list_scans(
             f"offset={row['last_offset']}  rows={row['rows_processed']}  "
             f"updated={row['updated_at']}"
         )
+
+
+@app.command()
+def clean(
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    results: Annotated[
+        str | None,
+        typer.Option("--results", "-r", help="Path to scan results JSONL file"),
+    ] = None,
+    scan_id: Annotated[
+        str | None, typer.Option("--scan-id", help="Scan ID to clean (uses latest results)")
+    ] = None,
+    action: Annotated[
+        str,
+        typer.Option(
+            "--action",
+            "-a",
+            help="Default action for matches: quarantine, delete, restore, ignore",
+        ),
+    ] = "quarantine",
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Show plan without executing")
+    ] = False,
+    auto_yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Auto-confirm without prompting")
+    ] = False,
+    list_quarantine: Annotated[
+        bool, typer.Option("--list", help="List quarantined items")
+    ] = False,
+    cleanup_quarantine: Annotated[
+        bool, typer.Option("--cleanup-quarantine", help="Remove old quarantine entries")
+    ] = False,
+    retention_days: Annotated[
+        int | None, typer.Option("--retention-days", help="Days to retain quarantine")
+    ] = None,
+    skip_backup: Annotated[
+        bool, typer.Option("--skip-backup", help="Skip DFIR backup (not recommended)")
+    ] = False,
+) -> None:
+    """Eradication and recovery: quarantine, delete, or restore matched items."""
+
+    async def _clean() -> None:
+        settings = load_config(config)
+
+        # Override clean settings from CLI
+        if action:
+            settings.clean.default_action = action
+        if dry_run:
+            settings.clean.dry_run = True
+        if retention_days is not None:
+            settings.clean.quarantine_retention_days = retention_days
+        if skip_backup:
+            settings.clean.skip_backup = True
+
+        cleaner = Cleaner(settings)
+
+        # List quarantine
+        if list_quarantine:
+            items = cleaner.list_quarantine(scan_id)
+            if not items:
+                console.print("[yellow]No quarantined items found[/yellow]")
+                return
+            console.print(f"\n[bold]Quarantined items ({len(items)})[/bold]:")
+            for item in items:
+                restored = " (restored)" if item["restored_at"] else ""
+                console.print(
+                    f"  {item['quarantined_at']}  {item['original_path']}  "
+                    f"rule={item['match_rule_id']}  severity={item['match_severity']}{restored}"
+                )
+            return
+
+        # Cleanup old quarantine
+        if cleanup_quarantine:
+            removed = cleaner.cleanup_quarantine(retention_days)
+            console.print(f"[green]Removed {removed} old quarantine entries[/green]")
+            return
+
+        # Need scan results to build plan
+        if not results and not scan_id:
+            console.print("[red]Either --results or --scan-id is required[/red]")
+            raise typer.Exit(code=2)
+
+        # Load scan results
+        scan_results: list[ScanResult] = []
+        if results:
+            import json
+            from datetime import UTC, datetime
+
+            with open(results, "r", encoding="utf-8") as f:
+                for line in f:
+                    data = json.loads(line)
+                    # JSONLHandler writes matches directly, not wrapped in type
+                    match = RuleMatch(
+                        rule_id=data["rule_id"],
+                        rule_type=data["rule_type"],
+                        rule_name=data["rule_name"],
+                        severity=data["severity"],
+                        tags=data.get("tags", []),
+                        meta=data.get("meta", {}),
+                        matched_data=data.get("matched_data", {}),
+                        row_pk=data.get("row_pk"),
+                        row_index=data.get("row_index"),
+                        table=data.get("table", ""),
+                        timestamp=datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00"))
+                        if data.get("timestamp")
+                        else datetime.now(UTC),
+                    )
+                    # Find or create ScanResult
+                    schema = match.meta.get("schema")
+                    existing = next(
+                        (r for r in scan_results if r.table == match.table and r.schema == schema),
+                        None,
+                    )
+                    if existing is None:
+                        existing = ScanResult(table=match.table, schema=schema, rows_scanned=0)
+                        scan_results.append(existing)
+                    existing.matches.append(match)
+
+        if not scan_results:
+            console.print("[yellow]No matches found in results[/yellow]")
+            return
+
+        # Build and execute plan
+        plan = cleaner.create_plan(scan_results, scan_id or f"clean_{int(time.time())}")
+        if not plan.actions:
+            console.print("[yellow]No actions planned[/yellow]")
+            return
+
+        # Connect to database if any DB actions are planned
+        has_db_actions = any(a.target_type == "db_row" for a in plan.actions)
+        if has_db_actions:
+            await cleaner.connect_db()
+
+        try:
+            executed_plan = await cleaner.execute_plan(plan, confirm=not auto_yes, auto_confirm=auto_yes)
+        finally:
+            await cleaner.close_db()
+
+        # Summary
+        done = sum(1 for a in executed_plan.actions if a.status == "done")
+        failed = sum(1 for a in executed_plan.actions if a.status == "failed")
+        skipped = sum(1 for a in executed_plan.actions if a.status == "skipped")
+
+        console.print(f"\n[bold]Cleanup complete[/bold]: {done} done, {failed} failed, {skipped} skipped")
+        if failed:
+            for a in executed_plan.actions:
+                if a.status == "failed":
+                    console.print(f"  [red]FAILED[/red] {a.description}: {a.error}")
+
+    _run_async(_clean())
 
 
 if __name__ == "__main__":

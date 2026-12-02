@@ -32,11 +32,15 @@ firebase-debug.log
 
 # Local scan outputs and downloaded feeds/rules
 results/
+report.html
 *.log
-iocs/feeds/
-rules/sigma/
-rules/yara/
-rules/extra/
+
+# Local config with credentials (do not commit)
+config.yaml
+config.test.yaml
+.env
+# Everything downloaded by `vindex update-all` lives in rules/external/.
+/rules/external/
 
 # Local agent / editor configuration (machine-specific)
 AGENTS.md

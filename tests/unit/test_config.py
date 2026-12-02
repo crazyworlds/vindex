@@ -63,3 +63,16 @@ def test_defaults_are_usable():
     assert settings.scan.batch_size == 10_000
     assert settings.rules.sigma_mode == "sql"
     assert settings.scan.tables == ["*"]
+
+
+def test_yara_db_full_reuses_file_rule_dirs():
+    from vindex.config import RulesConfig
+
+    full = RulesConfig(yara_dirs=["a"], yara_db_dirs=["b"])
+    assert full.effective_yara_db_dirs == ["a"]  # full set is the default
+
+    subset = RulesConfig(yara_dirs=["a"], yara_db_dirs=["b"], yara_db_full=False)
+    assert subset.effective_yara_db_dirs == ["b"]
+
+    off = RulesConfig(yara_dirs=["a"], yara_db_dirs=[], yara_db_full=False)
+    assert off.effective_yara_db_dirs == []

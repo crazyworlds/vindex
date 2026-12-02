@@ -65,3 +65,9 @@ class ScanResult:
     rows_scanned: int
     matches: list[RuleMatch] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Coverage counters, used by the HTML report to show what was scanned and
+    # how much work each module did. They default to zero for callers that do
+    # not track them (tests, custom scanners).
+    columns_scanned: int = 0
+    bytes_scanned: int = 0
+    duration: float = 0.0

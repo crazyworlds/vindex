@@ -5,19 +5,106 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Iterator
+from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from vindex.config import VindexSettings
 from vindex.core.paths import expand_paths
 from vindex.exceptions import VindexError
 from vindex.ioc.matcher import IOCMatcher
 from vindex.models import RuleMatch, ScanResult
-from vindex.rules.yara_engine import YaraCompiledRule
+from vindex.rules.yara_engine import YaraCompiledRule, detect_filetype
 
 _CHUNK = 1_048_576
 _OVERLAP = 512
 _SEVERITIES = {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
 _HASH_TYPES = ("hash_md5", "hash_sha1", "hash_sha256")
+# YARA families that only make sense on executables (packer signatures, crypto
+# constants, anti-VM tricks). Running them on photos, documents and backups
+# produces structural false positives such as ``CRC32_poly_Constant`` on JPEGs.
+_BINARY_ONLY_YARA_DIRS = ("/packers/", "/crypto/", "/antidebug_antivm/")
+# Rules that also arrive through ``include`` from a bundle file, so pruning the
+# defining file is not enough: the hit is reported against the including file.
+# WarpStrings is a 4-byte string ("wyle") matched by JPEGs; Warp is its roll-up.
+_BINARY_ONLY_RULE_NAMES = {"Warp", "WarpStrings"}
+_EXECUTABLE_SUFFIXES = {
+    ".exe",
+    ".dll",
+    ".sys",
+    ".scr",
+    ".drv",
+    ".ocx",
+    ".cpl",
+    ".so",
+    ".elf",
+    ".bin",
+    ".com",
+}
+# Files read ahead of the matching stage; bounds resident memory (~64 MB).
+_READ_AHEAD = 64
+
+
+def _is_binary(data: bytes) -> bool:
+    """Heuristic: should this file be treated as opaque binary content?"""
+
+    sample = data[:8192]
+    if not sample:
+        return False
+    if b"\x00" in sample:
+        return True
+    # Image/archive/executable magic: definitely not text even without NULs.
+    return detect_filetype(sample) != ""
+
+
+def _is_executable(path: Path, data: bytes) -> bool:
+    if detect_filetype(data[:4096]) in {"ELF", "EXE"}:
+        return True
+    return path.suffix.lower() in _EXECUTABLE_SUFFIXES
+
+
+def _printable_strings(data: bytes, min_length: int = 4) -> Iterator[str]:
+    """Yield printable ASCII/UTF-8 runs from binary data (``strings`` style).
+
+    Used for IOC matching in executables, where domain and URL indicators live
+    in resources and config blobs. The total output is capped so a huge binary
+    cannot turn into an equally huge Python string.
+    """
+
+    limit = 8 * 1024 * 1024
+    produced = 0
+    start: int | None = None
+    for index, byte in enumerate(data):
+        printable = 0x20 <= byte < 0x7F or byte in (0x09, 0x0A, 0x0D)
+        if printable:
+            if start is None:
+                start = index
+            continue
+        if start is not None and index - start >= min_length:
+            chunk = data[start:index]
+            produced += len(chunk)
+            if produced > limit:
+                return
+            yield chunk.decode("utf-8", errors="ignore")
+        start = None
+    if start is not None and len(data) - start >= min_length:
+        chunk = data[start:]
+        if produced + len(chunk) <= limit:
+            yield chunk.decode("utf-8", errors="ignore")
+
+
+class ErrorMatch:
+    """Carries a per-file error through the worker results."""
+
+    __slots__ = ("error",)
+
+    def __init__(self, error: str) -> None:
+        self.error = error
+
+
+def _file_chunks(paths: list[Path], size: int) -> Iterator[list[Path]]:
+    for index in range(0, len(paths), size):
+        yield paths[index : index + size]
 
 
 class FileScanner:
@@ -33,14 +120,70 @@ class FileScanner:
         self.yara_rules = yara_rules
         self.ioc_matcher = ioc_matcher
         self.config = settings.files
+        self._pool: ThreadPoolExecutor | None = None
+        self._executor: Executor | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # Per-scan telemetry, printed for performance tuning.
+        self.stats: dict[str, float] = {
+            "enumerate": 0.0,
+            "read": 0.0,
+            "hash": 0.0,
+            "yara": 0.0,
+            "ioc": 0.0,
+            "bytes": 0.0,
+        }
 
-    async def scan(self) -> list[ScanResult]:
+    # -- lifecycle ----------------------------------------------------------
+
+    def _runner(self) -> Executor:
+        """Dedicated YARA pool, so matching never queues behind asyncio I/O."""
+
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(
+                max_workers=max(1, self.settings.scan.max_workers),
+                thread_name_prefix="vindex-yara",
+            )
+        return self._pool
+
+    async def _call(self, func: Any, *args: Any) -> Any:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._loop = loop
+            self._executor = None
+        if self._executor is None:
+            self._executor = self._runner()
+        return await loop.run_in_executor(self._executor, func, *args)
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+            self._pool = None
+        self._executor = None
+        self._loop = None
+
+    # -- scan ---------------------------------------------------------------
+
+    async def scan(self, on_chunk: Any | None = None) -> ScanResult:
+        """Scan every configured path with a staged pipeline.
+
+        1. enumerate the targets (fast, on the event loop);
+        2. read a bounded window of files sequentially (I/O);
+        3. hash, run YARA and match IOCs in a dedicated thread pool of
+           ``scan.max_workers`` threads (CPU), newest first so the slowest
+           files do not serialize the tail;
+        4. hand each completed chunk to ``on_chunk`` so outputs stay live and
+           memory does not grow with the size of the scan.
+        """
+
+        import time
+
         if not self.config.paths:
             raise VindexError(
                 "The files module is enabled but files.paths is empty. "
                 "Set files.paths or use --files PATH."
             )
 
+        started = time.perf_counter()
         paths = list(
             expand_paths(
                 self.config.paths,
@@ -48,64 +191,104 @@ class FileScanner:
                 follow_symlinks=self.config.follow_symlinks,
             )
         )
-        semaphore = asyncio.Semaphore(max(1, self.settings.scan.max_workers))
+        self.stats["enumerate"] = time.perf_counter() - started
+        workers = max(1, self.settings.scan.max_workers)
 
-        async def _one(path: Path) -> tuple[list[RuleMatch], str | None]:
-            async with semaphore:
-                return await asyncio.to_thread(self._scan_file, path)
+        result = ScanResult(table="files", schema=None, rows_scanned=len(paths))
+        for chunk in _file_chunks(paths, workers * 4):
+            started = time.perf_counter()
+            prepared = [self._prepare(path) for path in chunk]
+            self.stats["read"] += time.perf_counter() - started
+            sizes = [len(data) for _, data, _ in prepared if data]
+            for size in sizes:
+                self.stats["bytes"] += size
+            prepared.sort(key=lambda item: -(len(item[1]) if item[1] else 0))
 
-        raw = await asyncio.gather(*(_one(path) for path in paths))
-        matches: list[RuleMatch] = []
-        errors: list[str] = []
-        for found, error in raw:
-            matches.extend(found)
-            if error:
-                errors.append(error)
-
-        return [
-            ScanResult(
-                table="files",
-                schema=None,
-                rows_scanned=len(paths),
-                matches=matches,
-                errors=errors,
+            chunk_results = await asyncio.gather(
+                *(self._match_stage(stage) for stage in prepared)
             )
-        ]
+            for item in chunk_results:
+                if isinstance(item, ErrorMatch):
+                    result.errors.append(item.error)
+                else:
+                    result.matches.extend(item)
+            if on_chunk is not None:
+                await on_chunk(chunk_results)
+        return result
 
     # -- per file -----------------------------------------------------------
 
-    def _scan_file(self, path: Path) -> tuple[list[RuleMatch], str | None]:
+    def _prepare(self, path: Path) -> tuple[Path, bytes | None, str | None]:
+        """Read a file (I/O stage) and return ``(path, data, error)``."""
+
         try:
             stat = path.stat()
             if self.config.max_file_size and stat.st_size > self.config.max_file_size:
-                return [], None
-            data = path.read_bytes()
+                return path, None, None
+            return path, path.read_bytes(), None
         except OSError as exc:
-            return [], f"{path}: {exc}"
+            return path, None, f"{path}: {exc}"
 
+    async def _match_stage(self, stage: tuple[Path, bytes | None, str | None]) -> Any:
+        """Run the CPU stage (hash + YARA + IOC) for one file in a thread."""
+
+        path, data, error = stage
+        if error is not None:
+            return ErrorMatch(error)
+        if data is None:
+            return []
+        return await self._call(self._match_file, path, data)
+
+    def _match_file(self, path: Path, data: bytes) -> list[RuleMatch]:
+        import time
+
+        started = time.perf_counter()
         sha256 = hashlib.sha256(data).hexdigest()
         md5 = hashlib.md5(data).hexdigest()
         sha1 = hashlib.sha1(data).hexdigest()
+        self.stats["hash"] += time.perf_counter() - started
         matches: list[RuleMatch] = []
 
+        started = time.perf_counter()
         if self.yara_rules:
             matches.extend(self._match_yara(path, data, sha256))
+        self.stats["yara"] += time.perf_counter() - started
+        started = time.perf_counter()
         if self.ioc_matcher is not None:
-            matches.extend(
-                self._match_iocs(path, data, sha256, md5, sha1)
-            )
-        return matches, None
+            matches.extend(self._match_iocs(path, data, sha256, md5, sha1))
+        self.stats["ioc"] += time.perf_counter() - started
+        return matches
 
     def _match_yara(
         self, path: Path, data: bytes, sha256: str
     ) -> list[RuleMatch]:
         matches: list[RuleMatch] = []
+        externals = {
+            "filepath": str(path),
+            "filename": path.name,
+            "extension": path.suffix.lstrip("."),
+            "filetype": detect_filetype(data),
+            "owner": "",
+        }
+        executable = _is_executable(path, data)
         for rule in self.yara_rules:
             try:
-                hits = rule.match(data)
+                hits = rule.match(
+                    data,
+                    externals=externals,
+                    fast=self.config.yara_fast,
+                    timeout=self.config.yara_timeout,
+                )
             except Exception:
                 continue
             for hit in hits:
+                rule_name = str(getattr(hit, "rule", "unknown"))
+                source = rule.source_for(hit).replace("\\", "/")
+                if not executable and (
+                    rule_name in _BINARY_ONLY_RULE_NAMES
+                    or any(marker in source for marker in _BINARY_ONLY_YARA_DIRS)
+                ):
+                    continue
                 tags = [str(tag) for tag in (getattr(hit, "tags", None) or [])]
                 severity = next(
                     (tag.upper() for tag in tags if tag.upper() in _SEVERITIES),
@@ -117,14 +300,15 @@ class FileScanner:
                 ][:20]
                 matches.append(
                     RuleMatch(
-                        rule_id=rule.rule_id,
+                        rule_id=rule.rule_id_for(hit),
                         rule_type="YARA",
-                        rule_name=str(getattr(hit, "rule", "unknown")),
+                        rule_name=rule_name,
                         severity=severity,
                         tags=tags,
                         meta={
                             "module": "files",
-                            "source": rule.source_path,
+                            "source": source,
+                            "namespace": getattr(hit, "namespace", ""),
                             "file": str(path),
                             "size": len(data),
                             "sha256": sha256,
@@ -175,7 +359,18 @@ class FileScanner:
             self._tag(match, path, sha256, "filename")
             matches.append(match)
 
-        text = data.decode("utf-8", errors="ignore")
+        # Domain/URL indicators are substring-based; running them over decoded
+        # binary data (JPEG, ZIP) matches random byte noise. Executables are the
+        # exception: extract printable strings and match those, which is how a
+        # C2 domain inside a PE/ELF config is found without hashing every byte
+        # sequence by accident.
+        if _is_binary(data):
+            if not _is_executable(path, data):
+                return matches
+            text = "\n".join(_printable_strings(data))
+        else:
+            text = data.decode("utf-8", errors="ignore")
+
         for chunk in _chunks(text):
             for match in self.ioc_matcher.match_row({"content": chunk}, ["content"]):
                 if match.rule_id in seen:
@@ -185,8 +380,7 @@ class FileScanner:
                 matches.append(match)
         return matches
 
-    @staticmethod
-    def _tag(match: RuleMatch, path: Path, sha256: str, where: str) -> None:
+    def _tag(self, match: RuleMatch, path: Path, sha256: str, where: str) -> None:
         match.table = str(path)
         match.row_pk = sha256
         match.meta["module"] = "files"

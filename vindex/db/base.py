@@ -15,6 +15,16 @@ class AbstractConnection(ABC):
     @abstractmethod
     async def close(self) -> None: ...
 
+    @abstractmethod
+    async def execute(self, sql: str, params: list[Any] | None = None) -> int:
+        """Execute a write query (INSERT/UPDATE/DELETE) and return affected row count."""
+
+    @abstractmethod
+    async def fetch_one(
+        self, sql: str, params: list[Any] | None = None
+    ) -> dict[str, Any] | None:
+        """Run a read query and return a single row as dictionary, or None."""
+
 
 class AbstractDatabase(ABC):
     """Vendor-specific database implementation."""

@@ -22,8 +22,20 @@ class RuleRegistry:
         return list(self._rules.keys())
 
 
-def discover_rule_files(dirs: list[str], extensions: tuple[str, ...]) -> list[Path]:
-    """Recursively discover rule files in the given directories."""
+def discover_rule_files(
+    dirs: list[str],
+    extensions: tuple[str, ...],
+    exclude: list[str] | None = None,
+) -> list[Path]:
+    """Recursively discover rule files in the given directories.
+
+    ``exclude`` accepts glob patterns matched against the path relative to the
+    scanned directory and against the file name, so companion files such as
+    ``utils/*.yar`` or ``*_index.yar`` can be skipped without hiding a whole
+    directory tree.
+    """
+
+    import fnmatch
 
     found: list[Path] = []
     for directory in dirs:
@@ -31,9 +43,24 @@ def discover_rule_files(dirs: list[str], extensions: tuple[str, ...]) -> list[Pa
         if not base.exists():
             continue
         if base.is_file():
-            if base.suffix.lower() in extensions:
-                found.append(base)
+            candidates = [base] if base.suffix.lower() in extensions else []
         else:
+            candidates = []
             for ext in extensions:
-                found.extend(base.rglob(f"*{ext}"))
+                candidates.extend(base.rglob(f"*{ext}"))
+
+        for path in candidates:
+            if exclude:
+                try:
+                    relative = path.relative_to(base).as_posix()
+                except ValueError:
+                    relative = path.name
+                if any(
+                    fnmatch.fnmatch(relative, pattern)
+                    or fnmatch.fnmatch(path.name, pattern)
+                    or fnmatch.fnmatch(path.as_posix(), pattern)
+                    for pattern in exclude
+                ):
+                    continue
+            found.append(path)
     return sorted(found)

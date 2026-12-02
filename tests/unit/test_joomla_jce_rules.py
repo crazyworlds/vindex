@@ -10,7 +10,7 @@ from vindex.db.base import RowBatch
 from vindex.models import RuleMatch
 from vindex.rules.sigma_engine import SigmaEngine
 
-RULES_DIR = Path(__file__).resolve().parents[2] / "packs" / "joomla"
+RULES_DIR = Path(__file__).resolve().parents[2] / "rules" / "internal" / "joomla"
 PYTHON_RULE = RULES_DIR / "jce_profile_php_upload.py"
 SIGMA_RULE = RULES_DIR / "jce_imported_profile.yml"
 

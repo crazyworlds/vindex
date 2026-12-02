@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -52,9 +53,11 @@ class RuleUpdater:
         try:
             if zipfile.is_zipfile(archive):
                 with zipfile.ZipFile(archive) as zf:
+                    _check_members(zf.namelist(), dest_dir)
                     zf.extractall(dest_dir)
             elif tarfile.is_tarfile(archive):
                 with tarfile.open(archive) as tf:
+                    _check_members(tf.getnames(), dest_dir)
                     tf.extractall(dest_dir)
             else:
                 raise RuleError(
@@ -70,41 +73,56 @@ class RuleUpdater:
         return dest_dir
 
     def update_yara(
-        self, source_url: str | None = None, dest_dir: str | Path = "rules/yara"
+        self, source_url: str | None = None, dest_dir: str | Path = "rules/external/yara"
     ) -> Path:
-        """Download official YARA rules into ``dest_dir``."""
+        """Download official YARA rules into ``dest_dir``.
+
+        The destination is replaced as a whole so re-running the update never
+        leaves stale or duplicated trees (for example a nested ``rules-master``
+        next to a previous extraction).
+        """
 
         url = source_url or self.DEFAULT_YARA_URL
         dest = Path(dest_dir).expanduser()
-        self.download_archive(url, dest)
-        self._flatten(dest)
+        with tempfile.TemporaryDirectory(prefix="vindex-yara-") as tmp:
+            staging = Path(tmp) / "rules"
+            staging.mkdir()
+            self.download_archive(url, staging)
+            self._flatten(staging)
+            _replace_directory(staging, dest)
         return dest
 
     def update_sigma(
-        self, source_url: str | None = None, dest_dir: str | Path = "rules/sigma"
+        self, source_url: str | None = None, dest_dir: str | Path = "rules/external/sigma"
     ) -> Path:
         """Download official Sigma rules into ``dest_dir``."""
 
         url = source_url or self.DEFAULT_SIGMA_URL
         dest = Path(dest_dir).expanduser()
-        self.download_archive(url, dest)
+        with tempfile.TemporaryDirectory(prefix="vindex-sigma-") as tmp:
+            staging = Path(tmp) / "sigma"
+            staging.mkdir()
+            self.download_archive(url, staging)
 
-        # SigmaHQ archive places rules under <repo>/rules/ and keeps the
-        # emerging-threats / threat-hunting sets next to it.
-        repo_root = dest / "sigma-master"
-        sigma_rules_dir = repo_root / "rules"
-        if sigma_rules_dir.exists():
-            for item in sigma_rules_dir.iterdir():
-                shutil.move(str(item), dest / item.name)
-        for name in ("rules-emerging-threats", "rules-threat-hunting"):
-            source = repo_root / name
-            if source.exists():
-                target = dest / name
-                if target.exists():
-                    shutil.rmtree(target)
-                shutil.move(str(source), str(target))
+            # SigmaHQ archive places rules under <repo>/rules/ and keeps the
+            # compliance/DFIR/emerging-threats/threat-hunting sets next to it.
+            repo_root = staging / "sigma-master"
+            sigma_rules_dir = repo_root / "rules"
+            if sigma_rules_dir.exists():
+                for item in sigma_rules_dir.iterdir():
+                    shutil.move(str(item), staging / item.name)
+            if repo_root.exists():
+                for item in repo_root.iterdir():
+                    if not item.is_dir() or not item.name.startswith("rules-"):
+                        continue
+                    target = staging / item.name
+                    if target.exists():
+                        shutil.rmtree(target)
+                    shutil.move(str(item), str(target))
+                shutil.rmtree(repo_root, ignore_errors=True)
 
-        self._flatten(dest)
+            self._flatten(staging)
+            _replace_directory(staging, dest)
         return dest
 
     def _flatten(self, dest: Path) -> None:
@@ -120,3 +138,23 @@ class RuleUpdater:
                 inner.rmdir()
             except OSError:
                 pass
+
+
+def _check_members(names: list[str], destination: Path) -> None:
+    """Reject absolute paths and ``..`` entries (zip-slip protection)."""
+
+    root = destination.resolve()
+    for name in names:
+        target = (destination / name).resolve()
+        if not target.is_relative_to(root):
+            raise RuleError(f"Archive member escapes the destination: {name}")
+
+
+def _replace_directory(source: Path, destination: Path) -> None:
+    """Replace ``destination`` with ``source`` in one step."""
+
+    destination = destination.expanduser()
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source), str(destination))

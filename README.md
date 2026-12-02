@@ -49,9 +49,9 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Databases | SQLite (built in), MySQL (asyncmy) and PostgreSQL (asyncpg) via optional extras |
 | Rule engines | YARA, Sigma (in-memory evaluation), JSON/YAML DSL, restricted Python |
 | IOCs | CSV, MISP JSON, STIX2 bundles; exact hashes, IP/CIDR in text, Aho-Corasick substring matching |
-| IOC feeds | `vindex update-iocs` pulls URLhaus, ThreatFox, TweetFeed, C2IntelFeeds, ET, Spamhaus, OpenPhish and normalises them |
-| Rule updates | `vindex update` refreshes the official *YARA-Rules* and *SigmaHQ* sets, standard APT/IOC sources and IOC feeds in one run |
-| Detection packs | `packs/` ships curated database post-exploitation rules (Joomla/JCE, WordPress, Drupal, Magento, PrestaShop, Moodle, phpMyAdmin, web logs, generic) |
+| IOC feeds | `vindex update-all` pulls URLhaus, ThreatFox, TweetFeed, C2IntelFeeds, ET, Spamhaus, OpenPhish and normalises them |
+| Rule updates | `vindex update-all` refreshes the official *YARA-Rules* and *SigmaHQ* sets, standard APT/IOC sources and IOC feeds in one run |
+| Detection packs | `rules/internal/` ships curated database post-exploitation rules (Joomla/JCE, WordPress, Drupal, Magento, PrestaShop, Moodle, phpMyAdmin, web logs, generic) |
 | Correlation | Read-only SQL scenarios join tables (recent WordPress/Joomla/Magento/PrestaShop/Moodle/Drupal admins), with custom inline or YAML hunts |
 | Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
@@ -145,8 +145,8 @@ console script.
 # 1. Generate a configuration file
 vindex init-config --out config.yaml
 
-# 2. Download the official rule sets (optional)
-vindex update-rules --kind all
+# 2. Download the official rule sets and IOC feeds
+vindex update-all
 
 # 3. Inspect what would be scanned
 vindex scan --config config.yaml --db-uri "sqlite:///target.db" --dry-run
@@ -168,13 +168,14 @@ scan:
   batch_size: 10000
 
 rules:
-  yara_dirs: ["rules/yara"]
-  sigma_dirs: ["rules/sigma"]
-  dsl_dirs: ["rules/dsl"]
-  python_dirs: ["rules/python"]
+  yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
+  yara_db_dirs: []
+  sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
+  dsl_dirs: ["rules/external/dsl"]
+  python_dirs: ["rules/external/python"]
 
 iocs:
-  dirs: ["iocs"]
+  dirs: ["rules/external/iocs"]
 
 output:
   handlers:
@@ -192,8 +193,9 @@ output:
 | `vindex scan` | Scan database contents, files and/or logs against rules and IOCs |
 | `vindex list-tables` | Show tables and columns of a database |
 | `vindex test-rules` | Validate rule syntax without scanning |
-| `vindex update-rules` | Download official YARA / Sigma rule sets |
-| `vindex update` | Update base rule sets, configured extra sources and IOC feeds |
+| `vindex update-rules` | Download official YARA / Sigma rule sets only |
+| `vindex update-all` | Update base rules, extra sources **and** IOC feeds in one run |
+| `vindex update` | Same as `update-all`, with `--only base\|sources\|feeds\|emergency` |
 | `vindex scenarios` | List correlation scenarios (`--check` validates their SQL) |
 | `vindex update-iocs` | Download and normalise public IOC feeds |
 | `vindex list-scans` | List or clear resumable checkpoints |
@@ -339,36 +341,36 @@ def rule(row: dict):
 
 ### Post-exploitation packs
 
-`packs/` contains a versioned, curated rule set for **database contents**. It
+`rules/internal/` contains a versioned, curated rule set for **database contents**. It
 covers what official host rules cannot see: rogue CMS configuration, injected
 content, stored web shells, credentials and attack artifacts.
 
 | Pack | Highlights |
 |---|---|
-| `packs/generic` | web shell markers, obfuscated JavaScript, SQL injection fragments, reverse shells, API/private keys (redacted) |
-| `packs/joomla` | CVE-2026-48907: vulnerable JCE versions, PHP-upload profiles, generated profile names, injected article content |
-| `packs/wordpress` | `siteurl`/`home` hijack, `default_role=administrator`, web shells in `active_plugins`, injected post content |
-| `packs/drupal` | injected body content and PHP input filter enabled |
-| `packs/magento`, `packs/prestashop`, `packs/moodle` | store URL and configuration hijack, script injection |
-| `packs/phpmyadmin` | `pma__history` SQL writing files or enabling server-side execution |
-| `packs/web-logs` | Log4Shell, traversal, SQLi, webshell probes and scanner user agents in log tables |
+| `rules/internal/generic` | web shell markers, obfuscated JavaScript, SQL injection fragments, reverse shells, API/private keys (redacted) |
+| `rules/internal/joomla` | CVE-2026-48907: vulnerable JCE versions, PHP-upload profiles, generated profile names, injected article content |
+| `rules/internal/wordpress` | `siteurl`/`home` hijack, `default_role=administrator`, web shells in `active_plugins`, injected post content |
+| `rules/internal/drupal` | injected body content and PHP input filter enabled |
+| `rules/internal/magento`, `rules/internal/prestashop`, `rules/internal/moodle` | store URL and configuration hijack, script injection |
+| `rules/internal/phpmyadmin` | `pma__history` SQL writing files or enabling server-side execution |
+| `rules/internal/web-logs` | Log4Shell, traversal, SQLi, webshell probes and scanner user agents in log tables |
 
 ```yaml
 scan:
   tables: ["*"]
 rules:
   sigma_dirs:
-    ["packs/generic", "packs/joomla", "packs/wordpress", "packs/drupal",
-     "packs/magento", "packs/prestashop", "packs/moodle", "packs/phpmyadmin",
-     "packs/web-logs"]
+    ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress", "rules/internal/drupal",
+     "rules/internal/magento", "rules/internal/prestashop", "rules/internal/moodle", "rules/internal/phpmyadmin",
+     "rules/internal/web-logs"]
   sigma_mode: memory
-  python_dirs: ["packs/generic", "packs/joomla", "packs/wordpress"]
+  python_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
 iocs:
-  dirs: ["iocs/feeds"]
+  dirs: ["rules/external/iocs"]
 ```
 
 Rules whose columns are missing from a table do not match, so a full database
-scan is safe. See `packs/README.md` for the full catalog, false-positive notes
+scan is safe. See `rules/internal/README.md` for the full catalog, false-positive notes
 and the interpretation guidance.
 
 ### File and log scanning
@@ -391,19 +393,19 @@ files:
 logs:
   paths: ["/var/log/nginx/*.log*"]
   format: auto
-  sigma_dirs: ["packs/web-logs"]
+  sigma_dirs: ["rules/internal/web-logs"]
 ```
 
 File scanning applies YARA, sha256/sha1/md5, filename and text IOCs. Log
 scanning parses Apache/Nginx combined, JSON, syslog, `key=value` or raw lines,
-evaluates Sigma rules (default `packs/web-logs`) and matches IOCs on every
+evaluates Sigma rules (default `rules/internal/web-logs`) and matches IOCs on every
 line, including IPv4/IPv6/CIDR indicators and `user_agent` entries.
 Findings include the path and, for logs, the line number. `.gz` logs are read
 transparently.
 
 ### Correlation scenarios
 
-`packs/scenarios/` contains read-only SQL joins for questions a per-row rule
+`rules/internal/scenarios/` contains read-only SQL joins for questions a per-row rule
 cannot answer, such as "which WordPress administrator was created in the last
 30 days?" (``wp_users`` joined with ``wp_usermeta``) or "which Joomla account is
 in Super Users?" (``users`` joined with ``user_usergroup_map``). Table aliases
@@ -414,7 +416,7 @@ prefix. Custom hunts can be inline in the configuration or dropped in
 ```yaml
 scenarios:
   enabled: true
-  dirs: ["packs/scenarios"]
+  dirs: ["rules/internal/scenarios"]
   inline:
     - name: Admin with external email
       severity: HIGH
@@ -434,8 +436,8 @@ used by the IOC loader:
 
 ```bash
 vindex update-iocs --list
-vindex update-iocs --feed all --dest iocs/feeds
-vindex update-iocs --feed tweetfeed,c2intel-ips,et-compromised --dest iocs/feeds
+vindex update-iocs --feed all --dest rules/external/iocs
+vindex update-iocs --feed tweetfeed,c2intel-ips,et-compromised --dest rules/external/iocs
 ```
 
 Keyless feeds: `tweetfeed`, `c2intel-domains`, `c2intel-ips`, `et-compromised`,
@@ -463,7 +465,7 @@ domain,evil-c2.com,feed-1,c2,CRITICAL,"{}"
 
 ```bash
 vindex update-rules --kind all
-vindex update-rules --kind yara  --yara-dest rules/yara
+vindex update-rules --kind yara  --yara-dest rules/external/yara
 vindex update-rules --kind sigma --sigma-url https://example.org/sigma.zip
 ```
 
@@ -479,12 +481,17 @@ folder promoted to the destination root. `rules-emerging-threats` and
 ### Unified update
 
 ```bash
+vindex update-all               # rules + extra sources + IOC feeds
 vindex update --config config.yaml
 vindex update --only sources
 vindex update --only feeds
 vindex update --only emergency   # sources + feeds only, skip base archives
 vindex update --list
 ```
+
+`update-all` is the one-command refresh: YARA-Rules, SigmaHQ, the extra APT
+sources and every IOC feed, all installed under `rules/external/`. `update-rules` only
+downloads the YARA and Sigma archives.
 
 The default sources are signature-base (YARA and C2 IOCs), Trellix YARA, ESET
 YARA, Citizen Lab YARA (CC BY 4.0) and Blocklist Project ransomware domains.
@@ -580,7 +587,7 @@ Each line is one match:
 
 ```json
 {
-  "rule_id": "sigma:packs/generic/webshell_in_database.yml",
+  "rule_id": "sigma:rules/internal/generic/webshell_in_database.yml",
   "rule_type": "SIGMA_MEMORY",
   "rule_name": "Web Shell Marker In Database",
   "severity": "CRITICAL",
@@ -631,6 +638,11 @@ It is an independent design inspired by common forensic "lite" reports, but
 oriented to DFIR review and third-party verification:
 
 - Summary cards: total findings plus counts per severity.
+- **Coverage and impact**: items scanned (files + tables + log files), files,
+  tables, total table columns, data volume, duration and throughput, findings
+  by origin and rule type, affected tables/files, and the top firing rules.
+  These counters come from the scan itself, so the report is self-evidencing
+  even when the finding list is empty.
 - **Evidence is the result of the locator**: each finding has a *How to find it*
   panel (the reproducible locator — a ready-to-run `SELECT * FROM \`table\` WHERE \`pk\` = …`
   with schema and composite keys, or the `path:line` + SHA-256 for files/logs)
@@ -713,7 +725,15 @@ vindex/
 │   ├── checkpoint/        # SQLite checkpoint store and manager
 │   ├── output/            # JSONL, SARIF, HTML, console, table handlers
 │   └── utils/             # Sigma field mapping
-├── packs/                 # Curated post-exploitation rules + scenarios (see packs/README.md)
+├── rules/
+│   ├── internal/          # Curated, versioned rules + scenarios (tracked)
+│   │   ├── yara/          # Our own YARA signatures
+│   │   └── {generic,...}/ # Database Sigma/Python packs
+│   └── external/          # Everything `vindex update-all` fetches (git-ignored)
+│   ├── yara/              # YARA rules
+│   ├── sigma/             # SigmaHQ rules
+│   ├── extra/             # Extra YARA/Sigma sources
+│   └── iocs/              # Normalized IOC feeds
 ├── tests/                 # Unit + SQLite/MySQL/PostgreSQL integration tests
 └── docs/                  # Configuration, rules and usage guides
 ```

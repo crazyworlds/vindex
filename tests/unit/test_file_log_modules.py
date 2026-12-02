@@ -10,7 +10,7 @@ from pathlib import Path
 from vindex.config import VindexSettings
 from vindex.core.scanner import Scanner
 
-PACKS = Path(__file__).resolve().parents[2] / "packs"
+PACKS = Path(__file__).resolve().parents[2] / "rules" / "internal"
 
 
 def _settings(tmp_path: Path, **overrides) -> VindexSettings:

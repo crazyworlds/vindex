@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from vindex.checkpoint.manager import CheckpointManager
-from vindex.config import VindexSettings, load_config
+from vindex.config import OutputHandlerConfig, VindexSettings, load_config
 from vindex.db.base import AbstractConnection, AbstractDatabase
 from vindex.db.factory import create_database
 from vindex.exceptions import DatabaseError, VindexError
@@ -28,6 +32,23 @@ from vindex.rules.sigma_engine import SigmaEngine
 from vindex.rules.yara_engine import YaraEngine
 from vindex.scenarios import ScenarioEngine, ScenarioLoader
 from vindex.utils.mapping import SigmaFieldMapper
+
+
+def _expand_timestamp(value: str | None, timestamp: str | None = None) -> str | None:
+    """Replace the ``${TIMESTAMP}`` placeholder in output paths with a real
+    timestamp so reports get a unique, meaningful file name."""
+    if value is None:
+        return None
+    if timestamp is None:
+        timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    return value.replace("${TIMESTAMP}", timestamp)
+
+
+def _ai_output_path(path: str, suffix: str = ".ai") -> str:
+    """Insert ``suffix`` before the file extension: ``report.jsonl`` -> ``report.ai.jsonl``."""
+
+    candidate = Path(path)
+    return str(candidate.with_name(f"{candidate.stem}{suffix}{candidate.suffix}"))
 
 # Per-value and per-row caps for the full-row "result" attached to each match.
 # Large TEXT/JSON blobs are truncated so a finding stays readable and the report
@@ -62,6 +83,10 @@ class Scanner:
         self.ioc_matcher: IOCMatcher | None = None
         self.checkpoint: CheckpointManager | None = None
         self.output_handlers: list[AbstractOutputHandler] = []
+        self._pseudonymizer: Any = None
+        # Modules run concurrently; handlers are shared, so writes are
+        # serialized to keep JSONL lines and HTML/console output intact.
+        self._output_lock = asyncio.Lock()
         self.sigma_mapper: SigmaFieldMapper | None = None
         self.yara_engine = YaraEngine(
             max_blob_size=self.settings.scan.yara_max_blob_size,
@@ -126,6 +151,7 @@ class Scanner:
         cfg = {
             "modules": self.settings.scan.modules,
             "yara_dirs": self.settings.rules.yara_dirs,
+            "yara_db_dirs": self.settings.rules.effective_yara_db_dirs,
             "sigma_dirs": self.settings.rules.sigma_dirs,
             "logs_sigma_dirs": self.settings.logs.sigma_dirs,
             "sigma_mode": self.settings.rules.sigma_mode,
@@ -151,9 +177,19 @@ class Scanner:
         )
 
         loaders: list[tuple[str, list[str], tuple[str, ...], Any]] = []
-        if modules & {"sql", "files"}:
+        if "files" in modules:
             loaders.append(
                 ("YARA", self.settings.rules.yara_dirs, (".yar", ".yara"), self.yara_engine)
+            )
+        yara_db_dirs = self.settings.rules.effective_yara_db_dirs
+        if "sql" in modules and yara_db_dirs:
+            loaders.append(
+                (
+                    "YARA_DB",
+                    yara_db_dirs,
+                    (".yar", ".yara"),
+                    self.yara_engine,
+                )
             )
         if "sql" in modules:
             loaders.append(
@@ -166,10 +202,42 @@ class Scanner:
             )
 
         for engine_name, dirs, extensions, engine in loaders:
-            for path in discover_rule_files(dirs, extensions):
+            exclude = (
+                self.settings.rules.yara_exclude
+                if engine_name in ("YARA", "YARA_DB")
+                else None
+            )
+            paths = discover_rule_files(dirs, extensions, exclude=exclude)
+            if not paths:
+                continue
+            if engine_name in ("YARA", "YARA_DB") and hasattr(engine, "compile_many"):
+                started = time.perf_counter()
+                skipped = 0
+
+                def _on_rule_error(path: Any, exc: Exception) -> None:
+                    nonlocal skipped
+                    skipped += 1
+                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+
+                compiled_rules = engine.compile_many(paths, on_error=_on_rule_error)
+                elapsed = time.perf_counter() - started
+                for compiled in compiled_rules:
+                    self.registry.register(engine_name, compiled)
+                print(
+                    f"[vindex] {engine_name}: {len(paths)} file(s), "
+                    f"{len(compiled_rules)} compiled set(s), {skipped} skipped, "
+                    f"{elapsed:.1f}s",
+                    file=sys.stderr,
+                )
+                continue
+            for path in paths:
                 compiled = self._cache.get(str(path), config_hash) if self._use_cache else None
                 if compiled is None:
-                    compiled = engine.compile(path)
+                    try:
+                        compiled = engine.compile(path)
+                    except Exception as exc:  # skip rules that fail to compile
+                        print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+                        continue
                     if self._use_cache:
                         self._cache.set(str(path), config_hash, compiled)
                 self.registry.register(engine_name, compiled)
@@ -178,12 +246,18 @@ class Scanner:
             for path in discover_rule_files(
                 self.settings.rules.dsl_dirs, (".json", ".yaml", ".yml")
             ):
-                self.registry.register(
-                    "DSL", self.dsl_engine.compile(path.read_text(encoding="utf-8"))
-                )
+                try:
+                    self.registry.register(
+                        "DSL", self.dsl_engine.compile(path.read_text(encoding="utf-8"))
+                    )
+                except Exception as exc:
+                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
 
             for path in discover_rule_files(self.settings.rules.python_dirs, (".py",)):
-                self.registry.register("PYTHON", self.python_engine.compile(str(path)))
+                try:
+                    self.registry.register("PYTHON", self.python_engine.compile(str(path)))
+                except Exception as exc:
+                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
 
         self.log_sigma_rules = []
         if "logs" in modules:
@@ -191,7 +265,10 @@ class Scanner:
             for path in discover_rule_files(
                 self.settings.logs.sigma_dirs, (".yml", ".yaml")
             ):
-                self.log_sigma_rules.append(self.log_sigma_engine.compile(path))
+                try:
+                    self.log_sigma_rules.append(self.log_sigma_engine.compile(path))
+                except Exception as exc:
+                    print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
 
     async def load_iocs(self) -> None:
         """Load IOCs from every configured source and build the matcher."""
@@ -210,29 +287,51 @@ class Scanner:
                 if Path(file_path).expanduser().exists():
                     iocs.extend(loader(file_path))
 
+        print(
+            f"[vindex] IOCs: {len(iocs)} indicator(s) from "
+            f"{', '.join(self.settings.iocs.dirs) or '(none)'}",
+            file=sys.stderr,
+        )
         self.ioc_matcher = IOCMatcher(iocs)
 
     async def setup_output(self) -> None:
-        """Instantiate the configured output handlers."""
+        """Instantiate the configured output handlers.
+
+        When no handler is configured, an HTML report (``report.html``) is
+        produced by default so a scan always yields a human-readable artifact.
+
+        When pseudonymization is enabled, every handler is wrapped so it emits
+        pseudonymized data; file-based handlers additionally get a second, clear
+        handler and a ``.ai.*`` twin (dual output) when ``ai_output`` is set.
+        Stream handlers (console, table) only ever emit the pseudonymized view.
+        """
 
         self.output_handlers = []
         scan_id = self.checkpoint.scan_id if self.checkpoint else None
 
-        for handler in self.settings.output.handlers:
+        handlers = self.settings.output.handlers
+        if not handlers:
+            handlers = [OutputHandlerConfig(type="html")]
+
+        timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+
+        concrete: list[AbstractOutputHandler] = []
+        for handler in handlers:
+            path = _expand_timestamp(handler.path, timestamp)
             if handler.type == "jsonl":
-                self.output_handlers.append(JSONLHandler(handler.path or "results.jsonl"))
+                concrete.append(JSONLHandler(path or "results.jsonl"))
             elif handler.type == "sarif":
-                self.output_handlers.append(SARIFHandler(handler.path or "results.sarif"))
+                concrete.append(SARIFHandler(path or "results.sarif"))
             elif handler.type == "console":
-                self.output_handlers.append(ConsoleHandler(level=handler.level))
+                concrete.append(ConsoleHandler(level=handler.level))
             elif handler.type == "html":
-                self.output_handlers.append(HTMLHandler(handler.path or "report.html"))
+                concrete.append(HTMLHandler(path or "report.html"))
             elif handler.type == "table":
                 if self.database is None or self.connection is None:
                     raise VindexError("The 'table' output handler requires a database connection")
                 # Dedicated connection: the worker pool must not share it.
                 table_connection = await self._new_connection()
-                self.output_handlers.append(
+                concrete.append(
                     TableHandler(
                         self.database,
                         table_connection,
@@ -243,10 +342,59 @@ class Scanner:
             else:
                 raise VindexError(f"Unknown output handler type: {handler.type}")
 
-        for handler in self.output_handlers:
+        # Initialize concrete handlers before wrapping: the wrapper does not
+        # expose ``initialize`` and only the table handler needs it.
+        for handler in concrete:
             initialize = getattr(handler, "initialize", None)
             if initialize is not None:
                 await initialize()
+
+        pseudo_config = self.settings.pseudonymization
+        if not pseudo_config.enabled or scan_id is None:
+            self.output_handlers = concrete
+            return
+
+        from vindex.pseudo import Pseudonymizer, PseudonymizingHandler
+
+        self._pseudonymizer = Pseudonymizer(
+            scan_id=scan_id,
+            mapping_dir=Path(pseudo_config.mapping_dir).expanduser(),
+            config=pseudo_config,
+        )
+
+        # Dual output: a clear handler (unwrapped) plus a pseudonymized twin for
+        # every file-based handler. The clear handler keeps the original data for
+        # internal use; the twin carries the .ai.* report for LLM submission.
+        wrapped: list[AbstractOutputHandler] = []
+        for handler in concrete:
+            ai_twin = self._make_ai_twin(handler, pseudo_config.ai_suffix)
+            if ai_twin is not None and pseudo_config.ai_output:
+                wrapped.append(handler)  # clear, original data
+                wrapped.append(
+                    PseudonymizingHandler(ai_twin, self._pseudonymizer)
+                )
+            else:
+                # Stream handlers (console/table) and ai_output-disabled setups
+                # emit only the pseudonymized view.
+                wrapped.append(PseudonymizingHandler(handler, self._pseudonymizer))
+
+        self.output_handlers = wrapped
+
+    @staticmethod
+    def _make_ai_twin(handler: AbstractOutputHandler, suffix: str) -> AbstractOutputHandler | None:
+        """Build a same-type handler writing to the ``.ai.*`` path, if file-based."""
+
+        path = getattr(handler, "path", None)
+        if path is None:
+            return None
+        ai_path = _ai_output_path(str(path), suffix)
+        if isinstance(handler, JSONLHandler):
+            return JSONLHandler(ai_path)
+        if isinstance(handler, SARIFHandler):
+            return SARIFHandler(ai_path)
+        if isinstance(handler, HTMLHandler):
+            return HTMLHandler(ai_path)
+        return None
 
     # -- table discovery ----------------------------------------------------
 
@@ -315,7 +463,7 @@ class Scanner:
         if self.settings.rules.sigma_mode not in ("sql", "auto"):
             return None, None
         if self.registry is not None and any(
-            self.registry.get(engine) for engine in ("YARA", "DSL", "PYTHON")
+            self.registry.get(engine) for engine in ("YARA_DB", "DSL", "PYTHON")
         ):
             return None, None
         if self.ioc_matcher is not None and self.ioc_matcher.iocs:
@@ -353,12 +501,15 @@ class Scanner:
     async def _emit(self, match: RuleMatch) -> None:
         """Send a match to every output handler, awaiting async handlers."""
 
-        for handler in self.output_handlers:
-            async_write = getattr(handler, "write_match_async", None)
-            if async_write is not None:
-                await async_write(match)
-            else:
-                handler.write_match(match)
+        async with self._output_lock:
+            for handler in self.output_handlers:
+                async_write = getattr(handler, "write_match_async", None)
+                if async_write is not None:
+                    result = async_write(match)
+                    if inspect.isawaitable(result):
+                        await result
+                else:
+                    handler.write_match(match)
 
     async def scan_table(
         self, spec: TableSpec, connection: AbstractConnection | None = None
@@ -369,7 +520,12 @@ class Scanner:
         supported drivers are not safe for concurrent use of a single one.
         """
 
-        result = ScanResult(table=spec.name, schema=spec.schema, rows_scanned=0)
+        result = ScanResult(
+            table=spec.name,
+            schema=spec.schema,
+            rows_scanned=0,
+            columns_scanned=len(spec.columns),
+        )
 
         active_connection = connection or self.connection
         if self.database is None or active_connection is None:
@@ -392,7 +548,7 @@ class Scanner:
         total_rows = checkpoint.get("rows_processed", 0) if checkpoint else 0
         last_pk: Any = checkpoint.get("last_pk") if checkpoint else None
 
-        yara_rules = self.registry.get("YARA")
+        yara_rules = self.registry.get("YARA_DB")
         sigma_rules = self.registry.get("SIGMA_MEMORY")
         dsl_rules = self.registry.get("DSL")
         python_rules = self.registry.get("PYTHON")
@@ -470,8 +626,9 @@ class Scanner:
         except Exception as exc:  # pragma: no cover - runtime/driver specific
             result.errors.append(f"{type(exc).__name__}: {exc}")
 
-        for handler in self.output_handlers:
-            handler.write_result(result)
+        async with self._output_lock:
+            for handler in self.output_handlers:
+                handler.write_result(result)
 
         return result
 
@@ -518,17 +675,41 @@ class Scanner:
                 await self.connect()
             await self.setup_output()
 
-            results: list[ScanResult] = []
+            # Modules are independent (DB connection pool, file pipeline, log
+            # stream) and are dominated by different resources: CPU for files,
+            # network/CPU for the database, I/O for logs. Running them
+            # concurrently overlaps those costs instead of adding them up.
+            jobs: list[tuple[str, Any]] = []
             if "sql" in modules:
-                results.extend(await self._scan_sql())
+                jobs.append(("sql", self._scan_sql()))
             if "files" in modules:
-                results.extend(await self._scan_files())
+                jobs.append(("files", self._scan_files()))
             if "logs" in modules:
-                results.extend(await self._scan_logs())
+                jobs.append(("logs", self._scan_logs()))
+
+            results: list[ScanResult] = []
+            outcomes = await asyncio.gather(
+                *(job for _name, job in jobs), return_exceptions=True
+            )
+            for (name, _job), outcome in zip(jobs, outcomes, strict=True):
+                if isinstance(outcome, BaseException):
+                    results.append(
+                        ScanResult(
+                            table=name,
+                            schema=None,
+                            rows_scanned=0,
+                            errors=[f"{type(outcome).__name__}: {outcome}"],
+                        )
+                    )
+                else:
+                    results.extend(outcome)
             return results
         finally:
             for handler in self.output_handlers:
                 handler.finalize()
+            if self._pseudonymizer is not None:
+                self._pseudonymizer.close()
+                self._pseudonymizer = None
             await self.close()
 
     async def _scan_sql(self) -> list[ScanResult]:
@@ -569,16 +750,57 @@ class Scanner:
         return results
 
     async def _scan_files(self) -> list[ScanResult]:
-        from vindex.core.file_scanner import FileScanner
+        from vindex.core.file_scanner import ErrorMatch, FileScanner
 
         scanner = FileScanner(
             self.settings,
             [rule for rule in self.registry.get("YARA")],
             self.ioc_matcher,
         )
-        results = await scanner.scan()
-        await self._publish(results)
-        return results
+
+        async def _emit_chunk(results: list[Any]) -> None:
+            found: list[RuleMatch] = []
+            for item in results:
+                if isinstance(item, ErrorMatch):
+                    found_errors.append(item.error)
+                else:
+                    found.extend(item)
+            if found:
+                await self._publish(
+                    [
+                        ScanResult(
+                            table="files",
+                            schema=None,
+                            rows_scanned=0,
+                            matches=found,
+                        )
+                    ]
+                )
+
+        found_errors: list[str] = []
+        started = time.perf_counter()
+        try:
+            result = await scanner.scan(on_chunk=_emit_chunk)
+        finally:
+            scanner.close()
+        result.errors.extend(found_errors)
+        elapsed = time.perf_counter() - started
+        stats = scanner.stats
+        mb = stats["bytes"] / 1_048_576 if "bytes" in stats else 0.0
+        print(
+            f"[vindex] files: {result.rows_scanned} file(s), {mb:.1f} MB, "
+            f"{elapsed:.1f}s ({mb / elapsed if elapsed else 0:.1f} MB/s); "
+            f"enumerate {stats['enumerate']:.1f}s, read {stats['read']:.1f}s, "
+            f"hash {stats['hash']:.1f}s, yara {stats['yara']:.1f}s, "
+            f"ioc {stats['ioc']:.1f}s (worker time)",
+            file=sys.stderr,
+        )
+        result.bytes_scanned = int(stats.get("bytes", 0))
+        result.duration = elapsed
+        async with self._output_lock:
+            for handler in self.output_handlers:
+                handler.write_result(result)
+        return [result]
 
     async def _scan_logs(self) -> list[ScanResult]:
         from vindex.core.log_scanner import LogScanner
@@ -599,5 +821,6 @@ class Scanner:
         for result in results:
             for match in result.matches:
                 await self._emit(match)
-            for handler in self.output_handlers:
-                handler.write_result(result)
+            async with self._output_lock:
+                for handler in self.output_handlers:
+                    handler.write_result(result)

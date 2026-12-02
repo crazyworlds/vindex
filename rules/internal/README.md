@@ -36,7 +36,7 @@ required. Rules use only the Sigma subset supported by Vindex (see
 
 ## SQL scenarios
 
-`packs/scenarios/` contains read-only SQL joins for cross-table questions that
+`rules/internal/scenarios/` contains read-only SQL joins for cross-table questions that
 per-row rules cannot answer:
 
 | Scenario | Detects |
@@ -50,11 +50,11 @@ per-row rules cannot answer:
 | `drupal8_recent_admin.yml` | Drupal 8+ administrator created in the last 30 days |
 
 They run automatically when `scenarios.enabled` is true and `scenarios.dirs`
-includes `packs/scenarios` (the default). Use `vindex scenarios --check` to
+includes `rules/internal/scenarios` (the default). Use `vindex scenarios --check` to
 validate edits and `scenarios.inline` for site-specific hunts.
 
-`packs/web-logs` is also the default rule set for the `logs` module: log lines
-are parsed and evaluated in memory, while `packs/generic` and the product packs
+`rules/internal/web-logs` is also the default rule set for the `logs` module: log lines
+are parsed and evaluated in memory, while `rules/internal/generic` and the product packs
 remain SQL-only.
 
 ## Usage
@@ -67,29 +67,29 @@ scan:
 
 rules:
   sigma_dirs:
-    - packs/generic
-    - packs/joomla
-    - packs/wordpress
-    - packs/drupal
-    - packs/magento
-    - packs/prestashop
-    - packs/moodle
-    - packs/phpmyadmin
-    - packs/web-logs
+    - rules/internal/generic
+    - rules/internal/joomla
+    - rules/internal/wordpress
+    - rules/internal/drupal
+    - rules/internal/magento
+    - rules/internal/prestashop
+    - rules/internal/moodle
+    - rules/internal/phpmyadmin
+    - rules/internal/web-logs
   sigma_mode: memory
   python_dirs:
-    - packs/generic
-    - packs/joomla
-    - packs/wordpress
+    - rules/internal/generic
+    - rules/internal/joomla
+    - rules/internal/wordpress
   cache_dir: ~/.cache/vindex/rules
 
 iocs:
-  dirs: ["iocs/feeds"]
+  dirs: ["rules/external/iocs"]
   csv_files: []
 ```
 
 ```bash
-vindex update-iocs --feed all --dest iocs/feeds
+vindex update-iocs --feed all --dest rules/external/iocs
 vindex scan --config config.yaml
 ```
 
@@ -122,8 +122,8 @@ Extra Sigma/YARA repositories and IOC lists can be added under `update.sources`:
 
 ```yaml
 update:
-  extra_rules_dir: rules/extra
-  ioc_dir: iocs/feeds
+  extra_rules_dir: rules/external/extra
+  ioc_dir: rules/external/iocs
   sources:
     - name: signature-base
       kind: yara
@@ -139,10 +139,10 @@ Add the installed directories to the scan configuration:
 
 ```yaml
 rules:
-  sigma_dirs: ["rules/sigma", "rules/extra/sigma"]
-  yara_dirs: ["rules/yara", "rules/extra/yara"]
+  sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
+  yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
 iocs:
-  dirs: ["iocs", "iocs/feeds"]
+  dirs: ["iocs", "rules/external/iocs"]
 ```
 
 IOC parsers: `auto`, `urls`, `domains`, `plain_ip`, `cidr`, `mixed`,

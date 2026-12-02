@@ -2,21 +2,96 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import tempfile
+import threading
+from pathlib import Path
 from typing import Any
 
 from vindex.db.base import RowBatch  # noqa: F401  (re-exported for type hints)
 from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
+from vindex.rules.yara_prune import drop_noise_rules
+
+# Result of a pruning pass, per source file: ``None`` means the file is used
+# unchanged, otherwise it is the path of the pruned copy.
+_PRUNED: dict[Path, Path | None] = {}
+
+
+def _pruned_source(path: Path, destination: Path = Path("/tmp")) -> str | None:
+    """Return a pruned copy of ``path`` (or ``None`` when it is unchanged)."""
+
+    if path in _PRUNED:
+        cached = _PRUNED[path]
+        return str(cached) if cached else None
+    try:
+        original = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        _PRUNED[path] = None
+        return None
+    stripped = drop_noise_rules(original)
+    if stripped == original:
+        _PRUNED[path] = None
+        return None
+    target = destination / f"pruned-{path.name}"
+    target.write_text(stripped, encoding="utf-8")
+    _PRUNED[path] = target
+    return str(target)
+
+# External variables used by upstream rule sets (signature-base, YARA-Rules).
+# Supplying defaults lets those rules compile; real values are provided per
+# scanned file at match time.
+DEFAULT_EXTERNALS: dict[str, object] = {
+    "filepath": "",
+    "filename": "",
+    "extension": "",
+    "filetype": "",
+    "owner": "",
+}
+
+
+def detect_filetype(data: bytes) -> str:
+    """Best-effort file type name used by THOR/signature-base style rules."""
+
+    if data.startswith(b"\x7fELF"):
+        return "ELF"
+    if data.startswith(b"MZ"):
+        return "EXE"
+    if data.startswith(b"%PDF"):
+        return "PDF"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "GIF"
+    if data.startswith(b"\x89PNG"):
+        return "PNG"
+    if data.startswith(b"\xff\xd8"):
+        return "JPG"
+    if data.startswith(b"PK\x03\x04"):
+        return "ZIP"
+    if data.startswith(b"{\\rtf"):
+        return "RTF"
+    return ""
 
 
 class YaraCompiledRule(CompiledRule):
-    """A compiled YARA rule set."""
+    """A compiled YARA rule set.
 
-    def __init__(self, rule_id: str, source_path: str, compiled: Any) -> None:
+    A single instance may bundle many source files, each compiled in its own
+    namespace. ``source_for`` maps a match back to the file that declared it.
+    """
+
+    def __init__(
+        self,
+        rule_id: str,
+        source_path: str,
+        compiled: Any,
+        source_map: dict[str, str] | None = None,
+    ) -> None:
         self._rule_id = rule_id
         self._source_path = source_path
         self._compiled = compiled
+        self._source_map = source_map or {}
 
     @property
     def rule_id(self) -> str:
@@ -30,11 +105,33 @@ class YaraCompiledRule(CompiledRule):
     def source_path(self) -> str:
         return self._source_path
 
-    def match(self, data: bytes) -> list[Any]:
+    def source_for(self, hit: Any) -> str:
+        """Return the rule file that produced ``hit`` (namespace-aware)."""
+
+        namespace = getattr(hit, "namespace", "") or ""
+        return self._source_map.get(namespace, self._source_path)
+
+    def rule_id_for(self, hit: Any) -> str:
+        return f"yara:{self.source_for(hit)}"
+
+    def match(
+        self,
+        data: bytes,
+        externals: dict[str, object] | None = None,
+        fast: bool = False,
+        timeout: int = 0,
+    ) -> list[Any]:
         """Run YARA matching on raw bytes. Returns raw YARA match objects."""
 
+        kwargs: dict[str, Any] = {}
+        if externals:
+            kwargs["externals"] = externals
+        if fast:
+            kwargs["fast"] = True
+        if timeout:
+            kwargs["timeout"] = timeout
         try:
-            return self._compiled.match(data=data)  # type: ignore[attr-defined]
+            return self._compiled.match(data=data, **kwargs)  # type: ignore[attr-defined]
         except Exception as exc:  # pragma: no cover - yara-specific
             raise RuleError(f"YARA match failed for {self._rule_id}: {exc}") from exc
 
@@ -42,14 +139,27 @@ class YaraCompiledRule(CompiledRule):
 class YaraEngine(AbstractRuleEngine):
     """Compiles YARA rules and scans BLOB/TEXT/BINARY columns."""
 
+    # Database tables repeat the same values in many rows (CMS metadata,
+    # timestamps, flags). Identical bytes always produce identical YARA hits,
+    # so results are cached per compiled set and per content digest.
+    _CACHE_LIMIT = 200_000
+
     def __init__(self, max_blob_size: int = 67_108_864, chunk_size: int = 1_048_576) -> None:
         self.max_blob_size = max_blob_size
         self.chunk_size = chunk_size
+        self._match_cache: dict[int, dict[bytes, tuple[tuple[Any, ...], ...]]] = {}
+        self._cache_lock = threading.Lock()
 
     # -- AbstractRuleEngine -------------------------------------------------
 
-    def compile(self, rule_source: Any) -> CompiledRule:
-        """Compile a YARA source file into a :class:`YaraCompiledRule`."""
+    def compile(
+        self, rule_source: Any, source_label: str | None = None
+    ) -> CompiledRule:
+        """Compile a YARA source file into a :class:`YaraCompiledRule`.
+
+        ``source_label`` reports the original rule path when ``rule_source`` is
+        a pruned copy written to a temporary directory.
+        """
 
         try:
             import yara  # type: ignore
@@ -59,24 +169,126 @@ class YaraEngine(AbstractRuleEngine):
             ) from exc
 
         source_path = str(rule_source)
+        self._match_cache.clear()
         try:
-            compiled = yara.compile(filepath=source_path)
+            compiled = yara.compile(filepath=source_path, externals=DEFAULT_EXTERNALS)
         except Exception as exc:  # pragma: no cover - yara-specific
             raise RuleError(f"Failed to compile YARA rule {source_path}: {exc}") from exc
 
-        rule_id = f"yara:{source_path}"
-        return YaraCompiledRule(rule_id=rule_id, source_path=source_path, compiled=compiled)
+        label = source_label or source_path
+        rule_id = f"yara:{label}"
+        return YaraCompiledRule(rule_id=rule_id, source_path=label, compiled=compiled)
+
+    def compile_many(
+        self,
+        rule_sources: list[Any],
+        on_error: Any | None = None,
+    ) -> list[CompiledRule]:
+        """Compile several YARA files into the smallest possible rule set.
+
+        Bundling all files into one compiled object means each scanned file is
+        evaluated in a single YARA pass instead of once per rule file, which is
+        the dominant cost when thousands of rules are installed.
+
+        Files that fail to compile are skipped individually, so a single broken
+        rule file never disables the rest of the set. ``on_error`` is called as
+        ``on_error(path, exception)`` for every file that had to be dropped.
+        """
+
+        try:
+            import yara  # type: ignore
+        except ImportError as exc:  # pragma: no cover - optional dependency
+            raise RuleError(
+                "yara-python is not installed. Install it with `pip install yara-python`."
+            ) from exc
+
+        paths = [str(path) for path in rule_sources]
+        if not paths:
+            return []
+
+        with tempfile.TemporaryDirectory(prefix="vindex-yara-pruned-") as tmp:
+            # ``compiled_source`` is what YARA parses (a pruned copy when rules
+            # were stripped); ``source_map`` keeps the original path so reports
+            # and path-based policies (e.g. executable-only families) still see
+            # the real rule location.
+            compiled_source: dict[str, str] = {}
+            for path in paths:
+                compiled_source[path] = _pruned_source(Path(path), Path(tmp)) or path
+
+            def _bundle(selected: list[str]) -> CompiledRule | None:
+                try:
+                    compiled = yara.compile(
+                        filepaths={path: compiled_source[path] for path in selected},
+                        externals=DEFAULT_EXTERNALS,
+                    )
+                except Exception:
+                    return None
+                return YaraCompiledRule(
+                    rule_id="yara",
+                    source_path=selected[0] if selected else "",
+                    compiled=compiled,
+                    source_map={path: path for path in selected},
+                )
+
+            bundled = _bundle(paths)
+            if bundled is not None:
+                return [bundled]
+
+            # At least one file is invalid: validate each one on its own, drop
+            # the broken ones and retry the combined compile with the survivors.
+            valid: list[str] = []
+            for path in paths:
+                try:
+                    yara.compile(
+                        filepath=compiled_source[path], externals=DEFAULT_EXTERNALS
+                    )
+                except Exception as exc:  # skip only the file that is really wrong
+                    if on_error is not None:
+                        on_error(path, exc)
+                    continue
+                valid.append(path)
+
+            if not valid:
+                return []
+
+            bundled = _bundle(valid)
+            if bundled is not None:
+                return [bundled]
+
+            # Extremely defensive fallback (e.g. cross-file conflicts despite
+            # namespaces): keep per-file rules so every valid file still runs.
+            compiled_rules: list[CompiledRule] = []
+            for path in valid:
+                try:
+                    compiled_rules.append(
+                    self.compile(compiled_source[path], source_label=path)
+                )
+                except Exception as exc:
+                    if on_error is not None:
+                        on_error(path, exc)
+            return compiled_rules
 
     async def scan_batch(
         self, batch: RowBatch, compiled: CompiledRule
     ) -> list[RuleMatch]:
-        """Scan a row batch with a compiled YARA rule."""
+        """Scan a row batch with a compiled YARA rule.
+
+        YARA matching is pure CPU work, so it runs in a worker thread. Without
+        that, database scans (one task per table) would execute it on the event
+        loop and starve the file module that runs concurrently.
+        """
 
         if not isinstance(compiled, YaraCompiledRule):
             raise RuleError("YaraEngine received a non-YARA compiled rule")
 
+        return await asyncio.to_thread(self._scan_batch_sync, batch, compiled)
+
+    def _scan_batch_sync(
+        self, batch: RowBatch, compiled: YaraCompiledRule
+    ) -> list[RuleMatch]:
         matches: list[RuleMatch] = []
         yara_rule: YaraCompiledRule = compiled
+        cache = self._match_cache.setdefault(yara_rule.rule_id, {})
 
         for index, row in enumerate(batch.rows):
             for column, value in row.items():
@@ -87,19 +299,30 @@ class YaraEngine(AbstractRuleEngine):
                     continue
                 if len(data) > self.max_blob_size and self.max_blob_size > 0:
                     continue  # skip oversized blobs
-                try:
-                    yara_matches = yara_rule.match(data)
-                except RuleError:
+                digest = hashlib.blake2b(data, digest_size=16).digest()
+                with self._cache_lock:
+                    hits = cache.get(digest)
+                if hits is None:
+                    hits = self._match_content(yara_rule, data)
+                    with self._cache_lock:
+                        if len(cache) >= self._CACHE_LIMIT:
+                            cache.pop(next(iter(cache)))
+                        cache[digest] = hits
+                if not hits:
                     continue
-                for ym in yara_matches:
+                for rule_id, rule_name, tags, source, namespace in hits:
                     matches.append(
                         RuleMatch(
-                            rule_id=yara_rule.rule_id,
+                            rule_id=rule_id,
                             rule_type="YARA",
-                            rule_name=getattr(ym, "rule", "unknown"),
+                            rule_name=rule_name,
                             severity="MEDIUM",
-                            tags=list(getattr(ym, "tags", []) or []),
-                            meta={"source": yara_rule.source_path, "column": column},
+                            tags=list(tags),
+                            meta={
+                                "source": source,
+                                "namespace": namespace,
+                                "column": column,
+                            },
                             matched_data={column: _truncate(value)},
                             row_pk=batch.pk_values[index] if batch.pk_values else row.get("id"),
                             row_index=index,
@@ -107,6 +330,36 @@ class YaraEngine(AbstractRuleEngine):
                         )
                     )
         return matches
+
+    @staticmethod
+    def _match_content(
+        yara_rule: YaraCompiledRule, data: bytes
+    ) -> tuple[tuple[Any, ...], ...]:
+        """Return the cacheable description of the hits for ``data``."""
+
+        try:
+            yara_matches = yara_rule.match(
+                data,
+                externals={
+                    "filepath": "",
+                    "filename": "",
+                    "extension": "",
+                    "filetype": detect_filetype(data),
+                    "owner": "",
+                },
+            )
+        except RuleError:
+            return ()
+        return tuple(
+            (
+                yara_rule.rule_id_for(ym),
+                getattr(ym, "rule", "unknown"),
+                tuple(getattr(ym, "tags", []) or []),
+                yara_rule.source_for(ym),
+                getattr(ym, "namespace", ""),
+            )
+            for ym in yara_matches
+        )
 
     def get_applicable_columns(self, columns: list[ColumnInfo]) -> list[str]:
         """YARA applies to BINARY, TEXT, and JSON columns."""

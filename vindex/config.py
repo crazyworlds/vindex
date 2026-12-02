@@ -91,6 +91,11 @@ class FilesConfig(BaseModel):
     follow_symlinks: bool = False
     ioc_matching: bool = True
     hash_matching: bool = True
+    # Fast YARA mode skips string-offset capture (faster on large corpora, but
+    # findings no longer list the matched string identifiers).
+    yara_fast: bool = False
+    # Per-file YARA timeout in seconds (0 = no limit).
+    yara_timeout: int = 0
 
 
 class LogsConfig(BaseModel):
@@ -99,22 +104,65 @@ class LogsConfig(BaseModel):
     paths: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
     format: str = "auto"  # auto | apache | json | syslog | kv | raw
-    sigma_dirs: list[str] = Field(default_factory=lambda: ["packs/web-logs"])
+    sigma_dirs: list[str] = Field(
+        default_factory=lambda: [
+            "rules/external/sigma",
+            "rules/external/extra/sigma",
+            "rules/internal/web-logs",
+        ]
+    )
     max_line_length: int = 65_536
     ioc_matching: bool = True
 
 
 class RulesConfig(BaseModel):
-    yara_dirs: list[str] = Field(default_factory=lambda: ["rules/yara"])
-    sigma_dirs: list[str] = Field(default_factory=lambda: ["rules/sigma"])
+    yara_dirs: list[str] = Field(
+        default_factory=lambda: [
+            "rules/internal/yara",
+            "rules/external/yara",
+            "rules/external/extra/yara",
+        ]
+    )
+    # YARA rules applied to database cells. The full file-oriented set is not
+    # used here: curated Sigma/Python packs cover database contents, while
+    # generic file rules only add noise and scan time. Point this at a small
+    # subset (for example signature-base webshells) if you want YARA on rows.
+    yara_db_dirs: list[str] = Field(default_factory=list)
+    # Use the same directories as ``yara_dirs`` for database cells. The full
+    # file-oriented set is expensive on database text (minutes on a 25k-row
+    # Joomla DB) and found nothing extra there, but custom applications with
+    # unfamiliar code may benefit. Tune per target instead of assuming.
+    yara_db_full: bool = True
+    # Companion rule files (utility helpers, include fragments, deprecated
+    # signatures) are not detections on their own and are skipped by default.
+    yara_exclude: list[str] = Field(
+        default_factory=lambda: [
+            "**/utils/**",
+            "**/deprecated/**",
+            "**/includes/**",
+            "**/index*.yar",
+            "**/*_index.yar",
+        ]
+    )
+    sigma_dirs: list[str] = Field(
+        default_factory=lambda: ["rules/external/sigma", "rules/external/extra/sigma"]
+    )
+    @property
+    def effective_yara_db_dirs(self) -> list[str]:
+        """Directories to compile for database cells."""
+
+        if self.yara_db_full:
+            return list(self.yara_dirs)
+        return list(self.yara_db_dirs)
+
     sigma_mode: str = "sql"  # sql | memory | auto
-    dsl_dirs: list[str] = Field(default_factory=lambda: ["rules/dsl"])
-    python_dirs: list[str] = Field(default_factory=lambda: ["rules/python"])
+    dsl_dirs: list[str] = Field(default_factory=lambda: ["rules/internal/dsl"])
+    python_dirs: list[str] = Field(default_factory=lambda: ["rules/internal/python"])
     cache_dir: str = "~/.cache/vindex/rules"
 
 
 class IOCConfig(BaseModel):
-    dirs: list[str] = Field(default_factory=lambda: ["iocs"])
+    dirs: list[str] = Field(default_factory=lambda: ["rules/external/iocs"])
     misp_files: list[str] = Field(default_factory=list)
     stix_files: list[str] = Field(default_factory=list)
     csv_files: list[str] = Field(default_factory=list)
@@ -132,6 +180,48 @@ class OutputConfig(BaseModel):
     handlers: list[OutputHandlerConfig] = Field(default_factory=list)
 
 
+class CustomTypeConfig(BaseModel):
+    """A user-defined pseudonym type backed by a regex and a generator.
+
+    ``generator`` is an import path of the form ``"module:function"`` resolved
+    lazily when the first match is pseudonymized. A generator receives the
+    original text and a scan-stable counter and returns the replacement.
+    """
+
+    name: str
+    pattern: str
+    generator: str  # import path: "module:function"
+
+
+class PseudonymizationConfig(BaseModel):
+    """Reversible, semantic pseudonymization for AI-safe reports.
+
+    Output-only: detection runs on real data, then file-based handlers can emit
+    a second, pseudonymized report (``*.ai.*``) safe to submit to an LLM. The
+    original values stay in the clear report for internal DFIR use, and a
+    per-scan SQLite mapping store lets ``vindex ai-decode`` restore originals
+    from an LLM response. Disabled by default (zero behavior change).
+    """
+
+    enabled: bool = False  # master switch
+    ai_output: bool = True  # also emit .ai.* files for file-based handlers
+    ai_suffix: str = ".ai"  # suffix inserted before the file extension
+    mapping_dir: str = "~/.cache/vindex/pseudonymization"  # SQLite DB location
+    preserve_fields: list[str] = Field(
+        default_factory=lambda: [
+            "timestamp",
+            "hash_md5",
+            "hash_sha256",
+            "hash_sha1",
+            "rule_id",
+            "rule_type",
+            "severity",
+            "tags",
+        ]
+    )
+    custom_types: list[CustomTypeConfig] = Field(default_factory=list)
+
+
 class SigmaMappingConfig(BaseModel):
     auto_discover: bool = True
     overrides: dict[str, str] = Field(default_factory=dict)
@@ -140,6 +230,26 @@ class SigmaMappingConfig(BaseModel):
 class LoggingConfig(BaseModel):
     level: str = "INFO"
     format: str = "json"  # json | console
+
+
+class CleanConfig(BaseModel):
+    """Eradication and recovery settings (DFIR-compliant)."""
+
+    # Quarantine directory for moved/deleted items
+    quarantine_dir: str = "~/.cache/vindex/quarantine"
+    # Skip backup before destructive operations (DFIR requires backup+hashing by default)
+    skip_backup: bool = False
+    backup_dir: str = "~/.cache/vindex/backups"
+    # Require explicit confirmation for destructive actions
+    require_confirmation: bool = True
+    # Dry-run mode (show what would be done without doing it)
+    dry_run: bool = False
+    # Default action for matched items: quarantine | delete | restore | ignore
+    default_action: str = "quarantine"
+    # Max file size to quarantine (bytes), 0 = no limit
+    max_quarantine_size: int = 1073741824  # 1 GB
+    # Retain quarantine for N days before auto-cleanup
+    quarantine_retention_days: int = 30
 
 
 class SourceConfig(BaseModel):
@@ -220,10 +330,10 @@ class UpdateConfig(BaseModel):
 
     yara_url: str | None = None
     sigma_url: str | None = None
-    yara_dest: str = "rules/yara"
-    sigma_dest: str = "rules/sigma"
-    extra_rules_dir: str = "rules/extra"
-    ioc_dir: str = "iocs/feeds"
+    yara_dest: str = "rules/external/yara"
+    sigma_dest: str = "rules/external/sigma"
+    extra_rules_dir: str = "rules/external/extra"
+    ioc_dir: str = "rules/external/iocs"
     feeds: list[str] = Field(
         default_factory=lambda: [
             "tweetfeed",
@@ -257,7 +367,7 @@ class ScenarioConfig(BaseModel):
 
 class ScenariosConfig(BaseModel):
     enabled: bool = True
-    dirs: list[str] = Field(default_factory=lambda: ["packs/scenarios"])
+    dirs: list[str] = Field(default_factory=lambda: ["rules/internal/scenarios"])
     inline: list[ScenarioConfig] = Field(default_factory=list)
     limit: int = 500
 
@@ -275,7 +385,9 @@ class VindexSettings(BaseSettings):
     scenarios: ScenariosConfig = Field(default_factory=ScenariosConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     sigma_mapping: SigmaMappingConfig = Field(default_factory=SigmaMappingConfig)
+    pseudonymization: PseudonymizationConfig = Field(default_factory=PseudonymizationConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    clean: CleanConfig = Field(default_factory=CleanConfig)
 
 
 def load_config(path: str | Path | None = None) -> VindexSettings:

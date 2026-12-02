@@ -22,6 +22,9 @@ class SARIFHandler(AbstractOutputHandler):
     def write_match(self, match: RuleMatch) -> None:
         self._matches.append(match)
 
+    def write_match_async(self, match: RuleMatch) -> None:
+        self._matches.append(match)
+
     def write_result(self, result: ScanResult) -> None:
         pass
 

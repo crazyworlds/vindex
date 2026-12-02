@@ -19,6 +19,17 @@ class SQLiteConnection(AbstractConnection):
     async def close(self) -> None:
         await self._conn.close()
 
+    async def execute(self, sql: str, params: list[Any] | None = None) -> int:
+        cursor = await self._conn.execute(sql, params or [])
+        return cursor.rowcount
+
+    async def fetch_one(
+        self, sql: str, params: list[Any] | None = None
+    ) -> dict[str, Any] | None:
+        cursor = await self._conn.execute(sql, params or [])
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
 
 class SQLiteDatabase(AbstractDatabase):
     dialect = "sqlite"

@@ -3,7 +3,7 @@ scan:
   tables: ["*"]              # or ["schema.table", "other_schema.*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
-  max_workers: 4
+  max_workers: 8
   use_processes: false       # true for CPU-heavy rules
   resume: false
   scan_id: null              # auto-generate if null
@@ -45,48 +45,68 @@ files:
     - "**/.git/**"
     - "**/node_modules/**"
     - "**/.venv/**"
-  max_file_size: 67108864    # 64MB per file; 0 = no limit
+  max_file_size: 67108864
   follow_symlinks: false
   ioc_matching: true
   hash_matching: true
+  yara_fast: false          # true = faster, no string offsets in findings
+  yara_timeout: 0           # seconds per file, 0 = no limit
 
 logs:
   # Log scanning parses each line and evaluates Sigma rules in memory.
   paths: []                  # files, directories or globs (supports .gz)
   exclude: []
   format: auto               # auto | apache | nginx | json | syslog | kv | raw
-  sigma_dirs: ["packs/web-logs"]
+  sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma", "rules/internal/web-logs"]
   max_line_length: 65536
   ioc_matching: true
 
 rules:
-  yara_dirs: ["rules/yara"]
-  sigma_dirs: ["rules/sigma"]
+  # Downloaded sets live in rules/external/ (ignored); curated packs in rules/internal/.
+  yara_dirs: ["rules/internal/yara", "rules/external/yara", "rules/external/extra/yara"]
+  # Subset applied to database cells when `yara_db_full` is false. The
+  # webshell rules of signature-base cost seconds (~9s on 25k rows) and cover
+  # PHP shells not present in the curated packs. Set to [] to disable.
+  yara_db_dirs: ["rules/external/extra/yara/signature-base/yara/webshells"]
+  # Apply the whole `yara_dirs` set to database cells (default): widest
+  # coverage on custom applications. Repeated cell values are matched once and
+  # matching runs in worker threads, so it overlaps the file stage (~1m on the
+  # reference 25k-row DB). For very large schemas set it to false and use the
+  # cheap subset above.
+  yara_db_full: true
+  # Companion files that are not standalone detections.
+  yara_exclude:
+    - "**/utils/**"
+    - "**/deprecated/**"
+    - "**/includes/**"
+    - "**/index*.yar"
+    - "**/*_index.yar"
+  sigma_dirs: ["rules/external/sigma"]
   sigma_mode: "sql"          # "sql" | "memory" | "auto"
-  dsl_dirs: ["rules/dsl"]
-  python_dirs: ["rules/python"]
+  dsl_dirs: ["rules/internal/dsl"]
+  python_dirs: ["rules/internal/python"]
   cache_dir: "~/.cache/vindex/rules"
-  # Curated database post-exploitation rules (see packs/README.md). Add them
-  # alongside the downloaded sets, and use sigma_mode "memory": pack rules such
-  # as injected-content checks are not translatable to SQL.
-  # sigma_dirs: ["rules/sigma", "packs/generic", "packs/joomla", "packs/wordpress"]
-  # python_dirs: ["rules/python", "packs/generic", "packs/joomla", "packs/wordpress"]
+  # Curated database post-exploitation rules (see rules/internal/README.md). Add
+  # them alongside the downloaded sets, and use sigma_mode "memory": pack rules
+  # such as injected-content checks are not translatable to SQL.
+  # sigma_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
+  # python_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
 
 iocs:
-  dirs: ["iocs", "iocs/feeds"]   # feeds produced by `vindex update-iocs`
-  misp_files: ["iocs/misp_export.json"]
-  stix_files: ["iocs/stix_bundle.json"]
-  csv_files: ["iocs/hashes.csv", "iocs/ips.csv"]
+  dirs: ["rules/external/iocs"]   # written by `vindex update-all`
+  misp_files: []   # e.g. ["rules/internal/iocs/misp_export.json"]
+  stix_files: []
+  csv_files: []
 
 update:
-  # `vindex update` refreshes the base sets, the extra sources below and the
-  # IOC feeds, in one run. `--only base|sources|feeds|emergency` narrows it.
+  # `vindex update-all` refreshes the base sets, the extra sources below and
+  # the IOC feeds, in one run. `--only base|sources|feeds|emergency` narrows it.
   # yara_url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
   # sigma_url: "https://github.com/SigmaHQ/sigma/archive/refs/heads/master.zip"
-  sigma_dest: "rules/sigma"
-  yara_dest: "rules/yara"
-  extra_rules_dir: "rules/extra"
-  ioc_dir: "iocs/feeds"
+  sigma_dest: "rules/external/sigma"
+  yara_dest: "rules/external/yara"
+  extra_rules_dir: "rules/external/extra"
+  ioc_dir: "rules/external/iocs"
   feeds:
     - tweetfeed
     - c2intel-domains
@@ -142,7 +162,7 @@ scenarios:
   # Moodle/Drupal admins). They run at the end of a scan and are skipped when
   # their tables are missing.
   enabled: true
-  dirs: ["packs/scenarios"]
+  dirs: ["rules/internal/scenarios"]
   limit: 500
   inline: []
   # inline:
@@ -155,6 +175,8 @@ scenarios:
   #       SELECT id, email FROM {users} WHERE email LIKE '%@example.test'
 
 output:
+  # If no handlers are configured, Vindex writes a self-contained HTML report
+  # to "report.html" by default.
   handlers:
     - type: jsonl
       path: "results/scan_${TIMESTAMP}.jsonl"
@@ -171,6 +193,29 @@ output:
 sigma_mapping:
   auto_discover: true
   overrides: {}
+
+pseudonymization:
+  # Output-only, reversible pseudonymization so reports can be safely sent to an
+  # LLM. Detection still runs on real data; when enabled, file-based handlers
+  # emit BOTH a clear report (internal DFIR use) and a pseudonymized *.ai.*
+  # report (LLM submission). Disabled by default: zero behavior change.
+  enabled: false
+  ai_output: true                    # also emit *.ai.* files for file handlers
+  ai_suffix: ".ai"                   # suffix inserted before the file extension
+  mapping_dir: "~/.cache/vindex/pseudonymization"  # per-scan SQLite mapping DBs
+  preserve_fields:                   # never pseudonymize these (non-identifying)
+    - "timestamp"
+    - "hash_md5"
+    - "hash_sha256"
+    - "hash_sha1"
+    - "rule_id"
+    - "rule_type"
+    - "severity"
+    - "tags"
+  custom_types: []                   # user-defined types (regex + generator)
+    # - name: "matricola_dipendente"
+    #   pattern: "^MAT-\\d{6}$"
+    #   generator: "vindex.pseudo.custom:matricola_generator"
 
 logging:
   level: "INFO"

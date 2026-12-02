@@ -197,9 +197,14 @@ class IOCMatcher:
 
         if self._automaton is not None and len(text) >= self._min_substring:
             lowered = text.lower()
-            for _end, index in self._automaton.iter(lowered):
+            for end, index in self._automaton.iter(lowered):
                 ioc = self._substring[index]
                 if id(ioc) in seen:
+                    continue
+                if ioc.type == IOCType.DOMAIN and not _domain_boundary(
+                    lowered, end, len(ioc.value)
+                ):
+                    # "u.gy" inside binary noise or another word is not a hit.
                     continue
                 seen.add(id(ioc))
                 matches.append(self._make_match(ioc, column, text, row))
@@ -256,6 +261,25 @@ class IOCMatcher:
             row_pk=row.get("id"),
             table="",
         )
+
+
+_DOMAIN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+
+
+def _domain_boundary(lowered: str, end: int, length: int) -> bool:
+    """Check that a domain hit is not glued to alphanumerics.
+
+    Dots are allowed on both sides so that ``evil.com`` still matches inside
+    ``sub.evil.com`` and ``evil.com/path``; ``au.gyz`` or random binary noise
+    around ``u.gy`` is rejected.
+    """
+
+    start = end - length + 1
+    if start > 0 and lowered[start - 1] in _DOMAIN_CHARS:
+        return False
+    if end + 1 < len(lowered) and lowered[end + 1] in _DOMAIN_CHARS:
+        return False
+    return True
 
 
 def _parse_network(value: str) -> ipaddress._BaseNetwork | None:

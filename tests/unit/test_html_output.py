@@ -10,7 +10,7 @@ from vindex.output.html import HTMLHandler
 
 def _sample() -> RuleMatch:
     return RuleMatch(
-        rule_id="sigma:packs/generic/webshell.yml",
+        rule_id="sigma:rules/internal/generic/webshell.yml",
         rule_type="SIGMA_MEMORY",
         rule_name="Web Shell Marker",
         severity="CRITICAL",
@@ -208,3 +208,101 @@ def test_empty_scan(tmp_path):
     html = p.read_text(encoding="utf-8")
     assert "No findings were produced by this scan." in html
     assert re.search(r'<div class="n">0</div><div class="l">Total findings</div>', html)
+
+
+def test_html_is_the_default_output(tmp_path, monkeypatch):
+    """With no handlers configured, the scanner falls back to an HTML report."""
+
+    import asyncio
+
+    from vindex.config import OutputConfig, VindexSettings
+    from vindex.core.scanner import Scanner
+    from vindex.output.html import HTMLHandler
+
+    monkeypatch.chdir(tmp_path)
+    settings = VindexSettings(output=OutputConfig())
+    scanner = Scanner(settings, use_cache=False)
+
+    asyncio.run(scanner.setup_output())
+
+    assert len(scanner.output_handlers) == 1
+    assert isinstance(scanner.output_handlers[0], HTMLHandler)
+
+
+def test_origin_filter_for_db_files_and_logs(tmp_path):
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="sigma:db",
+            rule_type="SIGMA_MEMORY",
+            rule_name="db hit",
+            severity="HIGH",
+            table="wp_options",
+            row_pk=1,
+        )
+    )
+    handler.write_match(
+        RuleMatch(
+            rule_id="yara:file",
+            rule_type="YARA",
+            rule_name="file hit",
+            severity="HIGH",
+            table="/var/www/shell.php",
+            row_pk="abc",
+            meta={"module": "files", "file": "/var/www/shell.php"},
+        )
+    )
+    handler.write_match(
+        RuleMatch(
+            rule_id="ioc:log",
+            rule_type="IOC",
+            rule_name="log hit",
+            severity="LOW",
+            table="/var/log/access.log",
+            row_pk=3,
+            meta={"module": "logs", "file": "/var/log/access.log"},
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert 'data-origin="db"' in html
+    assert 'data-origin="files"' in html
+    assert 'data-origin="logs"' in html
+    assert 'class="originbox" value="db"' in html
+    assert 'class="originbox" value="files"' in html
+    assert 'class="originbox" value="logs"' in html
+
+def test_report_shows_scan_coverage(tmp_path):
+    from vindex.models import ScanResult
+
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(_sample())
+    handler.write_result(
+        ScanResult(
+            table="wp_posts",
+            schema=None,
+            rows_scanned=391,
+            columns_scanned=24,
+        )
+    )
+    handler.write_result(
+        ScanResult(
+            table="files",
+            schema=None,
+            rows_scanned=31259,
+            bytes_scanned=12_348_000_000,
+            duration=306.3,
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert "Items scanned" in html
+    assert "31,259" in html  # files
+    assert "1" in html and "Tables" in html
+    assert "24" in html and "Table columns" in html
+    assert "11.5 GB" in html
+    assert "Top rules" in html

@@ -28,7 +28,7 @@ scan:
   tables: ["*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
-  max_workers: 4
+  max_workers: 8
   use_processes: false
   resume: false
   scan_id: null
@@ -36,18 +36,20 @@ scan:
   yara_chunk_size: 1048576
 
 rules:
-  yara_dirs: ["rules/yara"]
-  sigma_dirs: ["rules/sigma"]
+  yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
+  yara_db_dirs: []          # YARA on database cells (empty: packs cover the DB)
+  yara_exclude: ["**/utils/**", "**/deprecated/**", "**/includes/**", "**/index*.yar"]
+  sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
   sigma_mode: "sql"
-  dsl_dirs: ["rules/dsl"]
-  python_dirs: ["rules/python"]
+  dsl_dirs: ["rules/external/dsl"]
+  python_dirs: ["rules/external/python"]
   cache_dir: "~/.cache/vindex/rules"
 
 iocs:
-  dirs: ["iocs"]
-  misp_files: ["iocs/misp_export.json"]
-  stix_files: ["iocs/stix_bundle.json"]
-  csv_files: ["iocs/hashes.csv", "iocs/ips.csv"]
+  dirs: ["rules/external/iocs"]
+  misp_files: ["rules/external/iocs/misp_export.json"]
+  stix_files: ["rules/external/iocs/stix_bundle.json"]
+  csv_files: ["rules/external/iocs/hashes.csv", "rules/external/iocs/ips.csv"]
 
 output:
   handlers:
@@ -61,6 +63,22 @@ output:
 sigma_mapping:
   auto_discover: true
   overrides: {}
+
+pseudonymization:
+  enabled: false
+  ai_output: true
+  ai_suffix: ".ai"
+  mapping_dir: "~/.cache/vindex/pseudonymization"
+  preserve_fields:
+    - "timestamp"
+    - "hash_md5"
+    - "hash_sha256"
+    - "hash_sha1"
+    - "rule_id"
+    - "rule_type"
+    - "severity"
+    - "tags"
+  custom_types: []
 
 logging:
   level: "INFO"
@@ -81,6 +99,7 @@ logging:
 | `scenarios` | Read-only SQL hunts for cross-table correlation (bundled + inline) |
 | `output` | Enabled output handlers (jsonl, sarif, console, table) |
 | `sigma_mapping` | Sigma field → column overrides and auto-discovery |
+| `pseudonymization` | Reversible, semantic pseudonymization for AI-safe reports (dual `.ai.*` output) |
 | `logging` | Log level and format |
 
 CLI flags override config values where applicable.
@@ -161,11 +180,13 @@ files:
   follow_symlinks: false
   ioc_matching: true
   hash_matching: true
+  yara_fast: false            # true = faster, no string offsets in findings
+  yara_timeout: 0             # seconds per file, 0 = no limit
 
 logs:
   paths: ["/var/log/nginx/*.log", "/var/log/apache2/*.log*"]
   format: auto                # auto | apache | nginx | json | syslog | kv | raw
-  sigma_dirs: ["packs/web-logs"]
+  sigma_dirs: ["rules/internal/web-logs"]
   max_line_length: 65536
   ioc_matching: true
 ```
@@ -245,14 +266,15 @@ path, four an absolute one.
 
 ## Update sources
 
-`vindex update` reads the `update` section:
+`vindex update-all` reads the `update` section (the same settings are used by
+`vindex update --only …`):
 
 ```yaml
 update:
-  sigma_dest: rules/sigma
-  yara_dest: rules/yara
-  extra_rules_dir: rules/extra
-  ioc_dir: iocs/feeds
+  sigma_dest: rules/external/sigma
+  yara_dest: rules/external/yara
+  extra_rules_dir: rules/external/extra
+  ioc_dir: rules/external/iocs
   feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
   # The standard public set (signature-base YARA and C2 IOCs, Trellix YARA,
   # ESET YARA, Citizen Lab YARA, Blocklist Project ransomware) is installed
@@ -295,7 +317,7 @@ CMS prefix (`wp_`, `jos_`, `salsta_`, …).
 ```yaml
 scenarios:
   enabled: true
-  dirs: ["packs/scenarios"]
+  dirs: ["rules/internal/scenarios"]
   limit: 500
   inline:
     - name: Weak admin email domain
@@ -311,3 +333,73 @@ scenarios:
 it per dialect. Only one `SELECT`/`WITH` statement is allowed: comments,
 semicolons and write/DDL/file keywords are rejected. `limit` caps returned rows.
 Use `vindex scenarios --check` to validate the queries.
+
+## Pseudonymization for AI analysis
+
+`pseudonymization` adds **output-only, reversible** pseudonymization so a scan
+report can be safely submitted to an LLM (false-positive reduction, attack
+pattern detection, correlation) without disclosing customer PII. Detection still
+runs on real data, so there are no false negatives; only the emitted report is
+transformed. Disabled by default — current behavior is unchanged.
+
+```yaml
+pseudonymization:
+  enabled: false
+  ai_output: true
+  ai_suffix: ".ai"
+  mapping_dir: "~/.cache/vindex/pseudonymization"
+  preserve_fields:
+    - "timestamp"
+    - "hash_md5"
+    - "hash_sha256"
+    - "hash_sha1"
+    - "rule_id"
+    - "rule_type"
+    - "severity"
+    - "tags"
+  custom_types: []
+```
+
+When enabled, file-based handlers (jsonl, sarif, html) produce **dual output**:
+a clear report for internal DFIR use and a pseudonymized `*.ai.*` twin for the
+LLM. Stream handlers (console, table) emit only the pseudonymized view. The
+HTML `.ai.*` report carries a 🔒 badge.
+
+Pseudonyms are **semantic and format-preserving** (emails look like emails,
+private IPs stay in RFC1918 space, credit cards stay Luhn-valid) and
+**deterministic within a scan** — the same original value always maps to the
+same token. Each scan writes a SQLite mapping DB
+(`{scan_id}_pseudo.db`) under `mapping_dir`; this file is the sensitive reversal
+key and must be protected like the clear report.
+
+### Custom types
+
+`custom_types` adds user-defined, unambiguous types. `pattern` is a regex and
+`generator` is a `"module:function"` import path resolved lazily; if it cannot
+be imported, a deterministic `custom_<name>_<hash>` token is used instead.
+
+```yaml
+pseudonymization:
+  custom_types:
+    - name: "matricola_dipendente"
+      pattern: "^MAT-\\d{6}$"
+      generator: "vindex.pseudo.custom:matricola_generator"
+```
+
+### CLI
+
+```bash
+# Enable pseudonymization + dual .ai.* output for a scan
+vindex scan --config config.yaml --ai-report
+vindex scan --config config.yaml --ai-report --ai-suffix ".llm"
+
+# Restore originals in an LLM response using the scan's mapping DB
+vindex ai-decode \
+  --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
+  --input llm_response.json \
+  --output decoded_response.json
+```
+
+`ai-decode` accepts JSON, JSONL or plain text and restores exact tokens first,
+then (by default) tolerates LLM-mutated tokens (casing/punctuation drift) with
+`--fuzzy`; unknown tokens are left as-is.
