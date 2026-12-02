@@ -20,6 +20,7 @@ from vindex.ioc.matcher import IOCMatcher
 from vindex.models import RuleMatch, ScanResult, TableSpec
 from vindex.output.base import AbstractOutputHandler
 from vindex.output.console import ConsoleHandler
+from vindex.output.csv import CSVHandler
 from vindex.output.html import HTMLHandler
 from vindex.output.jsonl import JSONLHandler
 from vindex.output.sarif import SARIFHandler
@@ -301,8 +302,9 @@ class Scanner:
     async def setup_output(self) -> None:
         """Instantiate the configured output handlers.
 
-        When no handler is configured, an HTML report (``report.html``) is
-        produced by default so a scan always yields a human-readable artifact.
+        When no handler is configured, an HTML summary (``report.html``) plus
+        complete ``results/scan_<timestamp>.jsonl`` and ``.csv`` streams are
+        produced, so every finding is always available.
 
         When pseudonymization is enabled, every handler is wrapped so it emits
         pseudonymized data; file-based handlers additionally get a second, clear
@@ -314,16 +316,23 @@ class Scanner:
         scan_id = self.checkpoint.scan_id if self.checkpoint else None
 
         handlers = self.settings.output.handlers
-        if not handlers:
-            handlers = [OutputHandlerConfig(type="html")]
-
         timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        if not handlers:
+            # Defaults: a compact HTML summary plus complete JSONL and CSV
+            # streams so every finding is always available for review/import.
+            handlers = [
+                OutputHandlerConfig(type="html"),
+                OutputHandlerConfig(type="jsonl", path=f"results/scan_{timestamp}.jsonl"),
+                OutputHandlerConfig(type="csv", path=f"results/scan_{timestamp}.csv"),
+            ]
 
         concrete: list[AbstractOutputHandler] = []
         for handler in handlers:
             path = _expand_timestamp(handler.path, timestamp)
             if handler.type == "jsonl":
                 concrete.append(JSONLHandler(path or "results.jsonl"))
+            elif handler.type == "csv":
+                concrete.append(CSVHandler(path or "results.csv"))
             elif handler.type == "sarif":
                 concrete.append(SARIFHandler(path or "results.sarif"))
             elif handler.type == "console":
@@ -396,10 +405,12 @@ class Scanner:
         ai_path = _ai_output_path(str(path), suffix)
         if isinstance(handler, JSONLHandler):
             return JSONLHandler(ai_path)
+        if isinstance(handler, CSVHandler):
+            return CSVHandler(ai_path)
         if isinstance(handler, SARIFHandler):
             return SARIFHandler(ai_path)
         if isinstance(handler, HTMLHandler):
-            return HTMLHandler(ai_path)
+            return HTMLHandler(ai_path, max_findings=handler.max_findings)
         return None
 
     # -- table discovery ----------------------------------------------------

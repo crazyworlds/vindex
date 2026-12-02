@@ -55,7 +55,7 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Correlation | Read-only SQL scenarios join tables (recent WordPress/Joomla/Magento/PrestaShop/Moodle/Drupal admins), with custom inline or YAML hunts |
 | Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
-| Output | JSONL, SARIF 2.1.0, HTML report, console and results-table writers, combinable |
+| Output | JSONL, CSV, SARIF 2.1.0, HTML report, console and results-table writers, combinable |
 | Safety | Parameterised DB access, restricted Python namespace, blob-size limits |
 
 ---
@@ -683,7 +683,7 @@ oriented to DFIR review and third-party verification:
   (or per source file when the line has no client address), and file findings
   are grouped when the same SHA-256 appears in several paths. Each group shows
   the total count, distinct targets, the top targets and a few sample lines;
-  the JSONL and SARIF outputs keep every individual finding.
+  the JSONL, CSV and SARIF outputs keep every individual finding.
 - **Closed by default**: every collapsible panel starts closed, with an
   *Open all / Close all* control to expand them in one click.
 - **Readable without JavaScript**: findings, locators and evidence are rendered
@@ -695,10 +695,23 @@ output:
   handlers:
     - type: html
       path: "results/scan_${TIMESTAMP}.html"
+      max_findings: 2000      # cap rendered findings (most severe); 0 = all
 ```
 
-Matches are accumulated in memory and the report is written once at the end of
-the scan (like the `sarif` handler).
+The HTML is a compact human summary: by default it renders the 2000 most severe
+findings (with a banner when more were omitted) and clips oversized values, so
+the file stays small even on scans with tens of thousands of matches. All
+findings are always available in full in the `jsonl` and `csv` outputs. Set
+`max_findings: 0` to render every finding in the HTML (larger file, bounded by
+the row clipping).
+
+When no output handler is configured, Vindex writes `report.html` **plus**
+complete `results/scan_<timestamp>.jsonl` and `results/scan_<timestamp>.csv`
+streams, so the full result set is always produced.
+
+The report is written once at the end of the scan (like the `sarif` handler).
+Only a bounded set of database rows is retained for rendering, so memory does
+not grow with the number of findings; summary counters remain exact.
 
 ---
 

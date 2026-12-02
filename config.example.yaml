@@ -186,11 +186,14 @@ scenarios:
   #       SELECT id, email FROM {users} WHERE email LIKE '%@example.test'
 
 output:
-  # If no handlers are configured, Vindex writes a self-contained HTML report
-  # to "report.html" by default.
+  # If no handlers are configured, Vindex writes a self-contained HTML summary
+  # (report.html) plus complete results/scan_<timestamp>.jsonl and .csv streams,
+  # so every finding is always available.
   handlers:
     - type: jsonl
       path: "results/scan_${TIMESTAMP}.jsonl"
+    - type: csv
+      path: "results/scan_${TIMESTAMP}.csv"
     - type: sarif
       path: "results/scan_${TIMESTAMP}.sarif"
     - type: console

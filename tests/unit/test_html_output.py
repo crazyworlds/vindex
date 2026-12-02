@@ -210,14 +210,17 @@ def test_empty_scan(tmp_path):
     assert re.search(r'<div class="n">0</div><div class="l">Total findings</div>', html)
 
 
-def test_html_is_the_default_output(tmp_path, monkeypatch):
-    """With no handlers configured, the scanner falls back to an HTML report."""
+def test_default_output_is_html_jsonl_and_csv(tmp_path, monkeypatch):
+    """With no handlers configured, the scanner emits HTML plus complete
+    JSONL and CSV streams (so every finding is always available)."""
 
     import asyncio
 
     from vindex.config import OutputConfig, VindexSettings
     from vindex.core.scanner import Scanner
+    from vindex.output.csv import CSVHandler
     from vindex.output.html import HTMLHandler
+    from vindex.output.jsonl import JSONLHandler
 
     monkeypatch.chdir(tmp_path)
     settings = VindexSettings(output=OutputConfig())
@@ -225,8 +228,10 @@ def test_html_is_the_default_output(tmp_path, monkeypatch):
 
     asyncio.run(scanner.setup_output())
 
-    assert len(scanner.output_handlers) == 1
-    assert isinstance(scanner.output_handlers[0], HTMLHandler)
+    types = {type(h) for h in scanner.output_handlers}
+    assert HTMLHandler in types
+    assert JSONLHandler in types
+    assert CSVHandler in types
 
 
 def test_origin_filter_for_db_files_and_logs(tmp_path):

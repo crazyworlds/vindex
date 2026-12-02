@@ -252,7 +252,7 @@ vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 | `--batch-size` | Rows per batch (default: from config, 10000) |
 | `--workers` | Parallel table workers (default: from config, 4) |
 | `--resume / --no-resume` | Resume from a checkpoint (defaults to config) |
-| `--output TYPE[:PATH]` | Output handler: jsonl, sarif, console, table |
+| `--output TYPE[:PATH]` | Output handler: jsonl, csv, sarif, console, table, html |
 | `--no-cache` | Ignore the compiled-rule cache |
 | `--dry-run` | Show the scan plan without scanning |
 | `-v, --verbose` | Show per-rule skip details and one progress line per file |

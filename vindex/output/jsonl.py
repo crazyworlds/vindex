@@ -74,6 +74,13 @@ class JSONLHandler(AbstractOutputHandler):
         pass
 
     def finalize(self) -> None:
+        if self._file is None:
+            # Create the artifact even for a clean scan (no matches).
+            try:
+                self.path.touch(exist_ok=True)
+            except OSError:
+                return
+            return
         if self._file is not None:
             try:
                 self._file.flush()

@@ -71,7 +71,19 @@ class HTMLHandler(AbstractOutputHandler):
         self.max_findings = (
             self._DEFAULT_MAX_FINDINGS if max_findings is None else max(0, max_findings)
         )
-        self._rows: list[dict[str, Any]] = []
+        # Rows are kept for rendering, but memory is bounded: database findings
+        # are individual and capped to `max_findings` (most severe kept), while
+        # log/file findings are retained for grouping (they collapse to a few
+        # entries). Summary counters below are always exact, independent of
+        # what is retained for rendering.
+        self._db_rows: list[dict[str, Any]] = []
+        self._other_rows: list[dict[str, Any]] = []
+        self._total = 0
+        self._by_severity: dict[str, int] = {sev: 0 for sev in _SEVERITIES}
+        self._by_origin: dict[str, int] = {"db": 0, "files": 0, "logs": 0}
+        self._by_type: dict[str, int] = {}
+        self._by_rule: dict[str, int] = {}
+        self._affected: dict[str, set[str]] = {"db": set(), "files": set(), "logs": set()}
         self._interned: dict[str, str] = {}
         self._coverage: dict[str, Any] = {
             "tables": {},  # table -> (rows, columns)
@@ -95,7 +107,46 @@ class HTMLHandler(AbstractOutputHandler):
         row = self._row(match)
         for key in ("rule_name", "rule_type", "table", "severity", "timestamp"):
             row[key] = self._intern(row.get(key))
-        self._rows.append(row)
+        self._count_row(row)
+        if row["origin"] == "db" and self.max_findings:
+            self._db_rows.append(row)
+            if len(self._db_rows) > self.max_findings:
+                self._db_rows.sort(key=self._sev_sort_key)
+                self._db_rows.pop()
+        else:
+            self._other_rows.append(row)
+
+    @staticmethod
+    def _sev_sort_key(row: dict[str, Any]) -> tuple[int, str, str]:
+        sev = row.get("severity")
+        return (
+            _SEVERITIES.index(sev) if sev in _SEVERITIES else len(_SEVERITIES),
+            str(row.get("table") or ""),
+            str(row.get("timestamp") or ""),
+        )
+
+    @staticmethod
+    def _entry_sort_key(entry: dict[str, Any]) -> tuple[int, str]:
+        sev = entry.get("severity")
+        rank = _SEVERITIES.index(sev) if sev in _SEVERITIES else len(_SEVERITIES)
+        target = entry.get("table")
+        if not target and entry.get("rows"):
+            target = entry["rows"][0].get("table")
+        return (rank, str(target or ""))
+
+    def _count_row(self, row: dict[str, Any]) -> None:
+        self._total += 1
+        sev = row.get("severity") or "INFO"
+        self._by_severity[sev] = self._by_severity.get(sev, 0) + 1
+        origin = row.get("origin") or "logs"
+        self._by_origin[origin] = self._by_origin.get(origin, 0) + 1
+        rule_type = row.get("rule_type") or "UNKNOWN"
+        self._by_type[rule_type] = self._by_type.get(rule_type, 0) + 1
+        name = row.get("rule_name") or row.get("rule_id") or "unknown"
+        self._by_rule[name] = self._by_rule.get(name, 0) + 1
+        target = row.get("table") or (row.get("meta") or {}).get("file") or ""
+        if target and len(self._affected[origin]) < 100_000:
+            self._affected[origin].add(str(target))
 
     def write_result(self, result: ScanResult) -> None:
         """Accumulate coverage counters for the report's evidence section.
@@ -129,22 +180,23 @@ class HTMLHandler(AbstractOutputHandler):
         cov["errors"] += len(result.errors)
 
     def finalize(self) -> None:
-        rows = self._rows
-        # Stable, review-friendly order: severity, then table, then timestamp.
-        rows.sort(key=lambda r: (_SEVERITIES.index(r["severity"])
-                                 if r["severity"] in _SEVERITIES else len(_SEVERITIES),
-                                 r["table"], r["timestamp"] or ""))
-        total = len(rows)
-        rendered = rows
-        if self.max_findings and total > self.max_findings:
-            rendered = rows[: self.max_findings]
-        entries = _group_rows(rendered)
-        # Summary counts use all rows so totals stay accurate even when the
-        # rendered list is capped.
-        summary = self._summary(rows, self._coverage, entries)
-        summary["rendered"] = len(rendered)
-        summary["omitted"] = total - len(rendered)
-        html = _render(self.title, entries, summary)
+        # Group first (logs/files collapse into a few entries with correct
+        # counts), then cap the number of rendered entries. Database rows are
+        # already capped at write time.
+        entries = _group_rows(self._other_rows)
+        entries.extend(self._db_rows)
+        entries.sort(key=self._entry_sort_key)
+        total = self._total
+        rendered = entries
+        if self.max_findings and len(rendered) > self.max_findings:
+            rendered = rendered[: self.max_findings]
+        rendered_findings = sum(
+            len(entry["rows"]) if "rows" in entry else 1 for entry in rendered
+        )
+        summary = self._summary(self._coverage, rendered)
+        summary["rendered"] = rendered_findings
+        summary["omitted"] = max(0, total - rendered_findings)
+        html = _render(self.title, rendered, summary)
         try:
             self.path.write_text(html, encoding="utf-8")
         except OSError as exc:
@@ -182,30 +234,13 @@ class HTMLHandler(AbstractOutputHandler):
             "origin": origin,
         }
 
-    @staticmethod
     def _summary(
-        rows: list[dict[str, Any]],
+        self,
         coverage: dict[str, Any],
         entries: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        by_severity = {sev: 0 for sev in _SEVERITIES}
-        by_origin = {"db": 0, "files": 0, "logs": 0}
-        by_type: dict[str, int] = {}
-        by_rule: dict[str, int] = {}
-        affected: dict[str, set[str]] = {"db": set(), "files": set(), "logs": set()}
-        for row in rows:
-            sev = row["severity"]
-            by_severity[sev] = by_severity.get(sev, 0) + 1
-            origin = row.get("origin") or "logs"
-            by_origin[origin] = by_origin.get(origin, 0) + 1
-            rule_type = row.get("rule_type") or "UNKNOWN"
-            by_type[rule_type] = by_type.get(rule_type, 0) + 1
-            name = row.get("rule_name") or row.get("rule_id") or "unknown"
-            by_rule[name] = by_rule.get(name, 0) + 1
-            target = row.get("table") or (row.get("meta") or {}).get("file") or ""
-            if target:
-                affected[origin].add(str(target))
-
+        # Counters are accumulated in write_match, so they stay exact even when
+        # only a bounded subset of rows is retained for rendering.
         tables = coverage.get("tables") or {}
         columns = sum(entry[1] for entry in tables.values())
         db_rows = sum(entry[0] for entry in tables.values())
@@ -221,17 +256,17 @@ class HTMLHandler(AbstractOutputHandler):
         )
 
         return {
-            "total": len(rows),
+            "total": self._total,
             "groups": sum(
                 1
                 for entry in (entries or [])
                 if "rows" in entry and len(entry["rows"]) > 1
             ),
-            "by_severity": by_severity,
-            "by_origin": by_origin,
-            "by_type": dict(sorted(by_type.items(), key=lambda kv: -kv[1])),
-            "top_rules": sorted(by_rule.items(), key=lambda kv: -kv[1])[:10],
-            "affected": {key: len(value) for key, value in affected.items()},
+            "by_severity": dict(self._by_severity),
+            "by_origin": dict(self._by_origin),
+            "by_type": dict(sorted(self._by_type.items(), key=lambda kv: -kv[1])),
+            "top_rules": sorted(self._by_rule.items(), key=lambda kv: -kv[1])[:10],
+            "affected": {key: len(value) for key, value in self._affected.items()},
             "tables": len(tables),
             "columns": columns,
             "db_rows": db_rows,

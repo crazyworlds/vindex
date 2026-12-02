@@ -97,7 +97,7 @@ logging:
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
 | `update` | Base rule URLs, extra Sigma/YARA/IOC sources, IOC feeds |
 | `scenarios` | Read-only SQL hunts for cross-table correlation (bundled + inline) |
-| `output` | Enabled output handlers (jsonl, sarif, console, table) |
+| `output` | Enabled output handlers (jsonl, csv, sarif, console, table, html) |
 | `sigma_mapping` | Sigma field → column overrides and auto-discovery |
 | `pseudonymization` | Reversible, semantic pseudonymization for AI-safe reports (dual `.ai.*` output) |
 | `logging` | Log level and format |
@@ -141,6 +141,8 @@ output:
   handlers:
     - type: jsonl
       path: "results/scan.jsonl"
+    - type: csv
+      path: "results/scan.csv"       # complete, streamed one row per finding
     - type: sarif
       path: "results/scan.sarif"
     - type: console
@@ -155,8 +157,8 @@ output:
 
 | Field | Applies to | Meaning |
 |-------|------------|---------|
-| `type` | all | `jsonl` \| `sarif` \| `console` \| `table` \| `html` |
-| `path` | jsonl, sarif, html | Output file path (created with parent directories) |
+| `type` | all | `jsonl` \| `csv` \| `sarif` \| `console` \| `table` \| `html` |
+| `path` | jsonl, csv, sarif, html | Output file path (created with parent directories) |
 | `level` | console | Console verbosity |
 | `max_findings` | html | Cap rendered findings (most severe kept); `0` = unlimited (default 2000) |
 | `database_uri` | table | SQLite target database for results |
@@ -381,7 +383,7 @@ pseudonymization:
   custom_types: []
 ```
 
-When enabled, file-based handlers (jsonl, sarif, html) produce **dual output**:
+When enabled, file-based handlers (jsonl, csv, sarif, html) produce **dual output**:
 a clear report for internal DFIR use and a pseudonymized `*.ai.*` twin for the
 LLM. Stream handlers (console, table) emit only the pseudonymized view. The
 HTML `.ai.*` report carries a 🔒 badge.
