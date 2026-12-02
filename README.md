@@ -13,6 +13,30 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 
 ---
 
+## Table of contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [CLI reference](#cli-reference)
+- [Rule engines](#rule-engines)
+- [File and log scanning](#file-and-log-scanning)
+- [Correlation scenarios](#correlation-scenarios)
+- [IOC feeds and matching](#ioc-feeds)
+- [Updating rules from upstream](#updating-rules-from-upstream)
+- [Resume and checkpoints](#resume-and-checkpoints)
+- [Configuration](#configuration)
+- [Output formats](#output-formats)
+- [Environment variables](#environment-variables)
+- [Exit codes](#exit-codes)
+- [Architecture](#architecture)
+- [Development](#development)
+- [Troubleshooting](#troubleshooting)
+- [Security notes](#security-notes)
+- [License](#license)
+
+---
+
 ## Features
 
 | Area | What you get |
@@ -51,6 +75,9 @@ python -m pip install --upgrade pip
 ```
 
 ### 2. Install Vindex
+
+Target platforms are Linux and Windows. `yara-python` ships wheels for CPython
+3.11–3.13 on both, so no compiler is needed on supported platforms.
 
 Standard install (SQLite, YARA, DSL/Python rules):
 
@@ -514,14 +541,101 @@ See [`docs/configuration.md`](docs/configuration.md) for the full reference.
 
 ---
 
-## Output
+## Output formats
 
-Multiple handlers can run at once with `--output` or `output.handlers`:
+Multiple handlers can run at once with `--output TYPE[:PATH]` (repeatable) or
+`output.handlers` in the configuration. Every handler receives every match as
+soon as it is found.
 
-- `jsonl` — one JSON object per match, streamed and flushed per line
-- `sarif` — SARIF 2.1.0 log written on completion
-- `console` — Rich-formatted matches and per-table summary
-- `table` — matches inserted into a `scan_results` table (name configurable)
+| Handler | `type` | Notes |
+|---------|--------|-------|
+| JSONL | `jsonl` | One JSON object per match, streamed and flushed per line |
+| SARIF | `sarif` | SARIF 2.1.0 log written on completion |
+| Console | `console` | Rich-formatted matches and a per-table summary |
+| Table | `table` | Matches inserted into a `scan_results` table (SQLite only) |
+
+### JSONL schema
+
+Each line is one match:
+
+```json
+{
+  "rule_id": "sigma:packs/generic/webshell_in_database.yml",
+  "rule_type": "SIGMA_MEMORY",
+  "rule_name": "Web Shell Marker In Database",
+  "severity": "CRITICAL",
+  "tags": ["attack.t1505.003"],
+  "meta": {"module": "sql", "source": "…"},
+  "matched_data": {"post_content": "…"},
+  "row_pk": 42,
+  "table": "wp_posts",
+  "timestamp": "2026-12-02T09:15:00+00:00"
+}
+```
+
+`rule_type` is one of `YARA`, `SIGMA_SQL`, `SIGMA_MEMORY`, `DSL`, `PYTHON`,
+`IOC`. For the `files` and `logs` modules, `table` carries the file path,
+`row_pk` the line number (logs) or the SHA-256 (files), and `meta` includes
+`file`, `line`/`size` and `sha256`. `secrets_in_values` rules redact the
+matched secret and report only a four-character preview.
+
+### SARIF
+
+A single SARIF 2.1.0 `runs[0]` is produced: each distinct `rule_id` becomes a
+rule descriptor and each match a result. Severity maps to SARIF levels
+(`CRITICAL`/`HIGH` → `error`, `MEDIUM` → `warning`, `LOW`/`INFO` → `note`).
+`artifactLocation.uri` is the table name (or file path), and `row_pk` is kept
+in `properties`.
+
+### Table handler
+
+Inserts matches into a SQLite table (default `scan_results`, configurable with
+`table:`). Columns: `id`, `scan_id`, `rule_id`, `rule_type`, `rule_name`,
+`severity`, `tags`, `matched_data`, `row_pk`, `table_name`, `timestamp`,
+`source`. It requires a database connection and uses its own connection so the
+worker pool never shares it.
+
+```yaml
+output:
+  handlers:
+    - type: table
+      database_uri: "sqlite:///results.db"
+      table: "scan_results"
+```
+
+---
+
+## Environment variables
+
+Configuration is layered: built-in defaults → `VindexSettings` environment
+variables → the YAML file → CLI flags. The YAML file and the environment both
+support `${ENV:VAR}` placeholders, which are expanded before validation.
+
+| Variable / placeholder | Effect |
+|------------------------|--------|
+| `${ENV:VAR}` in YAML | Replaced with the value of `VAR`; a missing variable becomes an empty string |
+| `VINDEX_*` | Any top-level setting can be overridden with a `VINDEX_`-prefixed variable (e.g. `VINDEX_LOG_LEVEL=DEBUG`); a `.env` file in the working directory is read automatically |
+| `ABUSECH_AUTH_KEY` | Free abuse.ch Auth-Key required by the `urlhaus` and `threatfox` feeds (or pass `--abusech-key`) |
+
+Keep secrets out of the YAML file:
+
+```yaml
+database:
+  uri: "postgresql://vindex:${ENV:DB_PASSWORD}@db.internal/app"
+```
+
+Credentials are never logged.
+
+---
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success |
+| `1` | Runtime error (configuration, connection, authentication, update failure) |
+| `2` | Usage error (invalid option value, unknown feed/kind) |
+| `130` | Interrupted by the user (Ctrl-C) |
 
 ---
 
@@ -530,29 +644,40 @@ Multiple handlers can run at once with `--output` or `output.handlers`:
 ```
 vindex/
 ├── run.py                 # CLI launcher (root)
+├── config.example.yaml    # Annotated starter configuration
 ├── vindex/
 │   ├── cli.py             # Typer commands
-│   ├── config.py          # Pydantic settings + env interpolation
-│   ├── models.py          # RuleMatch, RowBatch, TableSpec, ...
-│   ├── core/scanner.py    # Orchestration, batching, concurrency
-│   ├── db/                # AbstractDatabase + SQLite implementation
-│   ├── rules/             # YARA, Sigma, DSL, Python engines + cache/updater
-│   ├── ioc/               # Loaders (CSV/MISP/STIX) + matcher
+│   ├── config.py          # Pydantic settings + env interpolation + standard sources
+│   ├── models.py          # RuleMatch, RowBatch, TableSpec, ScanResult, ColumnInfo
+│   ├── exceptions.py      # VindexError hierarchy
+│   ├── scenarios.py       # Read-only SQL correlation engine + loader
+│   ├── updater.py         # Unified `vindex update` runner
+│   ├── core/
+│   │   ├── scanner.py     # Orchestration, batching, concurrency, push-down
+│   │   ├── file_scanner.py# Filesystem module (YARA, hashes, IOC)
+│   │   ├── log_scanner.py # Log module (Sigma in memory, IOC)
+│   │   ├── logparse.py    # Apache/Nginx/JSON/syslog/kv/raw parsers
+│   │   └── paths.py       # Glob/path expansion with excludes
+│   ├── db/                # AbstractDatabase + SQLite/MySQL/PostgreSQL adapters
+│   ├── rules/             # YARA, Sigma, DSL, Python engines + cache/registry/updater
+│   ├── ioc/               # Loaders (CSV/MISP/STIX) + Aho-Corasick matcher + feeds
 │   ├── checkpoint/        # SQLite checkpoint store and manager
 │   ├── output/            # JSONL, SARIF, console, table handlers
 │   └── utils/             # Sigma field mapping
-├── tests/                 # Unit + SQLite integration tests
+├── packs/                 # Curated post-exploitation rules + scenarios (see packs/README.md)
+├── tests/                 # Unit + SQLite/MySQL/PostgreSQL integration tests
 └── docs/                  # Configuration, rules and usage guides
 ```
 
 Scan flow:
 
-1. load configuration (YAML + environment)
-2. connect to the database and discover tables
+1. load configuration (defaults → env → YAML → CLI overrides)
+2. connect to the database (if the `sql` module is enabled) and discover tables
 3. compile rules (with disk cache) and build IOC matchers
-4. stream each table in batches; run every eligible engine per batch
+4. stream each table in batches across a pool of per-worker connections; run
+   every eligible engine per batch; apply Sigma SQL push-down when safe
 5. emit matches to all output handlers and update the checkpoint
-6. finalise outputs and print a per-table summary
+6. run correlation scenarios, finalise outputs and print a per-table summary
 
 ---
 
@@ -560,12 +685,27 @@ Scan flow:
 
 ```bash
 pip install -e ".[dev]"
-pytest                 # 56+ tests, SQLite integration included
+pytest                 # unit + integration tests (SQLite included)
 ruff check vindex tests
+mypy vindex            # optional static type check
 ```
 
 Continuous integration runs lint, tests (Python 3.11–3.13) and a wheel build
 via GitHub Actions.
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely cause and fix |
+|---------|----------------------|
+| `No database.uri or database.type configured` | Set `database.uri` (or structured fields) or pass `--db-uri`. |
+| *Access denied* / *password authentication failed* | Wrong credentials; authentication failures are reported verbatim and exit with status 1. Use `${ENV:VAR}` for the password. |
+| Sigma push-down never engages | Push-down requires Sigma to be the only active engine and **every** Sigma rule to be translatable. Remove other engines/dirs or set `sigma_mode: memory`. |
+| A pack rule does not match | Pack rules target specific columns; a table without those columns is skipped. Confirm the table/columns with `vindex list-tables`. |
+| `urlhaus`/`threatfox` skipped | Set `ABUSECH_AUTH_KEY` (free) or pass `--abusech-key`; `--feed all` skips keyed feeds with a warning. |
+| Resume does not continue | Keep the same `scan.scan_id` and enable `scan.resume` (or `--resume`). Inspect with `vindex list-scans`. |
+| A rule fails to compile | Unknown Sigma modifier or invalid syntax; run `vindex test-rules --rules-dir <dir>` to see the exact error. |
 
 ---
 

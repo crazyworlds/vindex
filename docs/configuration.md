@@ -85,6 +85,65 @@ logging:
 
 CLI flags override config values where applicable.
 
+## Configuration layers and environment
+
+Settings are resolved in this order, each layer overriding the previous one:
+
+1. built-in defaults in `vindex/config.py`
+2. `VINDEX_*` environment variables and a `.env` file in the working directory
+3. the YAML file passed with `--config`
+4. CLI flags
+
+Any top-level section can be overridden with a `VINDEX_`-prefixed variable
+(for example `VINDEX_LOG_LEVEL=DEBUG`).
+
+### `${ENV:VAR}` interpolation
+
+`${ENV:VAR}` placeholders anywhere in the YAML file are expanded from the
+environment before validation. A missing variable resolves to an empty string,
+so optional credentials never break loading. This keeps secrets out of the
+file:
+
+```yaml
+database:
+  uri: "postgresql://vindex:${ENV:DB_PASSWORD}@db.internal/app"
+```
+
+The free abuse.ch Auth-Key used by the `urlhaus` and `threatfox` feeds is read
+from `ABUSECH_AUTH_KEY` (or `--abusech-key`).
+
+## Output handlers
+
+`output.handlers` lists one or more writers; the same match is sent to all of
+them.
+
+```yaml
+output:
+  handlers:
+    - type: jsonl
+      path: "results/scan.jsonl"
+    - type: sarif
+      path: "results/scan.sarif"
+    - type: console
+      level: "info"            # info | debug | ...
+    - type: table              # SQLite only; needs a database connection
+      database_uri: "sqlite:///results.db"
+      table: "scan_results"
+```
+
+| Field | Applies to | Meaning |
+|-------|------------|---------|
+| `type` | all | `jsonl` \| `sarif` \| `console` \| `table` |
+| `path` | jsonl, sarif | Output file path (created with parent directories) |
+| `level` | console | Console verbosity |
+| `database_uri` | table | SQLite target database for results |
+| `table` | table | Results table name (default `scan_results`) |
+
+The `table` handler writes `id`, `scan_id`, `rule_id`, `rule_type`,
+`rule_name`, `severity`, `tags`, `matched_data`, `row_pk`, `table_name`,
+`timestamp` and `source` columns, and uses its own connection so it never
+shares the worker pool's connection.
+
 ## Modules
 
 `scan.modules` selects what runs. The default is `["sql"]`; combine freely:

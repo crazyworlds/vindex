@@ -5,8 +5,10 @@ rules, custom DSL rules, Python callables, and IOCs.
 
 ## Install
 
-Always install inside a virtual environment; installing into the system Python
-is discouraged and blocked by default on modern distributions (PEP 668).
+Target platforms are Linux and Windows; `yara-python` has wheels for CPython
+3.11–3.13 on both. Always install inside a virtual environment; installing into
+the system Python is discouraged and blocked by default on modern
+distributions (PEP 668).
 
 ```bash
 git clone https://github.com/crazyworlds/vindex.git
@@ -219,3 +221,60 @@ Checkpoints live in `~/.cache/vindex/checkpoints.db`. To resume, keep the same
 ```bash
 vindex version
 ```
+
+## Output formats
+
+Pass `--output TYPE[:PATH]` more than once, or list handlers under
+`output.handlers`, to write several formats in one run:
+
+```bash
+vindex scan --config config.yaml \
+    --output jsonl:results/scan.jsonl \
+    --output sarif:results/scan.sarif \
+    --output console
+```
+
+| `type` | Behaviour |
+|--------|-----------|
+| `jsonl` | One JSON object per match, streamed and flushed per line |
+| `sarif` | SARIF 2.1.0 log written when the scan finishes |
+| `console` | Rich-formatted matches plus a per-table summary |
+| `table` | Matches inserted into a SQLite `scan_results` table (needs a database) |
+
+Every JSONL line carries `rule_id`, `rule_type` (`YARA`, `SIGMA_SQL`,
+`SIGMA_MEMORY`, `DSL`, `PYTHON`, `IOC`), `rule_name`, `severity`, `tags`,
+`meta`, `matched_data`, `row_pk`, `table` and an ISO-8601 `timestamp`. For the
+`files` and `logs` modules, `table` is the file path and `row_pk` is the line
+number (logs) or the SHA-256 (files).
+
+## Environment variables
+
+Settings resolve in this order: defaults → `VINDEX_*` environment variables
+(and a `.env` file in the working directory) → the YAML config → CLI flags.
+Inside the YAML file, `${ENV:VAR}` is expanded from the environment before
+validation (a missing variable becomes an empty string).
+
+```bash
+export DB_PASSWORD="s3cret"          # referenced as ${ENV:DB_PASSWORD} in YAML
+export ABUSECH_AUTH_KEY="your-key"   # required by the urlhaus/threatfox feeds
+vindex scan --config config.yaml
+```
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success |
+| `1` | Runtime error (configuration, connection, authentication, update failure) |
+| `2` | Usage error (invalid option value, unknown feed/kind) |
+| `130` | Interrupted by the user (Ctrl-C) |
+
+## Troubleshooting
+
+- **`No database.uri or database.type configured`** — set `database.uri` or pass `--db-uri`.
+- **Authentication failed** — credentials are reported verbatim and exit 1; keep the password in `${ENV:VAR}`.
+- **Sigma push-down not used** — it requires Sigma as the only engine and all rules translatable; otherwise use `sigma_mode: memory`.
+- **A pack rule never matches** — its columns are absent from the table; verify with `vindex list-tables`.
+- **Keyed feeds skipped** — set `ABUSECH_AUTH_KEY` or pass `--abusech-key`.
+- **Resume does nothing** — reuse the same `scan.scan_id` with `scan.resume: true` (or `--resume`); check `vindex list-scans`.
+- **A rule fails to compile** — run `vindex test-rules --rules-dir <dir>` for the exact error.

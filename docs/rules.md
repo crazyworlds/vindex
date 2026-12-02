@@ -2,6 +2,25 @@
 
 Vindex supports five rule types: YARA, Sigma, DSL, Python, and IOC.
 
+## Rule metadata and severity
+
+Every rule reports a `severity`, one of `INFO`, `LOW`, `MEDIUM`, `HIGH`,
+`CRITICAL` (default `MEDIUM` when unset). Sigma uses the rule's `level`; YARA
+uses a severity tag if present, otherwise `MEDIUM`; DSL and Python set it
+explicitly. Each match carries:
+
+| Field | Meaning |
+|-------|---------|
+| `rule_id` | Engine-prefixed identifier (`sigma:…`, `yara:…`, `python:…`, `ioc:…`) |
+| `rule_type` | `YARA`, `SIGMA_SQL`, `SIGMA_MEMORY`, `DSL`, `PYTHON`, `IOC` |
+| `rule_name` | Human-readable title |
+| `severity` | `INFO` \| `LOW` \| `MEDIUM` \| `HIGH` \| `CRITICAL` |
+| `tags` | Tags (e.g. ATT&CK technique IDs) |
+| `matched_data` | The offending column values / file excerpt (secrets redacted) |
+| `row_pk` | Primary key of the row, line number (logs) or SHA-256 (files) |
+| `table` | Table name, or file path for the files/logs modules |
+| `timestamp` | ISO-8601 match time (UTC) |
+
 ## YARA
 
 Place `.yar` or `.yara` files in the configured `rules.yara_dirs`. Rules are
