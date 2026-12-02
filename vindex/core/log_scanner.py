@@ -6,7 +6,6 @@ import asyncio
 import gzip
 import multiprocessing
 import os
-import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -18,6 +17,7 @@ from vindex.core.paths import expand_paths
 from vindex.exceptions import VindexError
 from vindex.ioc.loader import load_configured
 from vindex.ioc.matcher import IOCMatcher
+from vindex.log import log
 from vindex.models import RuleMatch, ScanResult
 from vindex.rules.registry import discover_rule_files
 from vindex.rules.sigma_engine import SigmaCompiledRule, SigmaEngine
@@ -155,18 +155,14 @@ class LogScanner:
                 return
             last_emit = now
             elapsed = max(now - started, 1e-9)
-            print(
-                f"[vindex] logs: {done}/{total} file(s), "
+            log(
+                f"logs: {done}/{total} file(s), "
                 f"{progress_lines} line(s), {progress_matches} match(es), "
-                f"{progress_lines / elapsed:.0f} lines/s",
-                file=sys.stderr,
+                f"{progress_lines / elapsed:.0f} lines/s"
             )
 
         if self.settings.scan.use_processes and len(paths) > 1:
-            print(
-                f"[vindex] logs: {len(paths)} file(s), worker processes enabled",
-                file=sys.stderr,
-            )
+            log(f"logs: {len(paths)} file(s), worker processes enabled")
             raw = await self._scan_in_processes(paths, record)
         else:
             semaphore = asyncio.Semaphore(max(1, self.settings.scan.max_workers))
@@ -244,10 +240,7 @@ class LogScanner:
                     # huge); time-gated so small files stay silent.
                     if lines % 100_000 == 0 and time.monotonic() - last_report >= 5.0:
                         last_report = time.monotonic()
-                        print(
-                            f"[vindex] logs: {path.name}: {lines} line(s)",
-                            file=sys.stderr,
-                        )
+                        log(f"logs: {path.name}: {lines} line(s)")
                     line = raw_line.rstrip("\r\n")
                     if not line:
                         continue

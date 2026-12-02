@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from vindex import __version__
 from vindex.exceptions import OutputError
 from vindex.models import RuleMatch, ScanResult
 from vindex.output.base import AbstractOutputHandler
@@ -37,7 +38,7 @@ class SARIFHandler(AbstractOutputHandler):
                     "tool": {
                         "driver": {
                             "name": "vindex",
-                            "version": "0.1.0",
+                            "version": __version__,
                             "rules": self._build_rules(),
                         }
                     },

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vindex"
-version = "0.1.0"
+version = "0.1.0rc1"
 description = "Database scanner with Sigma, YARA, and IOC support for incident response"
 readme = "README.md"
 requires-python = ">=3.11"

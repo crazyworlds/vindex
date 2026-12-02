@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +16,7 @@ from vindex.db.factory import create_database
 from vindex.exceptions import DatabaseError, VindexError
 from vindex.ioc.loader import load_configured
 from vindex.ioc.matcher import IOCMatcher
+from vindex.log import log
 from vindex.models import RuleMatch, ScanResult, TableSpec
 from vindex.output.base import AbstractOutputHandler
 from vindex.output.console import ConsoleHandler
@@ -176,7 +176,7 @@ class Scanner:
         ``--verbose``. The per-engine summary line still reports the count.
         """
         if self.verbose:
-            print(f"[vindex] skipping rule {path}: {exc}", file=sys.stderr)
+            log(f"skipping rule {path}: {exc}")
 
     async def load_rules(self) -> None:
         """Load and compile the rule sets required by the enabled modules."""
@@ -240,11 +240,10 @@ class Scanner:
                 elapsed = time.perf_counter() - started
                 for compiled in compiled_rules:
                     self.registry.register(engine_name, compiled)
-                print(
-                    f"[vindex] {engine_name}: {len(paths)} file(s), "
+                log(
+                    f"{engine_name}: {len(paths)} file(s), "
                     f"{len(compiled_rules)} compiled set(s), {skipped} skipped, "
-                    f"{elapsed:.1f}s",
-                    file=sys.stderr,
+                    f"{elapsed:.1f}s"
                 )
                 continue
             for path in paths:
@@ -292,10 +291,9 @@ class Scanner:
 
         iocs = load_configured(self.settings.iocs)
 
-        print(
-            f"[vindex] IOCs: {len(iocs)} indicator(s) from "
-            f"{', '.join(self.settings.iocs.dirs) or '(none)'}",
-            file=sys.stderr,
+        log(
+            f"IOCs: {len(iocs)} indicator(s) from "
+            f"{', '.join(self.settings.iocs.dirs) or '(none)'}"
         )
         self.ioc_matcher = IOCMatcher(iocs)
 
@@ -806,10 +804,7 @@ class Scanner:
             if now - last_emit >= 3.0:
                 last_emit = now
                 mb = scanner.stats.get("bytes", 0) / 1_048_576
-                print(
-                    f"[vindex] files: {done_files} file(s), {mb:.1f} MB",
-                    file=sys.stderr,
-                )
+                log(f"files: {done_files} file(s), {mb:.1f} MB")
 
         found_errors: list[str] = []
         started = time.perf_counter()
@@ -821,13 +816,12 @@ class Scanner:
         elapsed = time.perf_counter() - started
         stats = scanner.stats
         mb = stats["bytes"] / 1_048_576 if "bytes" in stats else 0.0
-        print(
-            f"[vindex] files: {result.rows_scanned} file(s), {mb:.1f} MB, "
+        log(
+            f"files: {result.rows_scanned} file(s), {mb:.1f} MB, "
             f"{elapsed:.1f}s ({mb / elapsed if elapsed else 0:.1f} MB/s); "
             f"enumerate {stats['enumerate']:.1f}s, read {stats['read']:.1f}s, "
             f"hash {stats['hash']:.1f}s, yara {stats['yara']:.1f}s, "
-            f"ioc {stats['ioc']:.1f}s (worker time)",
-            file=sys.stderr,
+            f"ioc {stats['ioc']:.1f}s (worker time)"
         )
         result.bytes_scanned = int(stats.get("bytes", 0))
         result.duration = elapsed

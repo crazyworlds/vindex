@@ -20,6 +20,7 @@ from pathlib import Path
 
 from vindex import __version__
 from vindex.exceptions import VindexError
+from vindex.log import log
 
 _PYPI_NAME = "vindex"
 
@@ -237,7 +238,7 @@ def run_upgrade(plan: UpgradePlan, *, stream: bool = True) -> int:
         if _is_git_repo(plan.source):
             pull_cmd = ["git", "-C", plan.source, "pull", "--ff-only"]
             if stream:
-                print(f"[vindex] {' '.join(pull_cmd)}")
+                log(f"{' '.join(pull_cmd)}", stream=sys.stdout)
             result = subprocess.run(pull_cmd)  # noqa: S603 - fixed command
             if result.returncode != 0:
                 raise VindexError(
@@ -246,6 +247,6 @@ def run_upgrade(plan: UpgradePlan, *, stream: bool = True) -> int:
                 )
 
     if stream:
-        print(f"[vindex] {' '.join(plan.pip_args)}")
+        log(f"{' '.join(plan.pip_args)}", stream=sys.stdout)
     result = subprocess.run(plan.pip_args)  # noqa: S603 - built from fixed parts
     return result.returncode
