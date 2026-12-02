@@ -55,3 +55,4 @@ AGENTS.md
 .zed/
 .github/copilot-instructions.md
 .github/instructions/
+*.html
