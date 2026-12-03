@@ -80,7 +80,7 @@ def _init_worker(settings_payload: dict) -> None:
             rules.append(compiled)
     indicators = load_configured(settings.iocs)
     matcher = IOCMatcher(indicators) if indicators else None
-    _WORKER = LogScanner(settings, engine, rules, matcher)
+    _WORKER = LogScanner(settings, engine, rules, matcher, quiet=True)
 
 
 def _scan_path(path: str) -> tuple[list[RuleMatch], int, str | None]:
@@ -107,10 +107,14 @@ class LogScanner:
         ioc_matcher: IOCMatcher | None,
         verbose: bool = False,
         progress: ScanProgress | None = None,
+        quiet: bool = False,
     ) -> None:
         self.settings = settings
         self.verbose = verbose
         self.progress = progress
+        # Worker processes share the parent's terminal but have no progress
+        # object: keep them silent so only the parent reports progress.
+        self.quiet = quiet
         self.config = settings.logs
         self.sigma_engine = sigma_engine
         self.sigma_rules = sigma_rules
@@ -271,10 +275,19 @@ class LogScanner:
                 for line_no, raw_line in enumerate(handle, start=1):
                     lines += 1
                     # In-file progress for very large logs (a single file can be
-                    # huge); time-gated so small files stay silent.
+                    # huge); time-gated so small files stay silent. With live
+                    # bars the count is shown on the track instead of scrolling
+                    # a new line every few seconds and garbling the display.
                     if lines % 100_000 == 0 and time.monotonic() - last_report >= 5.0:
                         last_report = time.monotonic()
-                        log(f"logs: {path.name}: {lines} line(s)")
+                        if self.quiet:
+                            pass
+                        elif self.progress is not None and self.progress.enabled:
+                            self.progress.set_detail(
+                                "logs", f"{path.name}: {lines:,} line(s)"
+                            )
+                        else:
+                            log(f"logs: {path.name}: {lines} line(s)")
                     line = raw_line.rstrip("\r\n")
                     if not line:
                         continue

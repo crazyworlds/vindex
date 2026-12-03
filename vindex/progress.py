@@ -25,7 +25,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
-from vindex.log import log
+from vindex.log import log, set_live_console
 
 _FALLBACK_INTERVAL = 3.0  # seconds between plain progress lines per track
 
@@ -81,11 +81,13 @@ class ScanProgress:
 
     def start(self) -> None:
         if self._bars is not None:
+            set_live_console(self._bars.console)
             self._bars.start()
 
     def stop(self) -> None:
         if self._bars is not None:
             self._bars.stop()
+            set_live_console(None)
 
     # -- tracks --------------------------------------------------------------
 
@@ -124,6 +126,9 @@ class ScanProgress:
             return
         track.detail = detail
         self._render(track)
+        # Without live bars the detail is the only signal a module is working
+        # (e.g. the DB pass, whose rows advance is separate): emit it throttled.
+        self._maybe_emit(track)
 
     def finish(self, key: str, summary: str) -> None:
         """Mark a track complete and print its final summary line."""
