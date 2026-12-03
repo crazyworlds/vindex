@@ -1,0 +1,37 @@
+name: Joomla Super User with personal or disposable mailbox
+id: scenario-joomla-admin-personal-mail
+description: >
+  A Joomla account in the Super Users group (group_id 8) whose e-mail is a
+  personal or disposable mailbox. Institutional sites rarely grant super
+  administration to such addresses; review the account and its login history.
+severity: HIGH
+tags:
+  - joomla
+  - persistence
+  - attack.t1136.001
+tables:
+  users: users
+  usergroup: user_usergroup_map
+mysql: |
+  SELECT u.id AS user_id, u.username, u.email, u.registerDate AS registered
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8
+    AND LOWER(u.email) REGEXP '@(gmail|yahoo|hotmail|outlook|live|icloud|protonmail|tutanota|yandex|mail\\.ru|mailinator|yopmail|guerrillamail|tempmail)\\.'
+sqlite: |
+  SELECT u.id AS user_id, u.username, u.email, u.registerDate AS registered
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8
+    AND (INSTR(LOWER(u.email), '@gmail.') > 0 OR INSTR(LOWER(u.email), '@yahoo.') > 0
+      OR INSTR(LOWER(u.email), '@hotmail.') > 0 OR INSTR(LOWER(u.email), '@outlook.') > 0
+      OR INSTR(LOWER(u.email), '@live.') > 0 OR INSTR(LOWER(u.email), '@icloud.') > 0
+      OR INSTR(LOWER(u.email), '@protonmail.') > 0 OR INSTR(LOWER(u.email), '@tutanota.') > 0
+      OR INSTR(LOWER(u.email), '@yandex.') > 0 OR INSTR(LOWER(u.email), '@mailinator.') > 0
+      OR INSTR(LOWER(u.email), '@yopmail.') > 0 OR INSTR(LOWER(u.email), '@tempmail') > 0)
+postgresql: |
+  SELECT u.id AS user_id, u.username, u.email, u."registerDate" AS registered
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8
+    AND LOWER(u.email) ~ '@(gmail|yahoo|hotmail|outlook|live|icloud|protonmail|tutanota|yandex|mail\.ru|mailinator|yopmail|guerrillamail|tempmail)\.'

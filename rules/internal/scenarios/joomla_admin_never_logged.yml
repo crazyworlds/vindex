@@ -1,0 +1,38 @@
+name: Joomla Super User that never logged in
+id: scenario-joomla-admin-never-logged
+description: >
+  A Joomla account in the Super Users group (group_id 8) with no successful
+  login recorded. A dormant administrator is a classic persistence account:
+  created for later use, it never shows activity that would draw attention.
+severity: HIGH
+tags:
+  - joomla
+  - persistence
+  - attack.t1136.001
+tables:
+  users: users
+  usergroup: user_usergroup_map
+mysql: |
+  SELECT u.id AS user_id, u.username, u.email, u.registerDate AS registered,
+         u.lastvisitDate AS last_visit, u.block
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8
+    AND (u.lastvisitDate IS NULL OR u.lastvisitDate = ''
+         OR u.lastvisitDate LIKE '0000-00-00%')
+sqlite: |
+  SELECT u.id AS user_id, u.username, u.email, u.registerDate AS registered,
+         u.lastvisitDate AS last_visit, u.block
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8
+    AND (u.lastvisitDate IS NULL OR u.lastvisitDate = ''
+         OR u.lastvisitDate LIKE '0000-00-00%')
+postgresql: |
+  SELECT u.id AS user_id, u.username, u.email, u."registerDate" AS registered,
+         u."lastvisitDate" AS last_visit, u.block
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8
+    AND (u."lastvisitDate" IS NULL OR u."lastvisitDate" = ''
+         OR u."lastvisitDate" LIKE '0000-00-00%')

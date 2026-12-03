@@ -91,6 +91,8 @@ class HTMLHandler(AbstractOutputHandler):
             "file_bytes": 0,
             "logs": 0,
             "log_bytes": 0,
+            "log_files": 0,
+            "log_duration": 0.0,
             "duration": 0.0,
             "file_duration": 0.0,
             "errors": 0,
@@ -168,6 +170,9 @@ class HTMLHandler(AbstractOutputHandler):
         elif table == "logs":
             cov["logs"] = max(cov["logs"], result.rows_scanned)
             cov["log_bytes"] = max(cov["log_bytes"], result.bytes_scanned)
+            cov["log_files"] = max(cov["log_files"], result.files_scanned)
+            if result.duration:
+                cov["log_duration"] = max(cov["log_duration"], result.duration)
         elif table:
             previous = cov["tables"].get(table)
             if previous is None or result.rows_scanned >= previous[0]:
@@ -257,6 +262,11 @@ class HTMLHandler(AbstractOutputHandler):
             if file_duration and file_bytes
             else 0.0
         )
+        log_bytes = int(coverage.get("log_bytes") or 0)
+        log_duration = float(coverage.get("log_duration") or 0.0)
+        log_throughput = (
+            log_bytes / log_duration / 1_048_576 if log_duration and log_bytes else 0.0
+        )
 
         return {
             "total": self._total,
@@ -276,6 +286,9 @@ class HTMLHandler(AbstractOutputHandler):
             "files": files,
             "file_bytes": file_bytes,
             "logs": logs,
+            "log_files": int(coverage.get("log_files") or 0),
+            "log_bytes": log_bytes,
+            "log_throughput": log_throughput,
             "duration": duration,
             "file_duration": file_duration,
             "throughput": throughput,
@@ -745,7 +758,9 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
             (summary["files"], "Files"),
             (summary["tables"], "Tables"),
             (summary["columns"], "Table columns"),
-            (_fmt_bytes(summary["file_bytes"]), "Data scanned"),
+            (summary["log_files"], "Log files"),
+            (_fmt_bytes(summary["file_bytes"]), "File data scanned"),
+            (_fmt_bytes(summary["log_bytes"]), "Log data scanned"),
             (f'{summary["duration"]:.0f}s' if summary["duration"] else "&mdash;", "Duration"),
         )
     )
@@ -941,6 +956,10 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
       <div><b>{_fmt_bytes(summary["file_bytes"])}</b><span>files scanned</span></div>
       <div><b>{summary["throughput"]:.1f} MB/s</b><span>file throughput</span></div>
       <div><b>{summary["file_duration"]:.0f}s</b><span>file stage</span></div>
+      <div><b>{_fmt_int(summary["logs"])}</b><span>log lines</span></div>
+      <div><b>{_fmt_int(summary["log_files"])}</b><span>log files</span></div>
+      <div><b>{_fmt_bytes(summary["log_bytes"])}</b><span>log data</span></div>
+      <div><b>{summary["log_throughput"]:.1f} MB/s</b><span>log throughput</span></div>
     </div>
     <div class="glance-note">
       Repeated log findings are grouped per rule and client; identical file

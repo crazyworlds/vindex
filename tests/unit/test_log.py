@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import io
+import re
 
 from vindex import log as vlog
+
+_STAMP = r"\d{2}:\d{2}:\d{2} "
 
 
 class _FakeTTY(io.StringIO):
@@ -15,7 +18,12 @@ class _FakeTTY(io.StringIO):
 def test_plain_when_not_a_tty():
     buf = io.StringIO()
     vlog.log("hello", stream=buf)
-    assert buf.getvalue() == "[vindex] hello\n"
+    assert re.fullmatch(_STAMP + r"\[vindex\] hello\n", buf.getvalue())
+
+
+def test_elapsed_clock_restarts():
+    vlog.reset_clock()
+    assert vlog.elapsed_label() == "00:00:00"
 
 
 def test_color_when_tty(monkeypatch):
@@ -31,7 +39,7 @@ def test_no_color_disables(monkeypatch):
     monkeypatch.setenv("NO_COLOR", "1")
     buf = _FakeTTY()
     vlog.log("hello", stream=buf)
-    assert buf.getvalue() == "[vindex] hello\n"
+    assert re.fullmatch(_STAMP + r"\[vindex\] hello\n", buf.getvalue())
 
 
 def test_prefix_alternates_colors(monkeypatch):
@@ -42,3 +50,4 @@ def test_prefix_alternates_colors(monkeypatch):
     first, second = buf.getvalue().splitlines()
     # Two brand colors alternate -> the ANSI codes differ between lines.
     assert first.split("[vindex]")[0] != second.split("[vindex]")[0]
+    assert re.match(_STAMP, first)

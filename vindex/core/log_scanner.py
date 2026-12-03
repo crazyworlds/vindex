@@ -20,6 +20,7 @@ from vindex.ioc.loader import load_configured
 from vindex.ioc.matcher import IOCMatcher
 from vindex.log import log
 from vindex.models import RuleMatch, ScanResult
+from vindex.progress import ScanProgress
 from vindex.rules.registry import discover_rule_files
 from vindex.rules.sigma_engine import SigmaCompiledRule, SigmaEngine
 
@@ -88,6 +89,13 @@ def _scan_path(path: str) -> tuple[list[RuleMatch], int, str | None]:
     return _WORKER._scan_file(Path(path))
 
 
+def _file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 class LogScanner:
     """Scans log files line by line with Sigma rules and IOC indicators."""
 
@@ -98,9 +106,11 @@ class LogScanner:
         sigma_rules: list[SigmaCompiledRule],
         ioc_matcher: IOCMatcher | None,
         verbose: bool = False,
+        progress: ScanProgress | None = None,
     ) -> None:
         self.settings = settings
         self.verbose = verbose
+        self.progress = progress
         self.config = settings.logs
         self.sigma_engine = sigma_engine
         self.sigma_rules = sigma_rules
@@ -139,12 +149,27 @@ class LogScanner:
         progress_matches = 0
         total = len(paths)
         last_emit = started
+        total_bytes = sum(_file_size(path) for path in paths)
+        if self.progress is not None:
+            self.progress.add("logs", "logs", unit="files", total=total)
 
         def record(found: list[RuleMatch], count: int) -> None:
             nonlocal done, progress_lines, progress_matches, last_emit
             done += 1
             progress_lines += count
             progress_matches += len(found)
+            if self.progress is not None:
+                # Rate and totals are shown by the shared progress display.
+                elapsed = max(time.monotonic() - started, 1e-9)
+                self.progress.advance(
+                    "logs",
+                    1,
+                    detail=(
+                        f"{progress_lines:,} line(s) · {progress_matches:,} match(es) · "
+                        f"{progress_lines / elapsed:,.0f} lines/s"
+                    ),
+                )
+                return
             # Time-based throttle: scales from a single file to millions and
             # always reports the final file. ``--verbose`` prints every file.
             now = time.monotonic()
@@ -196,6 +221,8 @@ class LogScanner:
                 rows_scanned=lines,
                 matches=matches,
                 errors=errors,
+                bytes_scanned=total_bytes,
+                files_scanned=total,
             )
         ]
 

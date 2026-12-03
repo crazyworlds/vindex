@@ -145,6 +145,23 @@ class LogsConfig(BaseModel):
     http_repeat_threshold: int = 5
 
 
+# Curated internal rule packs applied to database rows: Sigma YAML and Python
+# checks for CMS-specific persistence/exploitation traces. ``web-logs`` and
+# ``scenarios`` are deliberately absent: web-log Sigma rules belong to the log
+# module and scenarios are SQL hunts loaded by their own runner.
+INTERNAL_DB_RULE_DIRS: list[str] = [
+    "rules/internal/db",
+    "rules/internal/generic",
+    "rules/internal/joomla",
+    "rules/internal/wordpress",
+    "rules/internal/drupal",
+    "rules/internal/magento",
+    "rules/internal/moodle",
+    "rules/internal/phpmyadmin",
+    "rules/internal/prestashop",
+]
+
+
 class RulesConfig(BaseModel):
     yara_dirs: list[str] = Field(
         default_factory=lambda: [
@@ -175,7 +192,11 @@ class RulesConfig(BaseModel):
         ]
     )
     sigma_dirs: list[str] = Field(
-        default_factory=lambda: ["rules/external/sigma", "rules/external/extra/sigma"]
+        default_factory=lambda: [
+            "rules/external/sigma",
+            "rules/external/extra/sigma",
+            *INTERNAL_DB_RULE_DIRS,
+        ]
     )
     @property
     def effective_yara_db_dirs(self) -> list[str]:
@@ -187,7 +208,7 @@ class RulesConfig(BaseModel):
 
     sigma_mode: str = "sql"  # sql | memory | auto
     dsl_dirs: list[str] = Field(default_factory=list)
-    python_dirs: list[str] = Field(default_factory=list)
+    python_dirs: list[str] = Field(default_factory=lambda: list(INTERNAL_DB_RULE_DIRS))
     cache_dir: str = "~/.cache/vindex/rules"
 
 
@@ -355,6 +376,58 @@ def standard_sources() -> list[SourceConfig]:
             parser="hosts",
             tags=["ransomware", "blocklist"],
             severity="HIGH",
+        ),
+        SourceConfig(
+            name="bartblaze-yara",
+            kind="yara",
+            url="https://github.com/bartblaze/Yara-rules/archive/refs/heads/master.zip",
+            include=["rules/**/*.yar", "rules/**/*.yara"],
+            tags=["apt", "crimeware", "ransomware"],
+        ),
+        # Tor exit nodes: many legitimate users route through them, so keep the
+        # severity low and a dedicated tag for correlation instead of alerting.
+        SourceConfig(
+            name="tor-exit-nodes",
+            kind="ioc",
+            url="https://check.torproject.org/torbulkexitlist",
+            parser="plain_ip",
+            tags=["tor", "exit-node", "anonymizer"],
+            severity="LOW",
+        ),
+        # mthcht/awesome-lists: curated, auto-updated DFIR/network intel (MIT).
+        # All-node list (guard+middle+exit); complements the exit-only list above.
+        SourceConfig(
+            name="awesome-lists-tor",
+            kind="ioc",
+            url=(
+                "https://raw.githubusercontent.com/mthcht/awesome-lists/"
+                "main/Lists/TOR/only_tor_exit_nodes_IP_list.csv"
+            ),
+            parser="plain_ip",
+            tags=["tor", "exit-node", "anonymizer"],
+            severity="LOW",
+        ),
+        SourceConfig(
+            name="awesome-lists-sinkholed",
+            kind="ioc",
+            url=(
+                "https://raw.githubusercontent.com/mthcht/awesome-lists/"
+                "main/Lists/Domains/sinkholed_servers/sinkholed_domains.csv"
+            ),
+            parser="csv_first_column",
+            tags=["sinkhole", "domain"],
+            severity="MEDIUM",
+        ),
+        SourceConfig(
+            name="awesome-lists-dyndns",
+            kind="ioc",
+            url=(
+                "https://raw.githubusercontent.com/mthcht/awesome-lists/"
+                "main/Lists/DYNDNS/dyndns_list.csv"
+            ),
+            parser="csv_first_column",
+            tags=["dyndns", "dynamic-dns"],
+            severity="MEDIUM",
         ),
     ]
 

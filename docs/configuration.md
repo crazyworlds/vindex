@@ -300,8 +300,8 @@ update:
   ioc_dir: rules/external/iocs
   feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
   # The standard public set (signature-base YARA and C2 IOCs, Trellix YARA,
-  # ESET YARA, Citizen Lab YARA, Blocklist Project ransomware) is installed
-  # unless disabled.
+  # ESET YARA, Citizen Lab YARA, bartblaze YARA, Blocklist Project ransomware,
+  # Tor exit nodes, mthcht awesome-lists) is installed unless disabled.
   standard_sources: true
   # User sources are appended; a same-name entry overrides the standard one.
   sources:
@@ -312,7 +312,7 @@ update:
     - name: signature-base-c2
       kind: ioc
       url: https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt
-      parser: mixed        # auto | urls | domains | plain_ip | cidr | mixed | hosts | user_agents | regex_list | csv | misp | stix
+      parser: mixed        # auto | urls | domains | plain_ip | cidr | mixed | hosts | user_agents | regex_list | csv | csv_first_column | misp | stix
       severity: HIGH
       tags: [apt]
 ```

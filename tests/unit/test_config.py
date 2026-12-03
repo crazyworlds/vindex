@@ -68,6 +68,25 @@ def test_defaults_are_usable():
     assert settings.scan.tables == ["*"]
 
 
+def test_standard_sources_include_new_feeds():
+    from vindex.config import standard_sources
+    from vindex.ioc.feeds import _PARSERS
+
+    sources = {source.name: source for source in standard_sources()}
+    for name in (
+        "bartblaze-yara",
+        "tor-exit-nodes",
+        "awesome-lists-tor",
+        "awesome-lists-sinkholed",
+        "awesome-lists-dyndns",
+    ):
+        assert name in sources
+    # Every IOC source must reference a parser that actually exists.
+    for source in sources.values():
+        if source.kind == "ioc" and source.parser:
+            assert source.parser in _PARSERS, source.name
+
+
 def test_yara_db_full_reuses_file_rule_dirs():
     from vindex.config import RulesConfig
 
@@ -103,3 +122,19 @@ def test_effective_max_workers_explicit_wins(monkeypatch):
     assert ScanConfig(max_workers=2).effective_max_workers == 2
     # Explicit values are still floored at 1.
     assert ScanConfig(max_workers=0).effective_max_workers == 1
+
+
+def test_default_db_rule_dirs_include_internal_cms_packs():
+    """Internal CMS Sigma/Python packs must run on database rows by default."""
+
+    from vindex.config import VindexSettings
+
+    rules = VindexSettings().rules
+    expected = ("rules/internal/joomla", "rules/internal/wordpress", "rules/internal/generic")
+    for directory in expected:
+        assert directory in rules.sigma_dirs
+        assert directory in rules.python_dirs
+    # Log and scenario packs are not row-level rules.
+    assert not any("web-logs" in d or "scenarios" in d for d in rules.sigma_dirs)
+    assert not any("web-logs" in d or "scenarios" in d for d in rules.python_dirs)
+    assert rules.dsl_dirs == []

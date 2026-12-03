@@ -1,0 +1,51 @@
+title: Black SEO and hidden-text spam stored in database content
+id: 4f0c9b2e-7a1d-4c3e-8e5b-2d9a6f1c0b37
+status: experimental
+description: >
+  Detects spam keyword clusters and hidden-text techniques injected into content,
+  option or menu tables. Injected SEO blocks usually sit in article bodies or
+  menu aliases, hidden with off-screen positioning and linked to pharmacy,
+  gambling or adult pages. The terms are multi-word phrases to avoid matching
+  ordinary news text.
+references:
+  - https://attack.mitre.org/techniques/T1608/
+author: Vindex
+date: 2026-12-03
+tags:
+  - attack.resource-development
+  - attack.t1608
+  - seo-spam
+logsource:
+  product: database
+detection:
+  keywords:
+    - 'cheap viagra'
+    - 'buy viagra'
+    - 'buy cialis'
+    - 'viagra online'
+    - 'pharmacy no prescription'
+    - 'payday loan'
+    - 'online casino'
+    - 'casino online'
+    - 'slot online'
+    - 'poker online'
+    - 'sex cam'
+    - 'xxx video'
+    - 'replica watches'
+    - 'replica bags'
+    - 'cheap rolex'
+    - 'louis vuitton outlet'
+    - 'essay writing service'
+    - 'bitcoin doubler'
+    - 'crypto doubler'
+    - 'link farm'
+    - 'backlink'
+    - 'doorway page'
+    - 'text-indent:-9999'
+    - 'left:-9999px'
+    - 'font-size:0px'
+  condition: keywords
+falsepositives:
+  - Newsletters or articles that quote spam campaigns
+  - Vendor or marketing pages that legitimately use the listed phrases
+level: medium

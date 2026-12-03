@@ -9,6 +9,7 @@ from typing import Any
 import aiosqlite
 
 from vindex.db.base import AbstractConnection, AbstractDatabase
+from vindex.db.types import map_generic_type
 from vindex.models import ColumnInfo, RowBatch
 
 
@@ -184,19 +185,6 @@ class SQLiteDatabase(AbstractDatabase):
 
 
 def _map_sqlite_type(ctype: str) -> str:
-    c = (ctype or "").upper()
-    if c in ("INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT"):
-        return "NUMERIC"
-    if c in ("TEXT", "VARCHAR", "CHAR", "CLOB"):
-        return "TEXT"
-    if c in ("BLOB", "BINARY", "VARBINARY"):
-        return "BINARY"
-    if c in ("REAL", "FLOAT", "DOUBLE", "NUMERIC", "DECIMAL"):
-        return "NUMERIC"
-    if c in ("BOOLEAN", "BOOL"):
-        return "BOOLEAN"
-    if c in ("DATETIME", "DATE", "TIME", "TIMESTAMP"):
-        return "TEMPORAL"
-    if c == "JSON":
-        return "JSON"
-    return "OTHER"
+    # Declared types carry length qualifiers (VARCHAR(255), DECIMAL(10,2)), so
+    # the shared affinity-style mapper is used instead of exact names.
+    return map_generic_type("sqlite", ctype or "")

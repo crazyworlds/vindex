@@ -1,0 +1,43 @@
+name: Joomla administrator accounts created in a burst
+id: scenario-joomla-accounts-burst
+description: >
+  Two or more Joomla accounts added to the Super Users group with the same
+  registration timestamp. Legitimate promotions are individual; a burst is
+  typical of automated account creation after an administrator takeover.
+  Restricting the check to the admin group avoids the false positive of a site
+  migration, where every account shares the import date.
+severity: HIGH
+tags:
+  - joomla
+  - persistence
+  - attack.t1136.001
+tables:
+  users: users
+  usergroup: user_usergroup_map
+mysql: |
+  SELECT MIN(u.id) AS user_id, COUNT(*) AS accounts,
+         MIN(u.username) AS first_user, MAX(u.username) AS last_user,
+         u.registerDate AS registered
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8 AND u.registerDate IS NOT NULL AND u.registerDate <> ''
+  GROUP BY u.registerDate
+  HAVING COUNT(*) >= 2
+sqlite: |
+  SELECT MIN(u.id) AS user_id, COUNT(*) AS accounts,
+         MIN(u.username) AS first_user, MAX(u.username) AS last_user,
+         u.registerDate AS registered
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8 AND u.registerDate IS NOT NULL AND u.registerDate <> ''
+  GROUP BY u.registerDate
+  HAVING COUNT(*) >= 2
+postgresql: |
+  SELECT MIN(u.id) AS user_id, COUNT(*) AS accounts,
+         MIN(u.username) AS first_user, MAX(u.username) AS last_user,
+         u."registerDate" AS registered
+  FROM {users} AS u
+  JOIN {usergroup} AS m ON m.user_id = u.id
+  WHERE m.group_id = 8 AND u."registerDate" IS NOT NULL AND u."registerDate" <> ''
+  GROUP BY u."registerDate"
+  HAVING COUNT(*) >= 2

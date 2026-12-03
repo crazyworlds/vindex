@@ -44,7 +44,8 @@ class RuleMatch:
     """A single match produced by a rule engine."""
 
     rule_id: str
-    rule_type: str  # YARA | SIGMA_SQL | SIGMA_MEMORY | DSL | PYTHON | IOC
+    # YARA | SIGMA_SQL | SIGMA_MEMORY | DSL | PYTHON | IOC | DB_OBJECT | CORRELATION
+    rule_type: str
     rule_name: str
     severity: str  # INFO | LOW | MEDIUM | HIGH | CRITICAL
     tags: list[str] = field(default_factory=list)
@@ -70,4 +71,5 @@ class ScanResult:
     # not track them (tests, custom scanners).
     columns_scanned: int = 0
     bytes_scanned: int = 0
+    files_scanned: int = 0
     duration: float = 0.0

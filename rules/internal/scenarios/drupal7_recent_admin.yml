@@ -1,8 +1,8 @@
-name: Drupal 7 administrator created recently
+name: Drupal 7 administrator accounts
 id: scenario-drupal7-recent-admin
 description: >
-  A Drupal 7 account with the administrator role (rid 3) created in the last
-  30 days.
+  A Drupal 7 account with the administrator role (rid 3). The creation date is
+  reported for triage; no time window is applied.
 severity: HIGH
 tags:
   - drupal
@@ -15,14 +15,14 @@ mysql: |
   SELECT u.uid AS user_id, u.name, u.mail AS email, u.created
   FROM {users} AS u
   JOIN {roles} AS r ON r.uid = u.uid
-  WHERE r.rid = 3 AND u.created >= UNIX_TIMESTAMP() - 2592000
+  WHERE r.rid = 3
 sqlite: |
   SELECT u.uid AS user_id, u.name, u.mail AS email, u.created
   FROM {users} AS u
   JOIN {roles} AS r ON r.uid = u.uid
-  WHERE r.rid = 3 AND u.created >= strftime('%s', 'now') - 2592000
+  WHERE r.rid = 3
 postgresql: |
   SELECT u.uid AS user_id, u.name, u.mail AS email, u.created
   FROM {users} AS u
   JOIN {roles} AS r ON r.uid = u.uid
-  WHERE r.rid = 3 AND u.created >= EXTRACT(EPOCH FROM NOW()) - 2592000
+  WHERE r.rid = 3

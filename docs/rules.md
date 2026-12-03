@@ -307,15 +307,33 @@ Bundled scenarios in `rules/internal/scenarios/`:
 
 | Scenario | Tables |
 |---|---|
-| WordPress administrator registered recently | `*_users` + `*_usermeta` |
-| Joomla Super User registered recently | `*_users` + `*_user_usergroup_map` |
+| WordPress administrator accounts | `*_users` + `*_usermeta` |
+| Joomla Super User accounts | `*_users` + `*_user_usergroup_map` |
 | Magento 2 administrator created recently | `admin_user` + `authorization_role` |
 | PrestaShop SuperAdmin employee | `employee` |
 | Moodle site administrator created recently | `user` + `config` |
 | Drupal 7 administrator created recently | `users` + `users_roles` |
 | Drupal 8+ administrator created recently | `users_field_data` + `users_roles` |
+| Joomla Super User with personal or disposable mailbox | `*_users` + `*_user_usergroup_map` |
+| Joomla administrator accounts created in the same minute | `*_users` + `*_user_usergroup_map` |
+| Joomla Super User that never logged in | `*_users` + `*_user_usergroup_map` |
 
 Use `vindex scenarios --check` to validate custom queries before a scan.
+
+## Schema objects and file correlation
+
+Row rules cannot see schema objects or the filesystem, so two extra passes run
+in the `sql` module:
+
+* **Schema objects** — `triggers`, `events`, `routines`, `views`, UDFs and
+  plugins are read from the catalog (`information_schema` on MySQL/MariaDB,
+  `pg_*` on PostgreSQL, `sqlite_master` on SQLite). A trigger that calls
+  `sys_exec`, writes files, rewrites privileges or hides a `UNION SELECT` is
+  reported as `DB_OBJECT`, even though no row contains it.
+* **File correlation** — when `sql` and `files` run together, script paths
+  referenced by database rows are joined with the file scan: the referenced
+  script was scanned and matched YARA (CRITICAL), was scanned (HIGH), exists
+  under a scanned path (MEDIUM) or is missing (LOW, orphan reference).
 
 ## Bundled post-exploitation packs
 

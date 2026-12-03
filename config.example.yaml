@@ -129,9 +129,11 @@ update:
     # - threatfox      # needs ABUSECH_AUTH_KEY
   # Public APT/IOC sources are installed by default: signature-base YARA and
   # C2 IOCs (DRL 1.1), Trellix YARA (Apache-2.0), ESET YARA (BSD-2-Clause),
-  # Citizen Lab YARA (CC BY 4.0) and the Blocklist Project ransomware domains
-  # (Unlicense). Set `standard_sources: false` to disable them. Check each
-  # upstream license before redistributing.
+  # Citizen Lab YARA (CC BY 4.0), bartblaze YARA, the Blocklist Project
+  # ransomware domains (Unlicense), Tor exit nodes (torproject.org + mthcht
+  # awesome-lists, MIT) and mthcht sinkhole/dyndns domain lists. Set
+  # `standard_sources: false` to disable them. Check each upstream license
+  # before redistributing.
   standard_sources: true
   #
   # `vindex update --only emergency` refreshes only sources and feeds.

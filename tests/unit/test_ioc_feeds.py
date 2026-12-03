@@ -211,3 +211,23 @@ def test_user_agents_parser_keeps_full_lines():
         "sqlmap/1.7.2",
     ]
     assert all(entry.type == IOCType.USER_AGENT for entry in entries)
+
+
+CSV_FIRST_COLUMN = """dest_nt_domain,metadata_RetrievedAt,metadata_Provider
+mooo.com,2024-02-18T18:00:22.076Z,afraid.org
+chickenkiller.com,2024-02-18T18:00:22.076Z,afraid.org
+"""
+
+
+def test_csv_first_column_skips_header_and_keeps_first_cell():
+    entries = parse_feed_for_parser("csv_first_column", CSV_FIRST_COLUMN)
+    assert [entry.value for entry in entries] == ["mooo.com", "chickenkiller.com"]
+    assert all(entry.type == IOCType.DOMAIN for entry in entries)
+
+
+def test_csv_first_column_classifies_ip_and_skips_junk():
+    text = "dest_ip\n1.2.3.4\nnot-an-indicator\n"
+    entries = parse_feed_for_parser("csv_first_column", text)
+    assert len(entries) == 1
+    assert entries[0].type == IOCType.IPV4
+    assert entries[0].value == "1.2.3.4"

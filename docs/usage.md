@@ -119,8 +119,9 @@ vindex update --list
 
 `vindex update --only all` refreshes the official YARA
 and SigmaHQ archives (including `rules-emerging-threats`), the standard public
-APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, Blocklist Project),
-every additional repository/IOC list declared under `update.sources`, and the
+APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, bartblaze, Blocklist
+Project, Tor exit nodes, mthcht awesome-lists), every additional
+repository/IOC list declared under `update.sources`, and the
 feeds listed under `update.feeds`. Set `standard_sources: false` to skip the
 built-in set; user sources are appended and a same-name entry overrides a
 standard one.
@@ -146,7 +147,8 @@ update:
 
 `kind: auto` infers sigma/yara/ioc from the URL; archives need `kind` when the
 URL does not contain "sigma"/"yara". IOC parsers: `auto`, `urls`, `domains`,
-`plain_ip`, `cidr`, `mixed`, `hosts`, `user_agents`, `regex_list`, `csv`, `misp`, `stix`.
+`plain_ip`, `cidr`, `mixed`, `hosts`, `user_agents`, `regex_list`, `csv`,
+`csv_first_column`, `misp`, `stix`.
 
 ## Update rules from upstream
 
@@ -199,7 +201,8 @@ See `rules/internal/README.md` for the rule catalog and false-positive guidance.
 ## Correlation scenarios
 
 Scenarios are read-only SQL joins executed after the table scan. The bundled
-ones cover recent administrator accounts for WordPress, Joomla, Magento 2,
+ones list every administrator account (with its creation date, no time window)
+for WordPress, Joomla, Magento 2,
 PrestaShop, Moodle and Drupal 7/8+:
 
 ```bash

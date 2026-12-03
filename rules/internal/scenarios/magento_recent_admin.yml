@@ -1,8 +1,8 @@
-name: Magento 2 administrator created recently
+name: Magento 2 administrator accounts
 id: scenario-magento-recent-admin
 description: >
-  A Magento 2 backend account created in the last 30 days that holds a role
-  assignment in authorization_role.
+  A Magento 2 backend account that holds a role assignment in
+  authorization_role. No time window is applied.
 severity: HIGH
 tags:
   - magento
@@ -14,21 +14,18 @@ tables:
 mysql: |
   SELECT u.user_id, u.username, u.email, u.created
   FROM {admin_user} AS u
-  WHERE u.created >= DATE_SUB(NOW(), INTERVAL 30 DAY)
-    AND EXISTS (
+  WHERE EXISTS (
       SELECT 1 FROM {admin_role} AS r WHERE r.user_id = u.user_id
     )
 sqlite: |
   SELECT u.user_id, u.username, u.email, u.created
   FROM {admin_user} AS u
-  WHERE u.created >= datetime('now', '-30 days')
-    AND EXISTS (
+  WHERE EXISTS (
       SELECT 1 FROM {admin_role} AS r WHERE r.user_id = u.user_id
     )
 postgresql: |
   SELECT u.user_id, u.username, u.email, u.created
   FROM {admin_user} AS u
-  WHERE u.created >= NOW() - INTERVAL '30 days'
-    AND EXISTS (
+  WHERE EXISTS (
       SELECT 1 FROM {admin_role} AS r WHERE r.user_id = u.user_id
     )

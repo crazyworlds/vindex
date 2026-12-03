@@ -517,6 +517,28 @@ def _parse_ioc_csv(text: str, spec: FeedSpec) -> list[IOCEntry]:
     return entries
 
 
+def _parse_csv_first_column(text: str, spec: FeedSpec) -> list[IOCEntry]:
+    """CSV whose first column holds the indicator; the header row is ignored.
+
+    Handles multi-column feeds (e.g. mthcht awesome-lists) where the indicator
+    is the first column and the remaining columns are metadata. Rows whose
+    first cell is not a recognised indicator (header, blank) are skipped.
+    """
+
+    entries: list[IOCEntry] = []
+    for row in csv.reader(_data_lines(text)):
+        if not row:
+            continue
+        token = row[0].strip()
+        ioc_type = _classify_token(token)
+        if ioc_type is None:
+            continue
+        entry = _entry(spec, ioc_type, token)
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
 _PARSERS: dict[str, Callable[[str, FeedSpec], list[IOCEntry]]] = {
     "urlhaus": _parse_urlhaus,
     "threatfox": _parse_threatfox,
@@ -534,6 +556,7 @@ _PARSERS: dict[str, Callable[[str, FeedSpec], list[IOCEntry]]] = {
     "user_agents": _parse_user_agents,
     "regex_list": _parse_regex_list,
     "csv": _parse_ioc_csv,
+    "csv_first_column": _parse_csv_first_column,
 }
 
 

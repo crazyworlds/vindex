@@ -32,7 +32,13 @@ _PATTERNS: dict[str, str] = {
         r"\b(?:mysql|mariadb|postgres(?:ql)?|mongodb(?:\+srv)?|redis|amqp)://"
         r"[^\s:/@]+:[^\s@/]+@"
     ),
+    "jwt_token": r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
 }
+
+# A cell that holds many hex digests is a credential dump, not a hash column of
+# a single user. Five or more distinct NTLM/MD5/SHA digests in one value.
+_HASH_TOKEN = re.compile(r"\b(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\b")
+_HASH_DUMP_MIN = 5
 
 _CRITICAL = {"aws_access_key", "database_uri", "private_key"}
 
@@ -73,6 +79,18 @@ def _findings(row: dict[str, Any]) -> list[dict[str, str]]:
                     "preview": _redact(kind, match.group(0)),
                 }
             )
+
+        if "hash_dump" not in seen:
+            digests = {token.lower() for token in _HASH_TOKEN.findall(text)}
+            if len(digests) >= _HASH_DUMP_MIN:
+                seen.add("hash_dump")
+                found.append(
+                    {
+                        "column": column,
+                        "kind": "hash_dump",
+                        "preview": f"{len(digests)} distinct password digests",
+                    }
+                )
     return found
 
 

@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from vindex.checkpoint.manager import CheckpointManager
 from vindex.config import OutputHandlerConfig, VindexSettings, load_config
@@ -16,7 +17,7 @@ from vindex.db.factory import create_database
 from vindex.exceptions import DatabaseError, VindexError
 from vindex.ioc.loader import load_configured
 from vindex.ioc.matcher import IOCMatcher
-from vindex.log import log
+from vindex.log import log, reset_clock
 from vindex.models import RuleMatch, ScanResult, TableSpec
 from vindex.output.base import AbstractOutputHandler
 from vindex.output.console import ConsoleHandler
@@ -25,6 +26,7 @@ from vindex.output.html import HTMLHandler
 from vindex.output.jsonl import JSONLHandler
 from vindex.output.sarif import SARIFHandler
 from vindex.output.table import TableHandler
+from vindex.progress import ScanProgress
 from vindex.rules.compiler_cache import RuleCache
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
@@ -129,6 +131,7 @@ class Scanner:
         self.checkpoint: CheckpointManager | None = None
         self.output_handlers: list[AbstractOutputHandler] = []
         self._pseudonymizer: Any = None
+        self.progress = ScanProgress(enabled=False)
         # Modules run concurrently; handlers are shared, so writes are
         # serialized to keep JSONL lines and HTML/console output intact.
         self._output_lock = asyncio.Lock()
@@ -758,6 +761,7 @@ class Scanner:
 
                 total_rows += len(batch.rows)
                 result.rows_scanned += len(batch.rows)
+                self.progress.advance("sql", len(batch.rows))
                 if batch.rows:
                     last_pk = self._primary_key(spec, batch.rows[-1])
 
@@ -806,9 +810,15 @@ class Scanner:
 
         engine = ScenarioEngine(self.database, default_limit=self.settings.scenarios.limit)
         results: list[ScanResult] = []
+        skipped = 0
+        empty = 0
         for scenario in scenarios:
             outcome = await engine.run(self.connection, scenario, tables)
+            if outcome.skipped:
+                skipped += 1
+                continue
             if outcome.rows == 0 and not outcome.matches and not outcome.error:
+                empty += 1
                 continue
             result = ScanResult(
                 table=f"scenario:{scenario.name}",
@@ -823,12 +833,18 @@ class Scanner:
                 for handler in self.output_handlers:
                     handler.write_result(result)
             results.append(result)
+        log(
+            f"scenarios: {len(scenarios) - skipped} run, {len(results)} reported, "
+            f"{empty} without rows, {skipped} skipped (tables missing)"
+        )
         return results
 
     async def scan(self) -> list[ScanResult]:
         """Run the enabled modules: SQL, files and/or logs."""
 
         modules = self._modules()
+        reset_clock()
+        self.progress = ScanProgress()
         try:
             await self.load_rules()
             await self.load_iocs()
@@ -851,9 +867,13 @@ class Scanner:
                 jobs.append(("logs", self._scan_logs()))
 
             results: list[ScanResult] = []
-            outcomes = await asyncio.gather(
-                *(job for _name, job in jobs), return_exceptions=True
-            )
+            self.progress.start()
+            try:
+                outcomes = await asyncio.gather(
+                    *(job for _name, job in jobs), return_exceptions=True
+                )
+            finally:
+                self.progress.stop()
             for (name, _job), outcome in zip(jobs, outcomes, strict=True):
                 if isinstance(outcome, BaseException):
                     results.append(
@@ -866,6 +886,16 @@ class Scanner:
                     )
                 else:
                     results.extend(outcome)
+
+            # A DB reference to a script and the file scan are two halves of the
+            # same artifact: join them once both modules have finished.
+            if "sql" in modules and "files" in modules:
+                from vindex.core.correlation import correlate_db_files
+
+                correlation = correlate_db_files(results, self.settings)
+                if correlation is not None:
+                    results.append(correlation)
+                    await self._publish([correlation])
             return results
         finally:
             for handler in self.output_handlers:
@@ -886,6 +916,14 @@ class Scanner:
             await self.connect()
 
         specs = await self.discover_tables()
+        estimated_rows = sum(spec.row_count or 0 for spec in specs)
+        self.progress.add(
+            "sql",
+            self._db_label(),
+            unit="rows",
+            total=estimated_rows or None,
+        )
+        tables_done = 0
 
         pool_size = max(
             1, min(self.settings.scan.effective_max_workers, len(specs) or 1)
@@ -899,10 +937,15 @@ class Scanner:
                 available.put_nowait(connection)
 
         async def _scan_one(spec: TableSpec) -> ScanResult:
+            nonlocal tables_done
             connection = await available.get()
             try:
                 return await self.scan_table(spec, connection)
             finally:
+                tables_done += 1
+                self.progress.set_detail(
+                    "sql", f"{tables_done}/{len(specs)} tables · last {spec.name}"
+                )
                 available.put_nowait(connection)
 
         raw_results = await asyncio.gather(
@@ -918,9 +961,54 @@ class Scanner:
             else:
                 results.append(item)
 
+        # Schema objects (triggers, events, routines, views, UDFs) are not rows,
+        # so they are scanned after the table pass, with the same connection.
+        if self.database is not None and self.connection is not None:
+            from vindex.db.objects import scan_db_objects
+
+            schema = specs[0].schema if specs else None
+            try:
+                object_matches = await scan_db_objects(self.database, self.connection, schema)
+            except Exception as exc:  # pragma: no cover - driver specific
+                object_matches = []
+                results.append(
+                    ScanResult(
+                        table="db_object",
+                        schema=schema,
+                        rows_scanned=0,
+                        errors=[f"{type(exc).__name__}: {exc}"],
+                    )
+                )
+            if object_matches:
+                for match in object_matches:
+                    if schema and "schema" not in match.meta:
+                        match.meta["schema"] = schema
+                object_result = ScanResult(
+                    table="db_object",
+                    schema=schema,
+                    rows_scanned=0,
+                    matches=object_matches,
+                )
+                results.append(object_result)
+                await self._publish([object_result])
+
+        self.progress.finish(
+            "sql",
+            f"{self._db_label()} done: {len(specs)} table(s), "
+            f"{sum(r.rows_scanned for r in results):,} row(s), "
+            f"{sum(len(r.matches) for r in results):,} match(es)",
+        )
         if self.settings.scenarios.enabled:
             results.extend(await self.run_scenarios([spec.name for spec in specs]))
         return results
+
+    def _db_label(self) -> str:
+        """Short database name for progress lines (no credentials)."""
+
+        uri = self.settings.database.uri or ""
+        name = urlsplit(uri).path.strip("/") if "://" in uri else ""
+        name = name.rsplit("/", 1)[-1]  # SQLite paths: show the file name only
+        return f"DB {name or self.settings.database.type or 'sql'}"
 
     async def _scan_files(self) -> list[ScanResult]:
         from vindex.core.file_scanner import ErrorMatch, FileScanner
@@ -932,10 +1020,10 @@ class Scanner:
         )
 
         done_files = 0
-        last_emit = time.monotonic()
+        self.progress.add("files", "files", unit="files")
 
         async def _emit_chunk(results: list[Any]) -> None:
-            nonlocal done_files, last_emit
+            nonlocal done_files
             done_files += len(results)
             found: list[RuleMatch] = []
             for item in results:
@@ -954,12 +1042,11 @@ class Scanner:
                         )
                     ]
                 )
-            # Time-based progress (scales to a handful or to millions of files).
-            now = time.monotonic()
-            if now - last_emit >= 3.0:
-                last_emit = now
-                mb = scanner.stats.get("bytes", 0) / 1_048_576
-                log(f"files: {done_files} file(s), {mb:.1f} MB")
+            self.progress.advance(
+                "files",
+                len(results),
+                detail=f"{scanner.stats.get('bytes', 0) / 1_048_576:,.1f} MB",
+            )
 
         found_errors: list[str] = []
         started = time.perf_counter()
@@ -971,14 +1058,16 @@ class Scanner:
         elapsed = time.perf_counter() - started
         stats = scanner.stats
         mb = stats["bytes"] / 1_048_576 if "bytes" in stats else 0.0
-        log(
-            f"files: {result.rows_scanned} file(s), {mb:.1f} MB, "
-            f"{elapsed:.1f}s ({mb / elapsed if elapsed else 0:.1f} MB/s); "
+        self.progress.finish(
+            "files",
+            f"files: {result.rows_scanned:,} file(s), {mb:,.1f} MB in {elapsed:.1f}s "
+            f"({mb / elapsed if elapsed else 0:.1f} MB/s); "
             f"enumerate {stats['enumerate']:.1f}s, read {stats['read']:.1f}s, "
             f"hash {stats['hash']:.1f}s, yara {stats['yara']:.1f}s, "
-            f"ioc {stats['ioc']:.1f}s (worker time)"
+            f"ioc {stats['ioc']:.1f}s (worker time)",
         )
         result.bytes_scanned = int(stats.get("bytes", 0))
+        result.files_scanned = result.rows_scanned
         result.duration = elapsed
         async with self._output_lock:
             for handler in self.output_handlers:
@@ -994,10 +1083,17 @@ class Scanner:
             self.log_sigma_rules,
             self.ioc_matcher,
             verbose=self.verbose,
+            progress=self.progress,
         )
         started = time.perf_counter()
         results = await scanner.scan()
         elapsed = time.perf_counter() - started
+        for result in results:
+            self.progress.finish(
+                "logs",
+                f"logs: {result.files_scanned:,} file(s), {result.rows_scanned:,} line(s), "
+                f"{len(result.matches):,} match(es) in {elapsed:.1f}s",
+            )
         # Set the duration before publishing: the HTML handler reads it from
         # write_result() to compute the wall-clock coverage.
         for result in results:

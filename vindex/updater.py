@@ -55,6 +55,7 @@ IOC_PARSERS = (
     "regex_list",
     "spamhaus_drop",
     "csv",
+    "csv_first_column",
     "misp",
     "stix",
     "urlhaus",

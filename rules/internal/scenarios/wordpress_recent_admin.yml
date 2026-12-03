@@ -1,7 +1,7 @@
-name: WordPress administrator registered recently
+name: WordPress administrator accounts
 id: scenario-wordpress-recent-admin
 description: >
-  A WordPress account created in the last 30 days that holds the
+  A WordPress account that holds the
   administrator capability. Backdoors often add such an account instead of
   escalating an existing one.
 severity: HIGH
@@ -20,7 +20,6 @@ mysql: |
   JOIN {usermeta} AS m ON m.user_id = u.ID
   WHERE m.meta_key = 'wp_capabilities'
     AND m.meta_value LIKE '%administrator%'
-    AND u.user_registered >= DATE_SUB(NOW(), INTERVAL 30 DAY)
 sqlite: |
   SELECT u.ID AS user_id, u.user_login AS login, u.user_email AS email,
          u.user_registered AS registered
@@ -28,7 +27,6 @@ sqlite: |
   JOIN {usermeta} AS m ON m.user_id = u.ID
   WHERE m.meta_key = 'wp_capabilities'
     AND m.meta_value LIKE '%administrator%'
-    AND u.user_registered >= datetime('now', '-30 days')
 postgresql: |
   SELECT u.ID AS user_id, u.user_login AS login, u.user_email AS email,
          u.user_registered AS registered
@@ -36,4 +34,3 @@ postgresql: |
   JOIN {usermeta} AS m ON m.user_id = u.ID
   WHERE m.meta_key = 'wp_capabilities'
     AND m.meta_value LIKE '%administrator%'
-    AND u.user_registered >= NOW() - INTERVAL '30 days'

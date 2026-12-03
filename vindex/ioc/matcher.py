@@ -212,17 +212,18 @@ class IOCMatcher:
 
     def _match_cell(self, text: str, column: str, row: dict[str, Any]) -> list[RuleMatch]:
         matches: list[RuleMatch] = []
-        seen: set[int] = set()
+        # The same indicator can come from several feeds; report it once per cell.
+        seen: set[tuple[str, str]] = set()
 
         for ioc in self._exact.get(text.lower(), ()) if self._exact else ():
-            if id(ioc) not in seen:
-                seen.add(id(ioc))
+            if (ioc.type, ioc.value) not in seen:
+                seen.add((ioc.type, ioc.value))
                 matches.append(self._make_match(ioc, column, text, row))
 
         if self._ip_exact or self._v4_ranges is not None or self._v6_networks:
             for ioc in self._ip_hits(text):
-                if id(ioc) not in seen:
-                    seen.add(id(ioc))
+                if (ioc.type, ioc.value) not in seen:
+                    seen.add((ioc.type, ioc.value))
                     matches.append(self._make_match(ioc, column, text, row))
 
         if (
@@ -240,19 +241,19 @@ class IOCMatcher:
                 hits_iter = self._automaton.iter(lowered)
             for end, index in hits_iter:
                 ioc = self._substring[index]
-                if id(ioc) in seen:
+                if (ioc.type, ioc.value) in seen:
                     continue
                 if ioc.type == IOCType.DOMAIN and not _domain_boundary(
                     lowered, end, len(ioc.value)
                 ):
                     # "u.gy" inside binary noise or another word is not a hit.
                     continue
-                seen.add(id(ioc))
+                seen.add((ioc.type, ioc.value))
                 matches.append(self._make_match(ioc, column, text, row))
 
         for ioc, pattern in self._regex_iocs:
-            if id(ioc) not in seen and pattern.search(text) is not None:
-                seen.add(id(ioc))
+            if (ioc.type, ioc.value) not in seen and pattern.search(text) is not None:
+                seen.add((ioc.type, ioc.value))
                 matches.append(self._make_match(ioc, column, text, row))
 
         return matches

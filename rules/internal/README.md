@@ -41,13 +41,13 @@ per-row rules cannot answer:
 
 | Scenario | Detects |
 |---|---|
-| `wordpress_recent_admin.yml` | administrator account registered in the last 30 days |
-| `joomla_recent_superuser.yml` | account added to Super Users (group 8) in the last 30 days |
-| `magento_recent_admin.yml` | Magento 2 admin account created in the last 30 days |
+| `wordpress_recent_admin.yml` | every WordPress administrator account (creation date reported) |
+| `joomla_recent_superuser.yml` | every Joomla Super Users (group 8) account |
+| `magento_recent_admin.yml` | every Magento 2 admin account with a role |
 | `prestashop_superadmin.yml` | active employee with profile 1 (SuperAdmin) |
-| `moodle_recent_admin.yml` | site administrator created in the last 30 days |
-| `drupal7_recent_admin.yml` | Drupal 7 administrator (rid 3) created in the last 30 days |
-| `drupal8_recent_admin.yml` | Drupal 8+ administrator created in the last 30 days |
+| `moodle_recent_admin.yml` | every Moodle site administrator |
+| `drupal7_recent_admin.yml` | every Drupal 7 administrator (rid 3) |
+| `drupal8_recent_admin.yml` | every Drupal 8+ administrator |
 
 They run automatically when `scenarios.enabled` is true and `scenarios.dirs`
 includes `rules/internal/scenarios` (the default). Use `vindex scenarios --check` to
@@ -146,7 +146,7 @@ iocs:
 ```
 
 IOC parsers: `auto`, `urls`, `domains`, `plain_ip`, `cidr`, `mixed`,
-`hosts`, `user_agents`, `regex_list`, `csv`, `misp`, `stix`, plus the feed-specific parsers. `mixed`
+`hosts`, `user_agents`, `regex_list`, `csv`, `csv_first_column`, `misp`, `stix`, plus the feed-specific parsers. `mixed`
 classifies each line (domain, IP, CIDR, URL, hash), which fits lists such as
 signature-base. Check the license of every source before redistributing it.
 
@@ -169,3 +169,44 @@ loader:
 Since 21 October 2026 the abuse.ch URLhaus and ThreatFox file exports require a
 free Auth-Key. Set `ABUSECH_AUTH_KEY` in the environment; `--feed all` skips the
 keyed feeds with a warning when the key is absent.
+
+## `db/` — generic database pack
+
+Applies to every table and text column, independent of the CMS or CVE.
+
+| File | Covers |
+|---|---|
+| `code_patterns.py` | obfuscation, execution primitives for PHP/ASP/JSP/Python/Node/Perl/Ruby, web shells, miners, binaries as text (ELF/PE/Java), base64 with nested/gzip layers and single-byte XOR, base64 image exclusion, PHP serialized objects and gadgets |
+| `account_anomalies.py` | disposable/personal mailboxes, known malicious or generated logins, generic display names, zero-width and confusable (mixed-script) admin names |
+| `upload_and_references.py` | upload profiles allowing script extensions (PHP, ASP, JSP, CGI, Python, Ruby), scripts referenced in upload or media directories, excluding front controllers |
+| `seo_spam.yml` | black-SEO phrases and hidden-text techniques (Sigma keywords over all values) |
+
+`code_patterns.py` also stores what is normally a second-stage artifact:
+stored SQL injection and XSS payloads, redirects to suspicious TLDs,
+`<script src>`/`<iframe>` from unknown hosts, dead-drop services and URL
+shorteners, DNS-exfiltration labels, and web-server configuration in rows
+(`AddType application/x-httpd-php`, `auto_prepend_file`, PHP/IIS handlers).
+
+### Schema objects
+
+`vindex/db/objects.py` scans the catalog rather than rows: `TRIGGERS`,
+`EVENTS`, `ROUTINES`, `VIEWS`, `mysql.func`/`mysql.plugin` on MySQL/MariaDB,
+`pg_trigger`/`pg_event_trigger`/`pg_proc`/`pg_views` on PostgreSQL and
+`sqlite_master` on SQLite. A trigger or event that calls `sys_exec`, writes
+files or changes privileges is reported, and so is a view with an injected
+`UNION SELECT`. Objects are reported after the table pass, in the same run.
+
+### File correlation
+
+When the `sql` and `files` modules run together, `vindex/core/correlation.py`
+joins database script references with file-scan evidence:
+
+* CRITICAL — referenced script scanned and matched YARA
+* HIGH — referenced script scanned, no YARA hit
+* MEDIUM — referenced script exists under a scanned path
+* LOW — referenced script not found (orphan reference)
+
+Cross-table checks live in `rules/internal/scenarios/` (no time window):
+Super Users with personal or disposable mailboxes, administrator lists per
+CMS, administrator accounts created in the same minute, and Super Users that
+never logged in.

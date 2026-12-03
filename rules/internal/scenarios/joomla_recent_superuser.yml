@@ -1,8 +1,8 @@
-name: Joomla Super User registered recently
+name: Joomla Super User accounts
 id: scenario-joomla-recent-superuser
 description: >
-  A Joomla account added to the Super Users group (group_id 8) in the last 30
-  days. A common persistence step after an administrator takeover.
+  A Joomla account in the Super Users group (group_id 8). No time window is applied:
+  compare registration dates with the incident timeline. A common persistence step after an administrator takeover.
 severity: HIGH
 tags:
   - joomla
@@ -16,16 +16,13 @@ mysql: |
   FROM {users} AS u
   JOIN {usergroup} AS m ON m.user_id = u.id
   WHERE m.group_id = 8
-    AND u.registerDate >= DATE_SUB(NOW(), INTERVAL 30 DAY)
 sqlite: |
   SELECT u.id AS user_id, u.username, u.email, u.registerDate AS registered
   FROM {users} AS u
   JOIN {usergroup} AS m ON m.user_id = u.id
   WHERE m.group_id = 8
-    AND u.registerDate >= datetime('now', '-30 days')
 postgresql: |
   SELECT u.id AS user_id, u.username, u.email, u."registerDate" AS registered
   FROM {users} AS u
   JOIN {usergroup} AS m ON m.user_id = u.id
   WHERE m.group_id = 8
-    AND u."registerDate" >= NOW() - INTERVAL '30 days'

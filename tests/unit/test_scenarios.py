@@ -93,7 +93,7 @@ def test_scenario_loader_reads_pack_and_inline(tmp_path):
     ]
     scenarios = ScenarioLoader.load(_settings(inline=inline))
     names = {scenario.name for scenario in scenarios}
-    assert "WordPress administrator registered recently" in names
+    assert "WordPress administrator accounts" in names
     assert "custom hunt" in names
     custom = next(s for s in scenarios if s.name == "custom hunt")
     assert custom.source == "config"
@@ -125,7 +125,7 @@ def test_validation_accepts_select_and_with():
     )
 
 
-def test_wordpress_scenario_finds_recent_backdoor(tmp_path):
+def test_wordpress_scenario_lists_all_administrators_without_time_window(tmp_path):
     db_file = tmp_path / "wp.db"
     _database(db_file).close()
 
@@ -136,7 +136,7 @@ def test_wordpress_scenario_finds_recent_backdoor(tmp_path):
             scenario = next(
                 s
                 for s in ScenarioLoader.load(_settings())
-                if s.name == "WordPress administrator registered recently"
+                if s.name == "WordPress administrator accounts"
             )
             engine = ScenarioEngine(database)
             outcome = await engine.run(
@@ -148,11 +148,13 @@ def test_wordpress_scenario_finds_recent_backdoor(tmp_path):
 
     outcome = asyncio.run(run())
     assert outcome.error is None
-    assert len(outcome.matches) == 1
-    match = outcome.matches[0]
-    assert match.matched_data["login"] == "backdoor"
-    assert match.rule_type == "SCENARIO"
-    assert match.rule_id == "scenario:WordPress administrator registered recently"
+    # No time window: the old admin and the recent backdoor are both reported,
+    # with their creation date for triage.
+    logins = sorted(match.matched_data["login"] for match in outcome.matches)
+    assert logins == ["admin", "backdoor"]
+    assert all(match.matched_data["registered"] for match in outcome.matches)
+    assert all(match.rule_type == "SCENARIO" for match in outcome.matches)
+    assert outcome.matches[0].rule_id == "scenario:WordPress administrator accounts"
 
 
 def test_scenario_is_skipped_when_table_is_missing(tmp_path):
