@@ -1,0 +1,25 @@
+name: Suspicious MySQL triggers touching auth or config tables
+id: scenario-db-persistence-mysql-triggers
+description: >
+  Detects hidden MySQL/MariaDB triggers that fire on user/config tables or are
+  defined by anomalous users. Attackers use triggers to silently re-inject
+  backdoors or exfiltrate data even after file cleanup.
+severity: CRITICAL
+tags:
+  - database
+  - persistence
+  - attack.t1098
+tables:
+  triggers: TRIGGERS
+mysql: |
+  SELECT TRIGGER_SCHEMA, TRIGGER_NAME, EVENT_OBJECT_TABLE,
+         ACTION_TIMING, EVENT_MANIPULATION, DEFINER, ACTION_STATEMENT
+  FROM information_schema.TRIGGERS
+  WHERE TRIGGER_SCHEMA NOT IN ('mysql', 'sys', 'performance_schema')
+    AND (
+      EVENT_OBJECT_TABLE LIKE '%user%'
+      OR EVENT_OBJECT_TABLE LIKE '%option%'
+      OR EVENT_OBJECT_TABLE LIKE '%config%'
+      OR DEFINER LIKE '%@%%'
+      OR LOWER(ACTION_STATEMENT) LIKE '%outfile%'
+    )

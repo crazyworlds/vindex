@@ -19,7 +19,7 @@ mysql: |
   JOIN {usergroup} AS m ON m.user_id = u.id
   WHERE m.group_id = 8
     AND (u.lastvisitDate IS NULL OR u.lastvisitDate = ''
-         OR u.lastvisitDate LIKE '0000-00-00%')
+         OR u.lastvisitDate LIKE '0000-00-00%%')
 sqlite: |
   SELECT u.id AS user_id, u.username, u.email, u.registerDate AS registered,
          u.lastvisitDate AS last_visit, u.block
@@ -27,7 +27,7 @@ sqlite: |
   JOIN {usergroup} AS m ON m.user_id = u.id
   WHERE m.group_id = 8
     AND (u.lastvisitDate IS NULL OR u.lastvisitDate = ''
-         OR u.lastvisitDate LIKE '0000-00-00%')
+         OR u.lastvisitDate LIKE '0000-00-00%%')
 postgresql: |
   SELECT u.id AS user_id, u.username, u.email, u."registerDate" AS registered,
          u."lastvisitDate" AS last_visit, u.block
@@ -35,4 +35,4 @@ postgresql: |
   JOIN {usergroup} AS m ON m.user_id = u.id
   WHERE m.group_id = 8
     AND (u."lastvisitDate" IS NULL OR u."lastvisitDate" = ''
-         OR u."lastvisitDate" LIKE '0000-00-00%')
+         OR u."lastvisitDate" LIKE '0000-00-00%%')

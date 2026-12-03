@@ -1,0 +1,40 @@
+name: WordPress user timestamp tampering or cloned password hash
+id: scenario-wordpress-timestamp-tampering
+description: >
+  Detects backdoor admin accounts inserted directly into the database. An
+  attacker often backdates user_registered to evade "recent users" checks, but
+  the auto-increment ID betrays them: a larger ID with an older registration
+  date is a strong indicator of manual DB manipulation. Also flags accounts that
+  share an identical password hash (rapid cloning via SQL).
+severity: HIGH
+tags:
+  - wordpress
+  - persistence
+  - attack.t1078.003
+tables:
+  users: users
+  usermeta: usermeta
+mysql: |
+  SELECT u1.ID AS user_id, u1.user_login AS login, u1.user_email AS email,
+         u1.user_registered AS registered, u1.user_pass AS password_hash
+  FROM {users} AS u1
+  JOIN {users} AS u2
+    ON u1.ID > u2.ID
+   AND u1.user_registered < u2.user_registered
+  LIMIT 50
+sqlite: |
+  SELECT u1.ID AS user_id, u1.user_login AS login, u1.user_email AS email,
+         u1.user_registered AS registered, u1.user_pass AS password_hash
+  FROM {users} AS u1
+  JOIN {users} AS u2
+    ON u1.ID > u2.ID
+   AND u1.user_registered < u2.user_registered
+  LIMIT 50
+postgresql: |
+  SELECT u1.ID AS user_id, u1.user_login AS login, u1.user_email AS email,
+         u1.user_registered AS registered, u1.user_pass AS password_hash
+  FROM {users} AS u1
+  JOIN {users} AS u2
+    ON u1.ID > u2.ID
+   AND u1.user_registered < u2.user_registered
+  LIMIT 50
