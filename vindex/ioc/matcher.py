@@ -127,6 +127,7 @@ class IOCMatcher:
         self._regex_iocs: list[IOCEntry] = []
         self._v4_ranges: _IPv4Ranges | None = None
         self._v6_networks: list[tuple[ipaddress.IPv6Network, IOCEntry]] = []
+        self._has_v6_exact = False
         self._automaton: _AhoCorasick | None = None
         self._min_substring = 0
         self._build()
@@ -145,7 +146,16 @@ class IOCMatcher:
                 else:
                     self._v6_networks.append((network, ioc))
             elif ioc.type in (IOCType.IPV4, IOCType.IPV6):
-                self._ip_exact.setdefault(ioc.value.lower(), []).append(ioc)
+                key = ioc.value.lower()
+                if ioc.type == IOCType.IPV6:
+                    try:
+                        key = ipaddress.IPv6Address(ioc.value).compressed
+                    except ValueError:
+                        pass
+                    self._has_v6_exact = True
+                elif ":" in key:
+                    self._has_v6_exact = True
+                self._ip_exact.setdefault(key, []).append(ioc)
             elif ioc.is_exact:
                 self._exact.setdefault(ioc.value.lower(), []).append(ioc)
             elif ioc.type == IOCType.REGEX:
@@ -232,13 +242,15 @@ class IOCMatcher:
                     continue
                 hits.extend(self._v4_ranges.lookup(address))
 
-        if self._v6_networks or any(":" in value for value in self._ip_exact):
+        if self._v6_networks or self._has_v6_exact:
             for token in _IPV6_TOKEN.findall(text):
                 try:
                     address = ipaddress.ip_address(token)
                 except ValueError:
                     continue
-                entries = self._ip_exact.get(token.lower())
+                entries = self._ip_exact.get(address.compressed) or self._ip_exact.get(
+                    token.lower()
+                )
                 if entries:
                     hits.extend(entries)
                 for network, ioc in self._v6_networks:

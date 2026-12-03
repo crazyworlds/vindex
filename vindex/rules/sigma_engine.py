@@ -192,17 +192,37 @@ class SigmaEngine(AbstractRuleEngine):
             logsource=raw.get("logsource") or {},
         )
 
-    def evaluate(self, compiled: CompiledRule, row: dict[str, Any]) -> bool:
+    def prepare_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Return ``row`` with configured Sigma field overrides applied once."""
+
+        return self._apply_overrides(row)
+
+    def prepare_batch(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Pre-apply Sigma field overrides once for a batch of rows."""
+
+        if not self._field_map:
+            return rows
+        return [self._apply_overrides(row) for row in rows]
+
+    def evaluate(
+        self, compiled: CompiledRule, row: dict[str, Any], *, prepared: bool = False
+    ) -> bool:
         """Evaluate one compiled Sigma rule against a single row."""
 
         if not isinstance(compiled, SigmaCompiledRule) or compiled.predicate is None:
             return False
+        eval_row = row if prepared else self._apply_overrides(row)
         try:
-            return bool(compiled.predicate(self._apply_overrides(row)))
+            return bool(compiled.predicate(eval_row))
         except Exception:
             return False
 
-    async def scan_batch(self, batch: RowBatch, compiled: CompiledRule) -> list[RuleMatch]:
+    async def scan_batch(
+        self,
+        batch: RowBatch,
+        compiled: CompiledRule,
+        prepared_rows: list[dict[str, Any]] | None = None,
+    ) -> list[RuleMatch]:
         """Evaluate a compiled Sigma rule over a row batch."""
 
         if not isinstance(compiled, SigmaCompiledRule):
@@ -212,9 +232,9 @@ class SigmaEngine(AbstractRuleEngine):
         if predicate is None:
             return []
 
+        eval_rows = prepared_rows if prepared_rows is not None else self.prepare_batch(batch.rows)
         matches: list[RuleMatch] = []
-        for index, row in enumerate(batch.rows):
-            eval_row = self._apply_overrides(row)
+        for index, (row, eval_row) in enumerate(zip(batch.rows, eval_rows, strict=True)):
             try:
                 hit = predicate(eval_row)
             except Exception:

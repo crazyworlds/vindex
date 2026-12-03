@@ -110,9 +110,9 @@ class HTMLHandler(AbstractOutputHandler):
         self._count_row(row)
         if row["origin"] == "db" and self.max_findings:
             self._db_rows.append(row)
-            if len(self._db_rows) > self.max_findings:
+            if len(self._db_rows) >= self.max_findings * 2:
                 self._db_rows.sort(key=self._sev_sort_key)
-                self._db_rows.pop()
+                del self._db_rows[self.max_findings :]
         else:
             self._other_rows.append(row)
 
@@ -182,7 +182,10 @@ class HTMLHandler(AbstractOutputHandler):
     def finalize(self) -> None:
         # Group first (logs/files collapse into a few entries with correct
         # counts), then cap the number of rendered entries. Database rows are
-        # already capped at write time.
+        # batch-trimmed at write time and finalized to max_findings here.
+        if self.max_findings and len(self._db_rows) > self.max_findings:
+            self._db_rows.sort(key=self._sev_sort_key)
+            del self._db_rows[self.max_findings :]
         entries = _group_rows(self._other_rows)
         entries.extend(self._db_rows)
         entries.sort(key=self._entry_sort_key)

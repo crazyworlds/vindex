@@ -20,7 +20,8 @@ class PostgresConnection(AbstractConnection):
         await self._conn.close()
 
     async def execute(self, sql: str, params: list[Any] | None = None) -> int:
-        result = await self._conn.execute(sql, *(params or []))
+        rewritten = _rewrite_placeholders(sql, 0) if params else sql
+        result = await self._conn.execute(rewritten, *(params or []))
         # asyncpg returns "DELETE 5" etc., extract the number
         try:
             return int(result.split()[-1])
@@ -30,7 +31,8 @@ class PostgresConnection(AbstractConnection):
     async def fetch_one(
         self, sql: str, params: list[Any] | None = None
     ) -> dict[str, Any] | None:
-        row = await self._conn.fetchrow(sql, *(params or []))
+        rewritten = _rewrite_placeholders(sql, 0) if params else sql
+        row = await self._conn.fetchrow(rewritten, *(params or []))
         return dict(row) if row else None
 
 
@@ -146,39 +148,76 @@ class PostgresDatabase(AbstractDatabase):
         checkpoint: Any | None = None,
         where: str | None = None,
         params: list[Any] | None = None,
+        pk_column: str | None = None,
     ) -> AsyncIterator[RowBatch]:
         postgres_conn = conn._conn  # type: ignore[attr-defined]
-        qualified = f'"{schema}"."{table}"' if schema else f'"{table}"'
-        column_list = ", ".join(f'"{c}"' for c in columns) if columns else "*"
+        qualified = (
+            f"{self.quote_identifier(schema)}.{self.quote_identifier(table)}"
+            if schema
+            else self.quote_identifier(table)
+        )
+        column_list = (
+            ", ".join(self.quote_identifier(c) for c in columns) if columns else "*"
+        )
         offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
-        where_sql = f" WHERE {where}" if where else ""
-        # Placeholders are positional: rewrite the translated "?" markers to $n.
+        last_pk = checkpoint.get("last_pk") if checkpoint else None
+        use_keyset = (
+            bool(pk_column)
+            and (columns is None or pk_column in columns)
+            and not isinstance(last_pk, dict)
+            and not (offset > 0 and last_pk is None)
+        )
+        quoted_pk = self.quote_identifier(pk_column) if pk_column else ""
         base_params = list(params or [])
-        where_placeholders = where_sql.count("?")
-        limit_index = where_placeholders + 1
-        offset_index = where_placeholders + 2
-        rewritten = _rewrite_placeholders(where_sql, 0) if where_sql else ""
 
         while True:
-            try:
-                rows = await postgres_conn.fetch(
+            if use_keyset:
+                clauses = [f"({where})"] if where else []
+                query_params = list(base_params)
+                if last_pk is not None:
+                    clauses.append(f"{quoted_pk} > ?")
+                    query_params.append(last_pk)
+                where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+                rewritten = _rewrite_placeholders(where_sql, 0) if where_sql else ""
+                limit_index = len(query_params) + 1
+                sql = (
                     f"SELECT {column_list} FROM {qualified}{rewritten} "
-                    f"ORDER BY ctid LIMIT ${limit_index} OFFSET ${offset_index}",
-                    *base_params,
-                    batch_size,
-                    offset,
+                    f"ORDER BY {quoted_pk} LIMIT ${limit_index}"
                 )
+                query_params.append(batch_size)
+            else:
+                where_sql = f" WHERE {where}" if where else ""
+                rewritten = _rewrite_placeholders(where_sql, 0) if where_sql else ""
+                limit_index = len(base_params) + 1
+                offset_index = len(base_params) + 2
+                sql = (
+                    f"SELECT {column_list} FROM {qualified}{rewritten} "
+                    f"ORDER BY ctid LIMIT ${limit_index} OFFSET ${offset_index}"
+                )
+                query_params = [*base_params, batch_size, offset]
+
+            try:
+                rows = await postgres_conn.fetch(sql, *query_params)
             except Exception as exc:  # pragma: no cover - driver specific
                 raise DatabaseError(f"Failed to stream table {table}: {exc}") from exc
             if not rows:
                 break
+            dict_rows = [dict(row) for row in rows]
             yield RowBatch(
-                rows=[dict(row) for row in rows],
+                rows=dict_rows,
                 table=table,
                 schema=schema,
                 offset=offset,
             )
             offset += len(rows)
+            if use_keyset and pk_column:
+                next_pk = dict_rows[-1].get(pk_column)
+                if next_pk is None:
+                    use_keyset = False
+                else:
+                    last_pk = next_pk
+            if len(rows) < batch_size:
+                break
 
     @staticmethod
     def quote_identifier(name: str) -> str:
@@ -188,7 +227,11 @@ class PostgresDatabase(AbstractDatabase):
         self, conn: AbstractConnection, table: str, schema: str | None
     ) -> int:
         postgres_conn = conn._conn  # type: ignore[attr-defined]
-        qualified = f'"{schema}"."{table}"' if schema else f'"{table}"'
+        qualified = (
+            f"{self.quote_identifier(schema)}.{self.quote_identifier(table)}"
+            if schema
+            else self.quote_identifier(table)
+        )
         value = await postgres_conn.fetchval(f"SELECT count(*) FROM {qualified}")
         return int(value or 0)
 
@@ -198,10 +241,22 @@ def _rewrite_placeholders(sql: str, start_index: int) -> str:
 
     result: list[str] = []
     index = start_index
-    for char in sql:
-        if char == "?":
+    in_single_quote = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        char = sql[i]
+        if char == "'":
+            result.append(char)
+            if in_single_quote and i + 1 < n and sql[i + 1] == "'":
+                result.append("'")
+                i += 2
+                continue
+            in_single_quote = not in_single_quote
+        elif char == "?" and not in_single_quote:
             index += 1
             result.append(f"${index}")
         else:
             result.append(char)
+        i += 1
     return "".join(result)

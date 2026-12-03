@@ -7,6 +7,7 @@ import gzip
 import multiprocessing
 import os
 import time
+import zlib
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -255,7 +256,7 @@ class LogScanner:
                         matches.extend(
                             self._match_iocs(path, line_no, line, fmt, fields)
                         )
-        except OSError as exc:
+        except (OSError, EOFError, zlib.error) as exc:
             return matches, lines, f"{path}: {exc}"
         return matches, lines, None
 
@@ -287,8 +288,9 @@ class LogScanner:
             for key in ("remote_addr", "method", "path", "status", "user_agent", "vhost")
             if fields.get(key) not in (None, "")
         }
+        eval_fields = self.sigma_engine.prepare_row(fields) if candidates else fields
         for rule in candidates:
-            if not self.sigma_engine.evaluate(rule, fields):
+            if not self.sigma_engine.evaluate(rule, eval_fields, prepared=True):
                 continue
             matches.append(
                 RuleMatch(

@@ -56,6 +56,7 @@ class AbstractDatabase(ABC):
         checkpoint: Any | None = None,
         where: str | None = None,
         params: list[Any] | None = None,
+        pk_column: str | None = None,
     ) -> AsyncIterator[RowBatch]: ...
 
     @abstractmethod

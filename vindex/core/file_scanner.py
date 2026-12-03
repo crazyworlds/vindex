@@ -120,6 +120,15 @@ class FileScanner:
         self.yara_rules = yara_rules
         self.ioc_matcher = ioc_matcher
         self.config = settings.files
+        self._active_hash_types: set[str] = (
+            {
+                ioc.type
+                for ioc in ioc_matcher.iocs
+                if ioc.type in _HASH_TYPES
+            }
+            if (ioc_matcher is not None and self.config.hash_matching)
+            else set()
+        )
         self._pool: ThreadPoolExecutor | None = None
         self._executor: Executor | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -197,7 +206,9 @@ class FileScanner:
         result = ScanResult(table="files", schema=None, rows_scanned=len(paths))
         for chunk in _file_chunks(paths, workers * 4):
             started = time.perf_counter()
-            prepared = [self._prepare(path) for path in chunk]
+            prepared = list(
+                await asyncio.gather(*(self._call(self._prepare, path) for path in chunk))
+            )
             self.stats["read"] += time.perf_counter() - started
             sizes = [len(data) for _, data, _ in prepared if data]
             for size in sizes:
@@ -237,27 +248,45 @@ class FileScanner:
             return ErrorMatch(error)
         if data is None:
             return []
-        return await self._call(self._match_file, path, data)
+        matches, hash_s, yara_s, ioc_s = await self._call(self._match_file, path, data)
+        self.stats["hash"] += hash_s
+        self.stats["yara"] += yara_s
+        self.stats["ioc"] += ioc_s
+        return matches
 
-    def _match_file(self, path: Path, data: bytes) -> list[RuleMatch]:
+    def _match_file(
+        self, path: Path, data: bytes
+    ) -> tuple[list[RuleMatch], float, float, float]:
         import time
 
         started = time.perf_counter()
-        sha256 = hashlib.sha256(data).hexdigest()
-        md5 = hashlib.md5(data).hexdigest()
-        sha1 = hashlib.sha1(data).hexdigest()
-        self.stats["hash"] += time.perf_counter() - started
+        sha256 = hashlib.sha256(data).hexdigest() if "hash_sha256" in self._active_hash_types else ""
+        md5 = hashlib.md5(data).hexdigest() if "hash_md5" in self._active_hash_types else ""
+        sha1 = hashlib.sha1(data).hexdigest() if "hash_sha1" in self._active_hash_types else ""
+        hash_s = time.perf_counter() - started
         matches: list[RuleMatch] = []
 
         started = time.perf_counter()
         if self.yara_rules:
             matches.extend(self._match_yara(path, data, sha256))
-        self.stats["yara"] += time.perf_counter() - started
+        yara_s = time.perf_counter() - started
         started = time.perf_counter()
         if self.ioc_matcher is not None:
             matches.extend(self._match_iocs(path, data, sha256, md5, sha1))
-        self.stats["ioc"] += time.perf_counter() - started
-        return matches
+        ioc_s = time.perf_counter() - started
+
+        if matches and not sha256:
+            started = time.perf_counter()
+            sha256 = hashlib.sha256(data).hexdigest()
+            hash_s += time.perf_counter() - started
+            for match in matches:
+                match.row_pk = sha256
+                if "sha256" in match.meta:
+                    match.meta["sha256"] = sha256
+                if isinstance(match.matched_data, dict) and "sha256" in match.matched_data:
+                    match.matched_data["sha256"] = sha256
+
+        return matches, hash_s, yara_s, ioc_s
 
     def _match_yara(
         self, path: Path, data: bytes, sha256: str
@@ -337,8 +366,14 @@ class FileScanner:
         matches: list[RuleMatch] = []
         seen: set[str] = set()
 
-        if self.config.hash_matching:
-            digest_row = {"sha256": sha256, "sha1": sha1, "md5": md5}
+        if self._active_hash_types:
+            digest_row: dict[str, str] = {}
+            if sha256:
+                digest_row["sha256"] = sha256
+            if sha1:
+                digest_row["sha1"] = sha1
+            if md5:
+                digest_row["md5"] = md5
             for match in self.ioc_matcher.match_row(
                 digest_row, list(digest_row)
             ):

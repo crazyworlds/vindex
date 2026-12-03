@@ -126,24 +126,50 @@ class MySQLDatabase(AbstractDatabase):
         checkpoint: Any | None = None,
         where: str | None = None,
         params: list[Any] | None = None,
+        pk_column: str | None = None,
     ) -> AsyncIterator[RowBatch]:
         mysql_conn = conn._conn  # type: ignore[attr-defined]
         database = schema or _current_database(conn)
-        qualified = f"`{database}`.`{table}`"
-        column_list = ", ".join(f"`{c}`" for c in columns) if columns else "*"
+        qualified = f"{self.quote_identifier(database)}.{self.quote_identifier(table)}"
+        column_list = (
+            ", ".join(self.quote_identifier(c) for c in columns) if columns else "*"
+        )
         offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
-        where_sql = f" WHERE {where}" if where else ""
-        # Translated filters use "?" markers; MySQL's driver expects "%s".
-        normalized_where = where_sql.replace("?", "%s")
+        last_pk = checkpoint.get("last_pk") if checkpoint else None
+        use_keyset = (
+            bool(pk_column)
+            and (columns is None or pk_column in columns)
+            and not isinstance(last_pk, dict)
+            and not (offset > 0 and last_pk is None)
+        )
+        quoted_pk = self.quote_identifier(pk_column) if pk_column else ""
+        base_where = where.replace("?", "%s") if where else ""
 
         while True:
+            if use_keyset:
+                clauses = [f"({base_where})"] if base_where else []
+                query_params = list(params or [])
+                if last_pk is not None:
+                    clauses.append(f"{quoted_pk} > %s")
+                    query_params.append(last_pk)
+                where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+                sql = (
+                    f"SELECT {column_list} FROM {qualified}{where_sql} "
+                    f"ORDER BY {quoted_pk} LIMIT %s"
+                )
+                query_params.append(batch_size)
+            else:
+                where_sql = f" WHERE {base_where}" if base_where else ""
+                order_by = f" ORDER BY {quoted_pk}" if pk_column else ""
+                sql = (
+                    f"SELECT {column_list} FROM {qualified}{where_sql}{order_by} "
+                    "LIMIT %s OFFSET %s"
+                )
+                query_params = [*(params or []), batch_size, offset]
+
             try:
                 async with mysql_conn.cursor() as cursor:
-                    await cursor.execute(
-                        f"SELECT {column_list} FROM {qualified}{normalized_where} "
-                        "LIMIT %s OFFSET %s",
-                        [*(params or []), batch_size, offset],
-                    )
+                    await cursor.execute(sql, query_params)
                     names = [description[0] for description in cursor.description or []]
                     raw_rows = await cursor.fetchall()
             except Exception as exc:  # pragma: no cover - driver specific
@@ -151,13 +177,22 @@ class MySQLDatabase(AbstractDatabase):
 
             if not raw_rows:
                 break
+            dict_rows = [dict(zip(names, row, strict=False)) for row in raw_rows]
             yield RowBatch(
-                rows=[dict(zip(names, row, strict=False)) for row in raw_rows],
+                rows=dict_rows,
                 table=table,
                 schema=database,
                 offset=offset,
             )
             offset += len(raw_rows)
+            if use_keyset and pk_column:
+                next_pk = dict_rows[-1].get(pk_column)
+                if next_pk is None:
+                    use_keyset = False
+                else:
+                    last_pk = next_pk
+            if len(raw_rows) < batch_size:
+                break
 
     async def fetch_all(
         self,

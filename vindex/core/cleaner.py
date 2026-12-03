@@ -562,6 +562,8 @@ class Cleaner:
     ) -> None:
         """Backup row then delete it (quarantine = backup + delete)."""
         await self._backup_db_row(table, schema, pk_columns, pk_values, action)
+        if action.status != "done":
+            return
         await self._delete_db_row(table, schema, pk_columns, pk_values, action)
 
     async def _backup_db_row(
@@ -591,6 +593,7 @@ class Cleaner:
             return
 
         # Store in quarantine DB
+        row_json = json.dumps(row, default=str)
         with sqlite3.connect(qdb) as conn:
             conn.execute(
                 """
@@ -602,20 +605,21 @@ class Cleaner:
                 """,
                 (
                     f"db://{schema}.{table}" if schema else f"db://{table}",
-                    json.dumps(row),
+                    row_json,
                     "",
-                    len(json.dumps(row)),
+                    len(row_json),
                     action.match.rule_id if action.match else None,
                     action.match.rule_type if action.match else None,
                     action.match.severity if action.match else None,
-                    json.dumps(action.match.tags) if action.match else None,
+                    json.dumps(action.match.tags, default=str) if action.match else None,
                     json.dumps(
                         {
                             **action.match.meta,
                             "db_row": row,
                             "pk_columns": pk_columns,
                             "pk_values": pk_values,
-                        }
+                        },
+                        default=str,
                     )
                     if action.match
                     else None,

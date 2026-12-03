@@ -32,17 +32,31 @@ class CheckpointStore:
     def __init__(self, db_path: str = "~/.cache/vindex/checkpoints.db") -> None:
         self.db_path = Path(db_path).expanduser()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn: sqlite3.Connection | None = None
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        return conn
+        if self._conn is None:
+            conn = sqlite3.connect(str(self.db_path))
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass
+            self._conn = conn
+        return self._conn
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection, if open."""
+
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(self.SCHEMA)
-            conn.commit()
+        conn = self._connect()
+        conn.executescript(self.SCHEMA)
+        conn.commit()
 
     def save(
         self,

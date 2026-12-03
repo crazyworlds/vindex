@@ -63,7 +63,8 @@ class SQLiteDatabase(AbstractDatabase):
         self, conn: AbstractConnection, table: str, schema: str | None
     ) -> list[ColumnInfo]:
         sqlite_conn = conn._conn  # type: ignore[attr-defined]
-        cursor = await sqlite_conn.execute(f'PRAGMA table_info("{table}")')
+        quoted_table = self.quote_identifier(table)
+        cursor = await sqlite_conn.execute(f"PRAGMA table_info({quoted_table})")
         rows = await cursor.fetchall()
         columns: list[ColumnInfo] = []
         for row in rows:
@@ -89,33 +90,70 @@ class SQLiteDatabase(AbstractDatabase):
         checkpoint: Any | None = None,
         where: str | None = None,
         params: list[Any] | None = None,
+        pk_column: str | None = None,
     ) -> AsyncIterator[RowBatch]:
         sqlite_conn = conn._conn  # type: ignore[attr-defined]
-        col_list = ", ".join(columns) if columns else "*"
+        quoted_table = self.quote_identifier(table)
+        col_list = ", ".join(self.quote_identifier(c) for c in columns) if columns else "*"
         offset = int(checkpoint.get("last_offset") or 0) if checkpoint else 0
-        where_sql = f" WHERE {where}" if where else ""
+        last_pk = checkpoint.get("last_pk") if checkpoint else None
+        use_keyset = (
+            bool(pk_column)
+            and (columns is None or pk_column in columns)
+            and not isinstance(last_pk, dict)
+            and not (offset > 0 and last_pk is None)
+        )
+        quoted_pk = self.quote_identifier(pk_column) if pk_column else ""
         use_rowid = True
+
         while True:
-            order_by = " ORDER BY rowid" if use_rowid else ""
-            try:
-                cursor = await sqlite_conn.execute(
-                    f'SELECT {col_list} FROM "{table}"{where_sql}{order_by} LIMIT ? OFFSET ?',
-                    [*(params or []), batch_size, offset],
+            if use_keyset:
+                clauses = [f"({where})"] if where else []
+                query_params = list(params or [])
+                if last_pk is not None:
+                    clauses.append(f"{quoted_pk} > ?")
+                    query_params.append(last_pk)
+                where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+                sql = (
+                    f"SELECT {col_list} FROM {quoted_table}{where_sql} "
+                    f"ORDER BY {quoted_pk} LIMIT ?"
                 )
-            except sqlite3.OperationalError:
-                # WITHOUT ROWID tables have no rowid; fall back to natural order.
-                use_rowid = False
-                continue
+                query_params.append(batch_size)
+                cursor = await sqlite_conn.execute(sql, query_params)
+            else:
+                where_sql = f" WHERE {where}" if where else ""
+                order_by = " ORDER BY rowid" if use_rowid else ""
+                try:
+                    cursor = await sqlite_conn.execute(
+                        f"SELECT {col_list} FROM {quoted_table}{where_sql}{order_by} LIMIT ? OFFSET ?",
+                        [*(params or []), batch_size, offset],
+                    )
+                except sqlite3.OperationalError:
+                    # WITHOUT ROWID tables have no rowid; fall back to natural order once.
+                    if not use_rowid:
+                        raise
+                    use_rowid = False
+                    continue
+
             rows = await cursor.fetchall()
             if not rows:
                 break
+            dict_rows = [dict(r) for r in rows]
             yield RowBatch(
-                rows=[dict(r) for r in rows],
+                rows=dict_rows,
                 table=table,
                 schema=schema,
                 offset=offset,
             )
             offset += len(rows)
+            if use_keyset and pk_column:
+                next_pk = dict_rows[-1].get(pk_column)
+                if next_pk is None:
+                    use_keyset = False
+                else:
+                    last_pk = next_pk
+            if len(rows) < batch_size:
+                break
 
     async def fetch_all(
         self,
@@ -136,7 +174,8 @@ class SQLiteDatabase(AbstractDatabase):
         self, conn: AbstractConnection, table: str, schema: str | None
     ) -> int:
         sqlite_conn = conn._conn  # type: ignore[attr-defined]
-        cursor = await sqlite_conn.execute(f'SELECT COUNT(*) FROM "{table}"')
+        quoted_table = self.quote_identifier(table)
+        cursor = await sqlite_conn.execute(f"SELECT COUNT(*) FROM {quoted_table}")
         row = await cursor.fetchone()
         return int(row[0]) if row else 0
 

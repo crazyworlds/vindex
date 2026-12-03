@@ -139,6 +139,11 @@ class Scanner:
                 pass
         self._connections = []
         self.connection = None
+        if self.checkpoint is not None:
+            try:
+                self.checkpoint.store.close()
+            except Exception:  # pragma: no cover - best effort on teardown
+                pass
 
     # -- setup -------------------------------------------------------------
 
@@ -425,19 +430,27 @@ class Scanner:
         patterns = self.settings.scan.tables
         exclude = self.settings.scan.exclude_tables
         targets: list[tuple[str, str | None]] = []
+        listed_by_schema: dict[str | None, list[str]] = {}
 
-        expand_all = any(p == "*" for p in patterns)
-        if expand_all:
-            for table in await self.database.list_tables(self.connection, None):
-                targets.append((table, None))
+        async def _list_schema(schema_name: str | None) -> list[str]:
+            if schema_name not in listed_by_schema:
+                listed_by_schema[schema_name] = await self.database.list_tables(  # type: ignore[union-attr]
+                    self.connection, schema_name  # type: ignore[arg-type]
+                )
+            return listed_by_schema[schema_name]
+
         for pattern in patterns:
-            if pattern == "*":
-                continue
             if "." in pattern:
-                schema, table = pattern.split(".", 1)
-                targets.append((table, schema))
+                schema, table_pat = pattern.split(".", 1)
             else:
-                targets.append((pattern, None))
+                schema, table_pat = None, pattern
+
+            if any(ch in table_pat for ch in ("*", "?", "[")):
+                for table in await _list_schema(schema):
+                    if table_pat == "*" or self._match_glob(table, table_pat):
+                        targets.append((table, schema))
+            else:
+                targets.append((table_pat, schema))
 
         specs: list[TableSpec] = []
         seen: set[tuple[str, str | None]] = set()
@@ -445,7 +458,11 @@ class Scanner:
             if (table_name, schema) in seen:
                 continue
             seen.add((table_name, schema))
-            if any(self._match_glob(table_name, pat) for pat in exclude):
+            qualified = f"{schema}.{table_name}" if schema else table_name
+            if any(
+                self._match_glob(table_name, pat) or self._match_glob(qualified, pat)
+                for pat in exclude
+            ):
                 continue
             columns = await self.database.get_columns(self.connection, table_name, schema)
             row_count = await self.database.estimate_row_count(
@@ -573,6 +590,8 @@ class Scanner:
 
         where_sql, where_params = self._sigma_filter(spec, sigma_rules)
 
+        pk_column = pk_columns[0] if len(pk_columns) == 1 else None
+
         try:
             async for batch in self.database.stream_table(
                 active_connection,
@@ -583,6 +602,7 @@ class Scanner:
                 checkpoint=checkpoint,
                 where=where_sql,
                 params=where_params,
+                pk_column=pk_column,
             ):
                 batch.pk_values = [self._primary_key(spec, row) for row in batch.rows]
                 matches: list[RuleMatch] = []
@@ -591,8 +611,14 @@ class Scanner:
                     for compiled in yara_rules:
                         matches.extend(await self.yara_engine.scan_batch(batch, compiled))
 
-                for compiled in sigma_rules:
-                    matches.extend(await self.sigma_engine.scan_batch(batch, compiled))
+                if sigma_rules:
+                    prepared_sigma_rows = self.sigma_engine.prepare_batch(batch.rows)
+                    for compiled in sigma_rules:
+                        matches.extend(
+                            await self.sigma_engine.scan_batch(
+                                batch, compiled, prepared_rows=prepared_sigma_rows
+                            )
+                        )
 
                 for compiled in dsl_rules:
                     matches.extend(await self.dsl_engine.scan_batch(batch, compiled))
@@ -677,6 +703,9 @@ class Scanner:
             )
             for match in outcome.matches:
                 await self._emit(match)
+            async with self._output_lock:
+                for handler in self.output_handlers:
+                    handler.write_result(result)
             results.append(result)
         return results
 
@@ -724,9 +753,15 @@ class Scanner:
             return results
         finally:
             for handler in self.output_handlers:
-                handler.finalize()
+                try:
+                    handler.finalize()
+                except Exception as exc:  # pragma: no cover - best effort on teardown
+                    log(f"output finalize error: {exc}")
             if self._pseudonymizer is not None:
-                self._pseudonymizer.close()
+                try:
+                    self._pseudonymizer.close()
+                except Exception:  # pragma: no cover - best effort on teardown
+                    pass
                 self._pseudonymizer = None
             await self.close()
 

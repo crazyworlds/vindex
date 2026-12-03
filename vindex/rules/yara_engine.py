@@ -294,7 +294,8 @@ class YaraEngine(AbstractRuleEngine):
     ) -> list[RuleMatch]:
         matches: list[RuleMatch] = []
         yara_rule: YaraCompiledRule = compiled
-        cache = self._match_cache.setdefault(yara_rule.rule_id, {})
+        with self._cache_lock:
+            cache = self._match_cache.setdefault(yara_rule.rule_id, {})
 
         for index, row in enumerate(batch.rows):
             for column, value in row.items():
@@ -317,13 +318,22 @@ class YaraEngine(AbstractRuleEngine):
                 if not hits:
                     continue
                 for rule_id, rule_name, tags, source, namespace in hits:
+                    tag_list = list(tags)
+                    severity = next(
+                        (
+                            t.upper()
+                            for t in tag_list
+                            if t.upper() in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+                        ),
+                        "MEDIUM",
+                    )
                     matches.append(
                         RuleMatch(
                             rule_id=rule_id,
                             rule_type="YARA",
                             rule_name=rule_name,
-                            severity="MEDIUM",
-                            tags=list(tags),
+                            severity=severity,
+                            tags=tag_list,
                             meta={
                                 "source": source,
                                 "namespace": namespace,

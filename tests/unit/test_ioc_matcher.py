@@ -160,3 +160,9 @@ def test_domain_matches_standalone_and_in_subdomain():
     assert len(matcher.match_row({"a": "visit evil.com now"}, ["a"])) == 1
     assert len(matcher.match_row({"a": "https://cdn.evil.com/x"}, ["a"])) == 1
     assert matcher.match_row({"a": "notevil.com"}, ["a"]) == []
+
+
+def test_ipv6_non_canonical_form_matches():
+    matcher = IOCMatcher([IOCEntry(type=IOCType.IPV6, value="2001:db8::1", source="s")])
+    hits = matcher.match_row({"ip": "2001:0db8:0000:0000::1"}, ["ip"])
+    assert len(hits) == 1
