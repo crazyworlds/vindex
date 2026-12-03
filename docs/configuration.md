@@ -28,7 +28,7 @@ scan:
   tables: ["*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
-  max_workers: 4
+  max_workers: null         # auto: min(8, cpu_count); set an int to override
   use_processes: true       # worker processes for CPU-heavy log Sigma matching
   resume: false
   scan_id: null

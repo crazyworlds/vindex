@@ -166,7 +166,9 @@ class LogScanner:
             log(f"logs: {len(paths)} file(s), worker processes enabled")
             raw = await self._scan_in_processes(paths, record)
         else:
-            semaphore = asyncio.Semaphore(max(1, self.settings.scan.max_workers))
+            semaphore = asyncio.Semaphore(
+                max(1, self.settings.scan.effective_max_workers)
+            )
 
             async def _one(path: Path) -> tuple[list[RuleMatch], int, str | None]:
                 async with semaphore:
@@ -204,7 +206,11 @@ class LogScanner:
 
         workers = max(
             1,
-            min(self.settings.scan.max_workers, len(paths), os.cpu_count() or 1),
+            min(
+                self.settings.scan.effective_max_workers,
+                len(paths),
+                os.cpu_count() or 1,
+            ),
         )
         payload = self.settings.model_dump(mode="json")
         context = multiprocessing.get_context("spawn")

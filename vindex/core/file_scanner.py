@@ -144,7 +144,7 @@ class FileScanner:
 
         if self._pool is None:
             self._pool = ThreadPoolExecutor(
-                max_workers=max(1, self.settings.scan.max_workers),
+                max_workers=max(1, self.settings.scan.effective_max_workers),
                 thread_name_prefix="vindex-yara",
             )
         return self._pool
@@ -173,8 +173,8 @@ class FileScanner:
         1. enumerate the targets (fast, on the event loop);
         2. read a bounded window of files sequentially (I/O);
         3. hash, run YARA and match IOCs in a dedicated thread pool of
-           ``scan.max_workers`` threads (CPU), newest first so the slowest
-           files do not serialize the tail;
+           ``scan.effective_max_workers`` threads (CPU), newest first so the
+           slowest files do not serialize the tail;
         4. hand each completed chunk to ``on_chunk`` so outputs stay live and
            memory does not grow with the size of the scan.
         """
@@ -196,7 +196,7 @@ class FileScanner:
             )
         )
         self.stats["enumerate"] = time.perf_counter() - started
-        workers = max(1, self.settings.scan.max_workers)
+        workers = max(1, self.settings.scan.effective_max_workers)
 
         result = ScanResult(table="files", schema=None, rows_scanned=len(paths))
         if not paths:
@@ -264,7 +264,11 @@ class FileScanner:
         import time
 
         started = time.perf_counter()
-        sha256 = hashlib.sha256(data).hexdigest() if "hash_sha256" in self._active_hash_types else ""
+        sha256 = (
+            hashlib.sha256(data).hexdigest()
+            if "hash_sha256" in self._active_hash_types
+            else ""
+        )
         md5 = hashlib.md5(data).hexdigest() if "hash_md5" in self._active_hash_types else ""
         sha1 = hashlib.sha1(data).hexdigest() if "hash_sha1" in self._active_hash_types else ""
         hash_s = time.perf_counter() - started

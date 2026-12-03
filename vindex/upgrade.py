@@ -36,6 +36,7 @@ class UpgradePlan:
     pip_args: list[str]
     interpreter: str = ""
     blocked_reason: str | None = None
+    branch: str | None = None
 
     def describe(self) -> str:
         if self.kind == "pypi":
@@ -146,6 +147,7 @@ def plan_upgrade(
     pull: bool | None = None,
     python: str | None = None,
     break_system: bool = False,
+    branch: str | None = None,
 ) -> UpgradePlan:
     """Build the upgrade plan from the install metadata (or an override)."""
 
@@ -183,6 +185,17 @@ def plan_upgrade(
 
     if editable is not None:
         is_editable = editable
+
+    # Branch handling: git checkouts default to "main" when no branch is given.
+    effective_branch = branch
+    if effective_branch is None and kind in {"local", "editable", "git"}:
+        effective_branch = "main"
+    if kind == "git" and effective_branch and resolved:
+        # Encode the branch directly in a git+URL source: git+URL@branch.
+        last_segment = resolved.rsplit("/", 1)[-1]
+        if "@" not in last_segment:
+            resolved = f"{resolved}@{effective_branch}"
+        effective_branch = None
 
     do_pull = pull
     if do_pull is None:
@@ -228,6 +241,7 @@ def plan_upgrade(
         pip_args=pip_args,
         interpreter=interpreter,
         blocked_reason=blocked,
+        branch=effective_branch,
     )
 
 
@@ -236,6 +250,16 @@ def run_upgrade(plan: UpgradePlan, *, stream: bool = True) -> int:
 
     if plan.pull and plan.kind in {"local", "editable"} and plan.source:
         if _is_git_repo(plan.source):
+            if plan.branch:
+                checkout_cmd = ["git", "-C", plan.source, "checkout", plan.branch]
+                if stream:
+                    log(f"{' '.join(checkout_cmd)}", stream=sys.stdout)
+                result = subprocess.run(checkout_cmd)  # noqa: S603 - fixed command
+                if result.returncode != 0:
+                    raise VindexError(
+                        f"git checkout {plan.branch} failed; pass --branch with a "
+                        "valid branch name then retry `vindex upgrade`."
+                    )
             pull_cmd = ["git", "-C", plan.source, "pull", "--ff-only"]
             if stream:
                 log(f"{' '.join(pull_cmd)}", stream=sys.stdout)

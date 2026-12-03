@@ -41,6 +41,7 @@ class CheckpointStore:
             conn.row_factory = sqlite3.Row
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
             except sqlite3.OperationalError:
                 pass
             self._conn = conn

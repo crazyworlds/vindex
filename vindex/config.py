@@ -66,12 +66,27 @@ class ScanConfig(BaseModel):
     tables: list[str] = Field(default_factory=lambda: ["*"])
     exclude_tables: list[str] = Field(default_factory=list)
     batch_size: int = 10_000
-    max_workers: int = 4
+    max_workers: int | None = None
     use_processes: bool = False
     resume: bool = False
     scan_id: str | None = None
     yara_max_blob_size: int = 67_108_864
     yara_chunk_size: int = 1_048_576
+
+    @property
+    def effective_max_workers(self) -> int:
+        """Worker count actually used by the scanners.
+
+        When ``max_workers`` is ``None`` (auto), the value is derived from the
+        CPU count and capped at 8: YARA/Sigma release the GIL and scale well
+        with cores, but beyond ~8 the disk or database usually becomes the
+        bottleneck. An explicit ``max_workers`` (config or ``--workers``) always
+        wins.
+        """
+
+        if self.max_workers is not None:
+            return max(1, self.max_workers)
+        return max(1, min(8, os.cpu_count() or 1))
 
 
 class FilesConfig(BaseModel):

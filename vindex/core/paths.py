@@ -30,7 +30,16 @@ def expand_paths(
             if path.is_dir():
                 for root, dirs, files in os.walk(path, followlinks=follow_symlinks):
                     if not follow_symlinks:
-                        dirs[:] = [d for d in dirs if not Path(root, d).is_symlink()]
+                        dirs[:] = [
+                            d
+                            for d in dirs
+                            if not Path(root, d).is_symlink()
+                            and not _excluded_dir(Path(root, d), exclude)
+                        ]
+                    elif exclude:
+                        dirs[:] = [
+                            d for d in dirs if not _excluded_dir(Path(root, d), exclude)
+                        ]
                     for name in files:
                         candidate = Path(root, name)
                         if _excluded(candidate, exclude):
@@ -53,6 +62,20 @@ def _emit(path: Path, seen: set[str]) -> bool:
         return False
     seen.add(key)
     return True
+
+
+def _excluded_dir(path: Path, patterns: list[str] | tuple[str, ...]) -> bool:
+    if not patterns:
+        return False
+    text = path.as_posix()
+    text_slash = f"{text}/"
+    name = path.name
+    return any(
+        fnmatch.fnmatch(text, pattern)
+        or (pattern.endswith(("/**", "/*")) and fnmatch.fnmatch(text_slash, pattern))
+        or fnmatch.fnmatch(name, pattern)
+        for pattern in patterns
+    )
 
 
 def _excluded(path: Path, patterns: list[str] | tuple[str, ...]) -> bool:

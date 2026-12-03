@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -13,12 +14,18 @@ from vindex.models import ColumnInfo, RowBatch
 
 
 class MySQLConnection(AbstractConnection):
-    def __init__(self, conn: Any, database: str) -> None:
+    def __init__(self, conn: Any, database: str, pool: Any) -> None:
         self._conn = conn
         self.database = database
+        self._pool = pool
 
     async def close(self) -> None:
-        self._conn.close()
+        # Return the connection to the pool instead of closing the physical
+        # connection, so it can be reused by the next acquirer.
+        if self._pool is not None:
+            result = self._pool.release(self._conn)
+            if inspect.isawaitable(result):
+                await result
 
     async def execute(self, sql: str, params: list[Any] | None = None) -> int:
         normalized = sql.replace("?", "%s")
@@ -48,9 +55,16 @@ class MySQLDatabase(AbstractDatabase):
     * Unix socket: ``unix_socket``
     * TLS: ``ssl_ca``, ``ssl_cert``, ``ssl_key``
     * Driver: ``connect_timeout``, ``charset``, ``auth_plugin``
+
+    Connections are drawn from a driver-level :meth:`asyncmy.create_pool` so
+    physical connections are reused across ``connect()`` calls instead of
+    paying a full handshake and authentication per connection.
     """
 
     dialect = "mysql"
+
+    def __init__(self) -> None:
+        self._pool: Any = None
 
     async def connect(
         self, uri: str | None = None, config: Any = None
@@ -66,10 +80,25 @@ class MySQLDatabase(AbstractDatabase):
         kwargs = _connect_kwargs(target)
 
         try:
-            connection = await asyncmy.connect(**kwargs)
+            if self._pool is None:
+                self._pool = await asyncmy.create_pool(**kwargs)
+            connection = await self._pool.acquire()
         except Exception as exc:  # pragma: no cover - driver specific
             raise DatabaseError(f"MySQL connection failed: {exc}") from exc
-        return MySQLConnection(connection, target.database or "")
+        return MySQLConnection(connection, target.database or "", self._pool)
+
+    async def terminate(self) -> None:
+        """Close every pooled connection and release the driver pool."""
+
+        if self._pool is None:
+            return
+        pool = self._pool
+        self._pool = None
+        pool.terminate()
+        try:
+            await pool.wait_closed()
+        except Exception:  # pragma: no cover - driver specific
+            pass
 
     async def list_tables(
         self, conn: AbstractConnection, schema: str | None

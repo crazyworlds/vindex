@@ -79,3 +79,27 @@ def test_yara_db_full_reuses_file_rule_dirs():
 
     off = RulesConfig(yara_dirs=["a"], yara_db_dirs=[], yara_db_full=False)
     assert off.effective_yara_db_dirs == []
+
+
+def test_effective_max_workers_auto_is_cpu_aware(monkeypatch):
+    from vindex.config import ScanConfig
+
+    monkeypatch.setattr("vindex.config.os.cpu_count", lambda: 4)
+    assert ScanConfig().effective_max_workers == 4
+
+    # Capped at 8 on many-core hosts (disk/DB become the bottleneck).
+    monkeypatch.setattr("vindex.config.os.cpu_count", lambda: 32)
+    assert ScanConfig().effective_max_workers == 8
+
+    # Unknown CPU count falls back to a single worker.
+    monkeypatch.setattr("vindex.config.os.cpu_count", lambda: None)
+    assert ScanConfig().effective_max_workers == 1
+
+
+def test_effective_max_workers_explicit_wins(monkeypatch):
+    from vindex.config import ScanConfig
+
+    monkeypatch.setattr("vindex.config.os.cpu_count", lambda: 32)
+    assert ScanConfig(max_workers=2).effective_max_workers == 2
+    # Explicit values are still floored at 1.
+    assert ScanConfig(max_workers=0).effective_max_workers == 1

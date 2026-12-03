@@ -40,11 +40,12 @@ vindex upgrade            # detect source/venv, pull, reinstall
 vindex upgrade --check    # show the command without running it
 vindex upgrade --no-pull  # skip git pull
 vindex upgrade --no-venv  # do not auto-use a project .venv
+vindex upgrade --branch dev  # check out and pull a specific branch (default: main)
 ```
 
 Flags: `--source PATH|git+URL|SPEC`, `--python PATH`, `--no-deps`,
-`--editable/--no-editable`, `--break-system-packages`, `--yes`. Manual
-equivalent (inside the active venv, note the trailing `.`):
+`--editable/--no-editable`, `--branch NAME`, `--break-system-packages`,
+`--yes`. Manual equivalent (inside the active venv, note the trailing `.`):
 
 ```bash
 pip install --force-reinstall --no-deps .
@@ -255,9 +256,10 @@ module summaries report files or lines scanned.
 - YARA is **not** applied to database cells by default (`rules.yara_db_dirs`
   is empty): the curated Sigma/Python packs cover DB contents, while generic
   file rules only add noise and scan time.
-- Raise `scan.max_workers` on multi-core hosts: YARA releases the GIL, and
-  8 workers are typically several times faster than 1–4. Disk throughput may
-  become the limit on slow/remote VMDK mounts.
+- `scan.max_workers` defaults to auto (`min(8, cpu_count)`): YARA releases the
+  GIL, and 8 workers are typically several times faster than 1–4. Set an
+  explicit value to override; disk throughput may become the limit on
+  slow/remote VMDK mounts.
 - `files.yara_fast: true` runs YARA in fast mode (about 1.5–2× faster) at the
   cost of string offsets in findings; `files.yara_timeout` caps pathological
   files.
@@ -276,7 +278,7 @@ vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 | `--tables` | Comma-separated table list (supports `schema.*`) |
 | `--exclude-tables` | Comma-separated table exclusions |
 | `--batch-size` | Rows per batch (default: from config, 10000) |
-| `--workers` | Parallel table workers (default: from config, 4) |
+| `--workers` | Parallel table workers (default: auto = min(8, cpu_count)) |
 | `--resume / --no-resume` | Resume from a checkpoint (defaults to config) |
 | `--output TYPE[:PATH]` | Output handler: jsonl, csv, sarif, console, table, html |
 | `--no-cache` | Ignore the compiled-rule cache |

@@ -125,7 +125,10 @@ class SQLiteDatabase(AbstractDatabase):
                 order_by = " ORDER BY rowid" if use_rowid else ""
                 try:
                     cursor = await sqlite_conn.execute(
-                        f"SELECT {col_list} FROM {quoted_table}{where_sql}{order_by} LIMIT ? OFFSET ?",
+                        (
+                            f"SELECT {col_list} FROM {quoted_table}"
+                            f"{where_sql}{order_by} LIMIT ? OFFSET ?"
+                        ),
                         [*(params or []), batch_size, offset],
                     )
                 except sqlite3.OperationalError:

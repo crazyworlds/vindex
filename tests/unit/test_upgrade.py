@@ -39,7 +39,34 @@ def test_detects_editable(monkeypatch, tmp_path):
 def test_git_url_source():
     plan = up.plan_upgrade("git+https://example.com/x.git")
     assert plan.kind == "git"
-    assert "git+https://example.com/x.git" in plan.pip_args
+    # Default branch (main) is encoded in the git URL.
+    assert "git+https://example.com/x.git@main" in plan.pip_args
+
+
+def test_git_url_branch_is_encoded():
+    plan = up.plan_upgrade("git+https://example.com/x.git", branch="dev")
+    assert plan.kind == "git"
+    assert "git+https://example.com/x.git@dev" in plan.pip_args
+    # Branch is baked into the URL, so no separate checkout is needed.
+    assert plan.branch is None
+
+
+def test_local_checkout_defaults_to_main(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    url = tmp_path.as_uri()
+    monkeypatch.setattr(up, "_direct_url", lambda: {"url": url, "dir_info": {}})
+    plan = up.plan_upgrade()
+    assert plan.kind == "local"
+    assert plan.pull is True
+    assert plan.branch == "main"
+
+
+def test_local_checkout_explicit_branch(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    url = tmp_path.as_uri()
+    monkeypatch.setattr(up, "_direct_url", lambda: {"url": url, "dir_info": {}})
+    plan = up.plan_upgrade(branch="release")
+    assert plan.branch == "release"
 
 
 def test_no_deps_flag(monkeypatch):

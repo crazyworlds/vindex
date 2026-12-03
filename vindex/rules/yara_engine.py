@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
+import os
 import tempfile
 import threading
 import warnings
@@ -189,6 +191,7 @@ class YaraEngine(AbstractRuleEngine):
         self,
         rule_sources: list[Any],
         on_error: Any | None = None,
+        cache_dir: str | Path | None = None,
     ) -> list[CompiledRule]:
         """Compile several YARA files into the smallest possible rule set.
 
@@ -211,6 +214,25 @@ class YaraEngine(AbstractRuleEngine):
         paths = [str(path) for path in rule_sources]
         if not paths:
             return []
+
+        cache_yarac: Path | None = None
+        cache_meta: Path | None = None
+        if cache_dir is not None:
+            cache_yarac, cache_meta = _yara_cache_paths(paths, cache_dir, yara)
+            if cache_yarac.exists() and cache_meta.exists():
+                try:
+                    meta = json.loads(cache_meta.read_text(encoding="utf-8"))
+                    compiled = yara.load(str(cache_yarac))
+                    return [
+                        YaraCompiledRule(
+                            rule_id="yara",
+                            source_path=str(meta.get("source_path") or paths[0]),
+                            compiled=compiled,
+                            source_map=dict(meta.get("source_map") or {}),
+                        )
+                    ]
+                except Exception:
+                    pass
 
         with tempfile.TemporaryDirectory(prefix="vindex-yara-pruned-") as tmp:
             # ``compiled_source`` is what YARA parses (a pruned copy when rules
@@ -236,8 +258,31 @@ class YaraEngine(AbstractRuleEngine):
                     source_map={path: path for path in selected},
                 )
 
+            def _save_cache(rule: CompiledRule) -> None:
+                if (
+                    cache_yarac is None
+                    or cache_meta is None
+                    or not isinstance(rule, YaraCompiledRule)
+                ):
+                    return
+                try:
+                    cache_yarac.parent.mkdir(parents=True, exist_ok=True)
+                    rule._compiled.save(str(cache_yarac))
+                    cache_meta.write_text(
+                        json.dumps(
+                            {
+                                "source_path": rule.source_path,
+                                "source_map": rule._source_map,
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
+
             bundled = _bundle(paths)
             if bundled is not None:
+                _save_cache(bundled)
                 return [bundled]
 
             # At least one file is invalid: validate each one on its own, drop
@@ -259,6 +304,7 @@ class YaraEngine(AbstractRuleEngine):
 
             bundled = _bundle(valid)
             if bundled is not None:
+                _save_cache(bundled)
                 return [bundled]
 
             # Extremely defensive fallback (e.g. cross-file conflicts despite
@@ -413,6 +459,23 @@ class YaraEngine(AbstractRuleEngine):
     @staticmethod
     def _chunked(data: bytes, size: int) -> list[bytes]:
         return [data[i : i + size] for i in range(0, len(data), size)]
+
+
+def _yara_cache_paths(
+    paths: list[str], cache_dir: str | Path, yara_module: Any
+) -> tuple[Path, Path]:
+    hasher = hashlib.sha256()
+    hasher.update(str(getattr(yara_module, "__version__", "")).encode())
+    for path in sorted(paths):
+        hasher.update(path.encode("utf-8", errors="ignore"))
+        try:
+            st = os.stat(path)
+            hasher.update(f":{st.st_mtime_ns}:{st.st_size}\n".encode())
+        except OSError:
+            hasher.update(b":missing\n")
+    key = hasher.hexdigest()[:24]
+    base = Path(cache_dir).expanduser() / f"yara_bundle_{key}"
+    return base.with_suffix(".yarac"), base.with_suffix(".json")
 
 
 def _truncate(value: Any, max_len: int = 200) -> Any:

@@ -177,6 +177,13 @@ class Scanner:
                 pass
         self._connections = []
         self.connection = None
+        if self.database is not None:
+            terminate = getattr(self.database, "terminate", None)
+            if terminate is not None:
+                try:
+                    await terminate()
+                except Exception:  # pragma: no cover - best effort on teardown
+                    pass
         if self.checkpoint is not None:
             try:
                 self.checkpoint.store.close()
@@ -261,6 +268,7 @@ class Scanner:
                 )
             )
 
+        yara_bundles: dict[tuple[str, ...], list[Any]] = {}
         for engine_name, dirs, extensions, engine in loaders:
             exclude = (
                 self.settings.rules.yara_exclude
@@ -271,6 +279,15 @@ class Scanner:
             if not paths:
                 continue
             if engine_name in ("YARA", "YARA_DB") and hasattr(engine, "compile_many"):
+                path_key = tuple(str(p) for p in paths)
+                if path_key in yara_bundles:
+                    for compiled in yara_bundles[path_key]:
+                        self.registry.register(engine_name, compiled)
+                    log(
+                        f"{engine_name}: {len(paths)} file(s), "
+                        f"{len(yara_bundles[path_key])} compiled set(s) (reused)"
+                    )
+                    continue
                 started = time.perf_counter()
                 skipped = 0
 
@@ -279,7 +296,11 @@ class Scanner:
                     skipped += 1
                     self._skip_rule(path, exc)
 
-                compiled_rules = engine.compile_many(paths, on_error=_on_rule_error)
+                cache_dir = self.settings.rules.cache_dir if self._use_cache else None
+                compiled_rules = engine.compile_many(
+                    paths, on_error=_on_rule_error, cache_dir=cache_dir
+                )
+                yara_bundles[path_key] = compiled_rules
                 elapsed = time.perf_counter() - started
                 for compiled in compiled_rules:
                     self.registry.register(engine_name, compiled)
@@ -648,18 +669,23 @@ class Scanner:
 
         pk_column = pk_columns[0] if len(pk_columns) == 1 else None
 
+        stream = self.database.stream_table(
+            active_connection,
+            spec.name,
+            self.settings.scan.batch_size,
+            columns=None,
+            schema=spec.schema,
+            checkpoint=checkpoint,
+            where=where_sql,
+            params=where_params,
+            pk_column=pk_column,
+        )
+        prefetch: asyncio.Task[Any] | None = None
         try:
-            async for batch in self.database.stream_table(
-                active_connection,
-                spec.name,
-                self.settings.scan.batch_size,
-                columns=None,
-                schema=spec.schema,
-                checkpoint=checkpoint,
-                where=where_sql,
-                params=where_params,
-                pk_column=pk_column,
-            ):
+            next_batch = await anext(stream, None)
+            while next_batch is not None:
+                batch = next_batch
+                prefetch = asyncio.create_task(anext(stream, None))
                 batch.pk_values = [self._primary_key(spec, row) for row in batch.rows]
                 matches: list[RuleMatch] = []
 
@@ -689,17 +715,23 @@ class Scanner:
                 if self.ioc_matcher is not None and text_columns:
                     ioc_matcher = self.ioc_matcher
                     pk_values = batch.pk_values
+                    rows = batch.rows
 
-                    def _match_ioc_batch() -> list[RuleMatch]:
+                    def _match_ioc_batch(
+                        ioc_matcher=ioc_matcher,
+                        pk_values=pk_values,
+                        rows=rows,
+                        text_columns=text_columns,
+                    ) -> list[RuleMatch]:
                         found: list[RuleMatch] = []
-                        for index, row in enumerate(batch.rows):
+                        for index, row in enumerate(rows):
                             for match in ioc_matcher.match_row(row, text_columns):
                                 match.row_pk = pk_values[index] if pk_values else None
                                 match.row_index = index
                                 found.append(match)
                         return found
 
-                    if len(batch.rows) >= 50:
+                    if len(rows) >= 50:
                         matches.extend(await asyncio.to_thread(_match_ioc_batch))
                     else:
                         matches.extend(_match_ioc_batch())
@@ -738,8 +770,21 @@ class Scanner:
                         total_rows,
                     )
 
+                next_batch = await prefetch
+                prefetch = None
+
         except Exception as exc:  # pragma: no cover - runtime/driver specific
             result.errors.append(f"{type(exc).__name__}: {exc}")
+        finally:
+            if prefetch is not None and not prefetch.done():
+                prefetch.cancel()
+                try:
+                    await prefetch
+                except (asyncio.CancelledError, Exception):
+                    pass
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
         async with self._output_lock:
             for handler in self.output_handlers:
@@ -842,8 +887,12 @@ class Scanner:
 
         specs = await self.discover_tables()
 
-        pool_size = max(1, min(self.settings.scan.max_workers, len(specs) or 1))
-        extra_connections = [await self._new_connection() for _ in range(pool_size - 1)]
+        pool_size = max(
+            1, min(self.settings.scan.effective_max_workers, len(specs) or 1)
+        )
+        extra_connections = await asyncio.gather(
+            *(self._new_connection() for _ in range(pool_size - 1))
+        )
         available: asyncio.Queue[AbstractConnection] = asyncio.Queue()
         for connection in [self.connection, *extra_connections]:
             if connection is not None:

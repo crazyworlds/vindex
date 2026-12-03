@@ -134,6 +134,13 @@ def upgrade(
             help="Do not auto-detect and use a project .venv when run outside one",
         ),
     ] = False,
+    branch: Annotated[
+        str | None,
+        typer.Option(
+            "--branch",
+            help="Git branch to check out and pull (default: main)",
+        ),
+    ] = None,
     yes: Annotated[
         bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")
     ] = False,
@@ -141,8 +148,9 @@ def upgrade(
     """Reinstall Vindex from its install source (PyPI, git or a local checkout).
 
     Detects how Vindex was installed (pip's ``direct_url.json``), can
-    ``git pull`` a local checkout first, then reruns ``pip install``. Use
-    ``--check`` to see the exact command without running it.
+    ``git pull`` a local checkout first (on ``main`` unless ``--branch`` is
+    given), then reruns ``pip install``. Use ``--check`` to see the exact
+    command without running it.
     """
 
     from vindex.upgrade import (
@@ -171,11 +179,16 @@ def upgrade(
         pull=pull,
         python=python_to_use,
         break_system=break_system,
+        branch=branch,
     )
     console.print(f"[bold]Vindex[/] current version: [cyan]{plan.version}[/]")
     console.print(f"Install source: {plan.describe()}")
     console.print(f"Interpreter: [dim]{plan.interpreter}[/]")
     if plan.pull and plan.source:
+        if plan.branch:
+            console.print(
+                f"git checkout: [dim]git -C {plan.source} checkout {plan.branch}[/]"
+            )
         console.print(f"git pull: [dim]git -C {plan.source} pull --ff-only[/]")
     console.print(f"Command: [dim]{' '.join(plan.pip_args)}[/]")
     if plan.blocked_reason:
