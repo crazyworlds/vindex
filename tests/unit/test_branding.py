@@ -61,7 +61,11 @@ def test_icon_and_logo_are_self_contained_svgs():
         assert "src=" not in svg and "href=" not in svg
 
 def test_rc_version_is_displayed_with_semver_hyphen():
-    from vindex import __version__, display_version
+    from vindex import __version__ as package_version
+    from vindex import display_version as package_display_version
+    from vindex.branding import __version__, display_version
 
-    assert __version__ == "0.1.0rc1"  # PEP 440 canonical package version
-    assert display_version() == "0.1.0-rc1"  # human-facing SemVer style
+    assert __version__ == "0.1.0rc1"  # Canonical PEP 440 version
+    assert display_version() == "0.1.0-rc1"  # Human-facing SemVer style
+    assert package_version == __version__
+    assert package_display_version() == display_version()

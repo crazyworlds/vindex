@@ -1,9 +1,9 @@
-"""Vindex branding: shared icon, logo, tagline and CLI banner.
+"""Vindex identity: canonical version, shared branding and CLI banner.
 
-Single source of truth for the project's visual identity so the CLI, the HTML
-report and any other surface stay consistent. Everything here is offline and
-dependency-light: the SVGs are plain strings and the banner is rendered with
-Rich markup by :func:`print_banner`.
+Single source of truth for the package/runtime version and visual identity so
+package metadata, CLI, HTML report and other surfaces stay consistent. Everything
+here is offline and dependency-light: the SVGs are plain strings and the banner
+is rendered with Rich markup by :func:`print_banner`.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from rich.console import Console
 
 __all__ = [
+    "__version__",
+    "display_version",
     "TAGLINE",
     "ICON_SVG",
     "LOGO_SVG",
@@ -22,6 +24,16 @@ __all__ = [
     "wordmark_rows",
     "print_banner",
 ]
+
+# Canonical PEP 440 version, also used by package metadata in pyproject.toml.
+__version__ = "0.1.0rc1"
+
+
+def display_version() -> str:
+    """Return a human-friendly SemVer-style version for CLI/report display."""
+
+    return __version__.replace("rc", "-rc", 1) if "rc" in __version__ else __version__
+
 
 # Brand palette (Roman bronze + DFIR cyan).
 BRONZE = "#F59E0B"

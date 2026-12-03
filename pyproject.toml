@@ -4,7 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vindex"
-version = "0.1.0rc1"
+# This is the sole version source; setuptools reads it for package metadata.
+dynamic = ["version"]
 description = "Database scanner with Sigma, YARA, and IOC support for incident response"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -61,6 +62,9 @@ vindex = "vindex.cli:app"
 [project.urls]
 Homepage = "https://github.com/crazyworlds/vindex"
 Issues = "https://github.com/crazyworlds/vindex/issues"
+
+[tool.setuptools.dynamic]
+version = {attr = "vindex.branding.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["vindex*"]
