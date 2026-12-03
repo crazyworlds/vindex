@@ -20,6 +20,11 @@ import re
 from bisect import bisect_right
 from typing import Any
 
+try:
+    import ahocorasick as _pyahocorasick  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional C accelerator
+    _pyahocorasick = None
+
 from vindex.db.base import RowBatch  # noqa: F401
 from vindex.ioc.models import IOCEntry, IOCType
 from vindex.models import RuleMatch
@@ -28,6 +33,7 @@ from vindex.models import RuleMatch
 # columns would otherwise dominate the scan cost.
 DEFAULT_MAX_CELL_LENGTH = 1_000_000
 
+_HAS_DIGIT = re.compile(r"\d")
 _IPV4_TOKEN = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 _IPV6_TOKEN = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])")
 
@@ -124,11 +130,12 @@ class IOCMatcher:
         self._exact: dict[str, list[IOCEntry]] = {}
         self._ip_exact: dict[str, list[IOCEntry]] = {}
         self._substring: list[IOCEntry] = []
-        self._regex_iocs: list[IOCEntry] = []
+        self._regex_iocs: list[tuple[IOCEntry, re.Pattern[str]]] = []
         self._v4_ranges: _IPv4Ranges | None = None
         self._v6_networks: list[tuple[ipaddress.IPv6Network, IOCEntry]] = []
         self._has_v6_exact = False
         self._automaton: _AhoCorasick | None = None
+        self._c_automaton: Any = None
         self._min_substring = 0
         self._build()
 
@@ -159,7 +166,10 @@ class IOCMatcher:
             elif ioc.is_exact:
                 self._exact.setdefault(ioc.value.lower(), []).append(ioc)
             elif ioc.type == IOCType.REGEX:
-                self._regex_iocs.append(ioc)
+                try:
+                    self._regex_iocs.append((ioc, re.compile(ioc.value)))
+                except re.error:
+                    continue
             else:
                 self._substring.append(ioc)
 
@@ -168,8 +178,18 @@ class IOCMatcher:
 
         if self._substring:
             words = [ioc.value.lower() for ioc in self._substring]
-            self._automaton = _AhoCorasick(words)
             self._min_substring = min(len(word) for word in words)
+            if _pyahocorasick is not None:
+                grouped: dict[str, list[int]] = {}
+                for index, word in enumerate(words):
+                    grouped.setdefault(word, []).append(index)
+                automaton = _pyahocorasick.Automaton()
+                for word, indices in grouped.items():
+                    automaton.add_word(word, indices)
+                automaton.make_automaton()
+                self._c_automaton = automaton
+            else:
+                self._automaton = _AhoCorasick(words)
 
     # -- matching -----------------------------------------------------------
 
@@ -205,9 +225,20 @@ class IOCMatcher:
                     seen.add(id(ioc))
                     matches.append(self._make_match(ioc, column, text, row))
 
-        if self._automaton is not None and len(text) >= self._min_substring:
+        if (
+            self._c_automaton is not None or self._automaton is not None
+        ) and len(text) >= self._min_substring:
             lowered = text.lower()
-            for end, index in self._automaton.iter(lowered):
+            if self._c_automaton is not None:
+                hits_iter = (
+                    (end, index)
+                    for end, indices in self._c_automaton.iter(lowered)
+                    for index in indices
+                )
+            else:
+                assert self._automaton is not None
+                hits_iter = self._automaton.iter(lowered)
+            for end, index in hits_iter:
                 ioc = self._substring[index]
                 if id(ioc) in seen:
                     continue
@@ -219,8 +250,8 @@ class IOCMatcher:
                 seen.add(id(ioc))
                 matches.append(self._make_match(ioc, column, text, row))
 
-        for ioc in self._regex_iocs:
-            if _regex_match(text, ioc.value) and id(ioc) not in seen:
+        for ioc, pattern in self._regex_iocs:
+            if id(ioc) not in seen and pattern.search(text) is not None:
                 seen.add(id(ioc))
                 matches.append(self._make_match(ioc, column, text, row))
 
@@ -228,7 +259,7 @@ class IOCMatcher:
 
     def _ip_hits(self, text: str) -> list[IOCEntry]:
         hits: list[IOCEntry] = []
-        if not any(char.isdigit() for char in text):
+        if not _HAS_DIGIT.search(text):
             return hits
 
         for token in _IPV4_TOKEN.findall(text):

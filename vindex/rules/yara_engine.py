@@ -275,7 +275,10 @@ class YaraEngine(AbstractRuleEngine):
             return compiled_rules
 
     async def scan_batch(
-        self, batch: RowBatch, compiled: CompiledRule
+        self,
+        batch: RowBatch,
+        compiled: CompiledRule,
+        columns: list[str] | None = None,
     ) -> list[RuleMatch]:
         """Scan a row batch with a compiled YARA rule.
 
@@ -287,18 +290,27 @@ class YaraEngine(AbstractRuleEngine):
         if not isinstance(compiled, YaraCompiledRule):
             raise RuleError("YaraEngine received a non-YARA compiled rule")
 
-        return await asyncio.to_thread(self._scan_batch_sync, batch, compiled)
+        return await asyncio.to_thread(self._scan_batch_sync, batch, compiled, columns)
 
     def _scan_batch_sync(
-        self, batch: RowBatch, compiled: YaraCompiledRule
+        self,
+        batch: RowBatch,
+        compiled: YaraCompiledRule,
+        columns: list[str] | None = None,
     ) -> list[RuleMatch]:
         matches: list[RuleMatch] = []
         yara_rule: YaraCompiledRule = compiled
         with self._cache_lock:
             cache = self._match_cache.setdefault(yara_rule.rule_id, {})
+        local_cache: dict[bytes, tuple[tuple[Any, ...], ...]] = {}
 
         for index, row in enumerate(batch.rows):
-            for column, value in row.items():
+            items = (
+                ((col, row.get(col)) for col in columns)
+                if columns is not None
+                else row.items()
+            )
+            for column, value in items:
                 if value is None:
                     continue
                 data = self._to_bytes(value)
@@ -307,14 +319,17 @@ class YaraEngine(AbstractRuleEngine):
                 if len(data) > self.max_blob_size and self.max_blob_size > 0:
                     continue  # skip oversized blobs
                 digest = hashlib.blake2b(data, digest_size=16).digest()
-                with self._cache_lock:
-                    hits = cache.get(digest)
+                hits = local_cache.get(digest)
                 if hits is None:
-                    hits = self._match_content(yara_rule, data)
                     with self._cache_lock:
-                        if len(cache) >= self._CACHE_LIMIT:
-                            cache.pop(next(iter(cache)))
-                        cache[digest] = hits
+                        hits = cache.get(digest)
+                    if hits is None:
+                        hits = self._match_content(yara_rule, data)
+                        with self._cache_lock:
+                            if len(cache) >= self._CACHE_LIMIT:
+                                cache.pop(next(iter(cache)))
+                            cache[digest] = hits
+                    local_cache[digest] = hits
                 if not hits:
                     continue
                 for rule_id, rule_name, tags, source, namespace in hits:

@@ -58,6 +58,44 @@ _ROW_VALUE_LIMIT = 4096
 _ROW_MAX_COLUMNS = 256
 
 
+def _sql_logsource_applies(logsource: dict[str, object]) -> bool:
+    """Whether a Sigma rule's logsource can apply to a SQL database table."""
+
+    if not logsource:
+        return True
+    category = str(logsource.get("category") or "").lower()
+    product = str(logsource.get("product") or "").lower()
+    service = str(logsource.get("service") or "").lower()
+    return (
+        category in ("database", "sql", "application", "webserver", "proxy")
+        or product
+        in (
+            "sql",
+            "mysql",
+            "postgresql",
+            "sqlite",
+            "mariadb",
+            "mssql",
+            "oracle",
+            "web",
+            "apache",
+            "nginx",
+            "httpd",
+            "php",
+        )
+        or service
+        in (
+            "sql",
+            "mysql",
+            "postgresql",
+            "sqlite",
+            "database",
+            "access-log",
+            "access_log",
+        )
+    )
+
+
 def _truncate_row(row: dict[str, Any]) -> dict[str, Any]:
     """Return a bounded copy of a source row for evidence display."""
 
@@ -584,7 +622,25 @@ class Scanner:
         last_pk: Any = checkpoint.get("last_pk") if checkpoint else None
 
         yara_rules = self.registry.get("YARA_DB")
-        sigma_rules = self.registry.get("SIGMA_MEMORY")
+        available_fields = {c.name.lower() for c in spec.columns}
+        overridden_fields: set[str] = set()
+        for field, column in self.settings.sigma_mapping.overrides.items():
+            segment = column.rsplit(".", 1)[-1].lower()
+            if column.lower() in available_fields or segment in available_fields:
+                available_fields.add(field.lower())
+                overridden_fields.add(field.lower())
+        sigma_rules = [
+            compiled
+            for compiled in self.registry.get("SIGMA_MEMORY")
+            if (
+                _sql_logsource_applies(compiled.logsource)
+                or any(f.lower() in overridden_fields for f in compiled.gate_fields)
+            )
+            and (
+                not compiled.gate_enabled
+                or any(f.lower() in available_fields for f in compiled.gate_fields)
+            )
+        ]
         dsl_rules = self.registry.get("DSL")
         python_rules = self.registry.get("PYTHON")
 
@@ -609,7 +665,11 @@ class Scanner:
 
                 if yara_rules and binary_columns:
                     for compiled in yara_rules:
-                        matches.extend(await self.yara_engine.scan_batch(batch, compiled))
+                        matches.extend(
+                            await self.yara_engine.scan_batch(
+                                batch, compiled, columns=binary_columns
+                            )
+                        )
 
                 if sigma_rules:
                     prepared_sigma_rows = self.sigma_engine.prepare_batch(batch.rows)
@@ -627,11 +687,22 @@ class Scanner:
                     matches.extend(await self.python_engine.scan_batch(batch, compiled))
 
                 if self.ioc_matcher is not None and text_columns:
-                    for index, row in enumerate(batch.rows):
-                        for match in self.ioc_matcher.match_row(row, text_columns):
-                            match.row_pk = batch.pk_values[index] if batch.pk_values else None
-                            match.row_index = index
-                            matches.append(match)
+                    ioc_matcher = self.ioc_matcher
+                    pk_values = batch.pk_values
+
+                    def _match_ioc_batch() -> list[RuleMatch]:
+                        found: list[RuleMatch] = []
+                        for index, row in enumerate(batch.rows):
+                            for match in ioc_matcher.match_row(row, text_columns):
+                                match.row_pk = pk_values[index] if pk_values else None
+                                match.row_index = index
+                                found.append(match)
+                        return found
+
+                    if len(batch.rows) >= 50:
+                        matches.extend(await asyncio.to_thread(_match_ioc_batch))
+                    else:
+                        matches.extend(_match_ioc_batch())
 
                 for match in matches:
                     if not match.table:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 from collections.abc import Iterator
 from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
@@ -43,6 +44,7 @@ _EXECUTABLE_SUFFIXES = {
 }
 # Files read ahead of the matching stage; bounds resident memory (~64 MB).
 _READ_AHEAD = 64
+_PRINTABLE_RE_4 = re.compile(rb"[\x09\x0a\x0d\x20-\x7e]{4,}")
 
 
 def _is_binary(data: bytes) -> bool:
@@ -73,24 +75,17 @@ def _printable_strings(data: bytes, min_length: int = 4) -> Iterator[str]:
 
     limit = 8 * 1024 * 1024
     produced = 0
-    start: int | None = None
-    for index, byte in enumerate(data):
-        printable = 0x20 <= byte < 0x7F or byte in (0x09, 0x0A, 0x0D)
-        if printable:
-            if start is None:
-                start = index
-            continue
-        if start is not None and index - start >= min_length:
-            chunk = data[start:index]
-            produced += len(chunk)
-            if produced > limit:
-                return
-            yield chunk.decode("utf-8", errors="ignore")
-        start = None
-    if start is not None and len(data) - start >= min_length:
-        chunk = data[start:]
-        if produced + len(chunk) <= limit:
-            yield chunk.decode("utf-8", errors="ignore")
+    pattern = (
+        _PRINTABLE_RE_4
+        if min_length == 4
+        else re.compile(rb"[\x09\x0a\x0d\x20-\x7e]{" + str(min_length).encode() + rb",}")
+    )
+    for match in pattern.finditer(data):
+        chunk = match.group(0)
+        produced += len(chunk)
+        if produced > limit:
+            return
+        yield chunk.decode("utf-8", errors="ignore")
 
 
 class ErrorMatch:
@@ -204,27 +199,36 @@ class FileScanner:
         workers = max(1, self.settings.scan.max_workers)
 
         result = ScanResult(table="files", schema=None, rows_scanned=len(paths))
-        for chunk in _file_chunks(paths, workers * 4):
-            started = time.perf_counter()
-            prepared = list(
-                await asyncio.gather(*(self._call(self._prepare, path) for path in chunk))
-            )
-            self.stats["read"] += time.perf_counter() - started
-            sizes = [len(data) for _, data, _ in prepared if data]
-            for size in sizes:
-                self.stats["bytes"] += size
-            prepared.sort(key=lambda item: -(len(item[1]) if item[1] else 0))
+        if not paths:
+            return result
 
-            chunk_results = await asyncio.gather(
-                *(self._match_stage(stage) for stage in prepared)
-            )
-            for item in chunk_results:
-                if isinstance(item, ErrorMatch):
-                    result.errors.append(item.error)
-                else:
-                    result.matches.extend(item)
-            if on_chunk is not None:
-                await on_chunk(chunk_results)
+        window = asyncio.Semaphore(max(workers * 4, _READ_AHEAD))
+        chunk_limit = max(1, workers * 4)
+
+        async def _process_one(path: Path) -> Any:
+            async with window:
+                t0 = time.perf_counter()
+                stage = await self._call(self._prepare, path)
+                self.stats["read"] += time.perf_counter() - t0
+                if stage[1]:
+                    self.stats["bytes"] += len(stage[1])
+                return await self._match_stage(stage)
+
+        pending_chunk: list[Any] = []
+        tasks = [asyncio.create_task(_process_one(path)) for path in paths]
+        for task in asyncio.as_completed(tasks):
+            item = await task
+            if isinstance(item, ErrorMatch):
+                result.errors.append(item.error)
+            else:
+                result.matches.extend(item)
+            pending_chunk.append(item)
+            if len(pending_chunk) >= chunk_limit:
+                if on_chunk is not None:
+                    await on_chunk(pending_chunk)
+                pending_chunk = []
+        if pending_chunk and on_chunk is not None:
+            await on_chunk(pending_chunk)
         return result
 
     # -- per file -----------------------------------------------------------

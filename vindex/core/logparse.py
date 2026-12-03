@@ -78,19 +78,47 @@ def detect_format(line: str) -> str:
 def parse_line(line: str, fmt: str = "auto") -> tuple[dict[str, Any], str]:
     """Parse one log line and return ``(fields, detected_format)``."""
 
-    selected = detect_format(line) if fmt == "auto" else fmt.lower()
-    if selected in ("apache", "nginx"):
-        fields = _parse_apache(line)
-    elif selected == "json":
-        fields = _parse_json(line)
-    elif selected == "syslog":
-        fields = _parse_syslog(line)
-    elif selected == "kv":
-        fields = _parse_kv(line)
-    elif selected == "raw":
-        fields = {}
+    if fmt == "auto":
+        stripped = line.lstrip()
+        if stripped.startswith("{"):
+            selected = "json"
+            fields = _parse_json(line)
+        else:
+            match, vhost = _match_apache(line)
+            if match is not None:
+                selected = "apache"
+                fields = _fields_from_apache_match(match, vhost)
+            else:
+                syslog_match = _SYSLOG.match(line)
+                if syslog_match is not None:
+                    selected = "syslog"
+                    fields = {
+                        key: value
+                        for key, value in syslog_match.groupdict().items()
+                        if value is not None
+                    }
+                else:
+                    kv_fields = _parse_kv(line)
+                    if len(kv_fields) >= 2:
+                        selected = "kv"
+                        fields = kv_fields
+                    else:
+                        selected = "raw"
+                        fields = {}
     else:
-        raise ValueError(f"Unknown log format: {fmt}")
+        selected = fmt.lower()
+        if selected in ("apache", "nginx"):
+            fields = _parse_apache(line)
+        elif selected == "json":
+            fields = _parse_json(line)
+        elif selected == "syslog":
+            fields = _parse_syslog(line)
+        elif selected == "kv":
+            fields = _parse_kv(line)
+        elif selected == "raw":
+            fields = {}
+        else:
+            raise ValueError(f"Unknown log format: {fmt}")
 
     # Keyword rules should always see the original line.
     fields.setdefault("message", line)
@@ -99,10 +127,7 @@ def parse_line(line: str, fmt: str = "auto") -> tuple[dict[str, Any], str]:
     return fields, selected
 
 
-def _parse_apache(line: str) -> dict[str, Any]:
-    match, vhost = _match_apache(line)
-    if match is None:
-        return {}
+def _fields_from_apache_match(match: re.Match[str], vhost: str | None) -> dict[str, Any]:
     fields: dict[str, Any] = {
         key: value for key, value in match.groupdict().items() if value is not None
     }
@@ -122,6 +147,13 @@ def _parse_apache(line: str) -> dict[str, Any]:
         except ValueError:
             pass
     return fields
+
+
+def _parse_apache(line: str) -> dict[str, Any]:
+    match, vhost = _match_apache(line)
+    if match is None:
+        return {}
+    return _fields_from_apache_match(match, vhost)
 
 
 def _parse_json(line: str) -> dict[str, Any]:
