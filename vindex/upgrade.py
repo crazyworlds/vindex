@@ -22,7 +22,10 @@ from vindex import display_version
 from vindex.exceptions import VindexError
 from vindex.log import log
 
-_PYPI_NAME = "vindex"
+# Distribution name on PyPI. The bare name "vindex" belongs to an unrelated project.
+_PYPI_NAME = "vindex-dfir"
+# Names searched in install metadata: installs made before the rename used "vindex".
+_DIST_NAMES = (_PYPI_NAME, "vindex")
 
 
 @dataclass
@@ -65,13 +68,16 @@ def _externally_managed() -> bool:
 def _direct_url() -> dict | None:
     """Return the pip ``direct_url.json`` payload, if any."""
 
-    try:
-        import importlib.metadata as metadata
+    import importlib.metadata as metadata
 
-        dist = metadata.distribution(_PYPI_NAME)
-        raw = dist.read_text("direct_url.json")
-    except Exception:  # noqa: BLE001 - metadata is best effort
-        return None
+    raw: str | None = None
+    for name in _DIST_NAMES:
+        try:
+            raw = metadata.distribution(name).read_text("direct_url.json")
+        except Exception:  # noqa: BLE001 - metadata is best effort
+            continue
+        if raw:
+            break
     if not raw:
         return None
     try:

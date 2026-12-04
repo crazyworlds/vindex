@@ -73,7 +73,7 @@ class MySQLDatabase(AbstractDatabase):
             import asyncmy  # type: ignore
         except ImportError as exc:
             raise DatabaseError(
-                "asyncmy is not installed. Reinstall Vindex with `pip install vindex`."
+                "asyncmy is not installed. Reinstall Vindex with `pip install vindex-dfir`."
             ) from exc
 
         # asyncmy prints MySQL server warnings (e.g. "Truncated incorrect
