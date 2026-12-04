@@ -675,3 +675,30 @@ def test_grouped_log_sample_has_fallback_when_line_missing(tmp_path):
     assert '<pre class="val"></pre>' not in html
     # The fallback renders the matched content (log_format) in the sample box.
     assert "log_format" in html
+
+
+def test_rule_dropdown_populates_from_rendered_findings(tmp_path):
+    """The rule dropdown is filled client-side from the findings' data-rule
+    attributes, so it still works when the server-rendered summary list is
+    empty/partial (standalone single-file report, no backend)."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="yara:webshell",
+            rule_type="YARA",
+            rule_name="WEBSHELL_PHP",
+            severity="HIGH",
+            table="/var/www/x.php",
+            row_pk="abc",
+            meta={"module": "files", "file": "/var/www/x.php", "sha256": "abc"},
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    # The inline script repopulates the select from data-rule on load.
+    assert "ruleFilter.appendChild" in html
+    assert "data-rule" in html
+    # No backend dependency: everything is inline.
+    assert 'src="http' not in html and 'href="http' not in html
