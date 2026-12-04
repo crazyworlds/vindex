@@ -51,6 +51,7 @@ def version_callback(value: bool) -> None:
 
 @app.callback()
 def _main(
+    ctx: typer.Context,
     no_banner: Annotated[
         bool, typer.Option("--no-banner", help="Suppress the startup banner")
     ] = False,
@@ -74,7 +75,8 @@ def _main(
 ) -> None:
     """Vindex — Database, Files and Logs DFIR Scanner."""
 
-    if not no_banner:
+    # `vindex version` prints its own version line: skip the banner to avoid a duplicate.
+    if not no_banner and ctx.invoked_subcommand != "version":
         print_banner(console, display_version(), compact=not console.is_terminal, full=full_banner)
 
 
