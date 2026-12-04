@@ -462,6 +462,8 @@ class FileScanner:
                 # quasi sempre stringhe di versione lette come indirizzi di rete.
                 if _is_cidr_ioc_on_config_file(path, match):
                     continue
+                if _is_domain_ioc_on_blocklist_file(path, match):
+                    continue
                 seen.add(match.rule_id)
                 self._tag(match, path, sha256, "filename")
                 matches.append(match)
@@ -486,6 +488,8 @@ class FileScanner:
                     # Su file .json/.php i netblock CIDR sono versioni lette come
                     # indirizzi di rete: saltali.
                     if _is_cidr_ioc_on_config_file(path, match):
+                        continue
+                    if _is_domain_ioc_on_blocklist_file(path, match):
                         continue
                     seen.add(match.rule_id)
                     self._tag(match, path, sha256, "content")
@@ -521,6 +525,32 @@ def _is_cidr_ioc_on_config_file(path: Path, match: RuleMatch) -> bool:
     if path.suffix.lower() not in (".json", ".php"):
         return False
     return _ioc_type_from_rule_id(match.rule_id) == "cidr"
+
+
+# Generic blocklist filenames (security tools and custom frameworks ship these
+# to *block* dynamic-DNS domains). Application-agnostic on purpose.
+_BLOCKLIST_NAME_RE = re.compile(
+    r"(?:^|[/_.-])(?:block|black|deny|ban|banned)list(?:[/_.-]|$)", re.IGNORECASE
+)
+
+
+def _is_domain_ioc_on_blocklist_file(path: Path, match: RuleMatch) -> bool:
+    """True when a domain IOC hits a blocklist, not a live C2 reference.
+
+    Security tools and custom frameworks ship language ``.ini`` files and
+    block/filter lists that enumerate dynamic-DNS domains (e.g. ``dyndns.info``)
+    in order to *block* them. Treating those entries as C2 indicators is a false
+    positive. AdminTools' ``util/filter.php`` is one concrete example.
+    """
+
+    if _ioc_type_from_rule_id(match.rule_id) != "domain":
+        return False
+    lowered = str(path).lower()
+    if lowered.endswith(".ini"):
+        return True
+    if "admintools/util/filter.php" in lowered:
+        return True
+    return bool(_BLOCKLIST_NAME_RE.search(lowered))
 
 
 def _chunks(text: str) -> Iterator[str]:

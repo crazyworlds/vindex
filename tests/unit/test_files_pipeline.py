@@ -330,3 +330,60 @@ def test_is_vendor_file_recognizes_dependency_dirs():
     assert _is_vendor_file(Path("/var/www/html/node_modules/pkg/index.js"))
     assert not _is_vendor_file(Path("/var/www/html/custom/config.php"))
     assert not _is_vendor_file(Path("/var/www/html/wp-content/plugins/foo.php"))
+
+
+def test_domain_ioc_skipped_on_ddns_blocklist_files(tmp_path):
+    """Domain indicators in .ini language packs and AdminTools blocklists are
+    blocklist entries, not live C2 references."""
+    from vindex.ioc.matcher import IOCMatcher
+    from vindex.ioc.models import IOCEntry, IOCType
+
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="dyndns.info", source="feed")])
+
+    ini = tmp_path / "language" / "en-GB.com_admintools.ini"
+    ini.parent.mkdir(parents=True)
+    ini.write_text('BLOCK="dyndns.info"', encoding="utf-8")
+
+    admintools = tmp_path / "components" / "com_admintools" / "util" / "filter.php"
+    admintools.parent.mkdir(parents=True)
+    admintools.write_text("$blocked = ['dyndns.info'];", encoding="utf-8")
+
+    custom = tmp_path / "custom.php"
+    custom.write_text('$c2 = "dyndns.info";', encoding="utf-8")
+
+    scanner = FileScanner(_settings(tmp_path, workers=1), [], matcher)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+
+    matched = {str(m.meta.get("file")) for m in result.matches}
+    assert str(ini) not in matched
+    assert str(admintools) not in matched
+    assert str(custom) in matched
+
+
+def test_domain_ioc_skipped_on_generic_blocklist_files(tmp_path):
+    """Blocklist/denylist files in custom frameworks list domains to block."""
+    from vindex.ioc.matcher import IOCMatcher
+    from vindex.ioc.models import IOCEntry, IOCType
+
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="dyndns.info", source="feed")])
+
+    blocklist = tmp_path / "security" / "blocklist.txt"
+    blocklist.parent.mkdir(parents=True)
+    blocklist.write_text("dyndns.info\n", encoding="utf-8")
+
+    denylist = tmp_path / "config" / "domain_denylist.php"
+    denylist.parent.mkdir(parents=True)
+    denylist.write_text("<?php return ['dyndns.info'];", encoding="utf-8")
+
+    scanner = FileScanner(_settings(tmp_path, workers=1), [], matcher)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+
+    matched = {str(m.meta.get("file")) for m in result.matches}
+    assert str(blocklist) not in matched
+    assert str(denylist) not in matched

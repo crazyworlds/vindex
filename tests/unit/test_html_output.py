@@ -702,3 +702,57 @@ def test_rule_dropdown_populates_from_rendered_findings(tmp_path):
     assert "data-rule" in html
     # No backend dependency: everything is inline.
     assert 'src="http' not in html and 'href="http' not in html
+
+
+def test_asset_title_separator_is_not_double_escaped(tmp_path):
+    """The middle-dot separator renders as a real character, not &amp;middot;."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for rid, name in (("yara:a", "RULE_A"), ("yara:b", "RULE_B")):
+        handler.write_match(
+            RuleMatch(
+                rule_id=rid,
+                rule_type="YARA",
+                rule_name=name,
+                severity="HIGH",
+                table="/var/www/cache.php",
+                row_pk="deadbeef",
+                meta={"module": "files", "file": "/var/www/cache.php", "sha256": "deadbeef"},
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert "&amp;middot;" not in html
+    assert "\u00b7" in html
+
+
+def test_aggregated_log_sample_renders_sample_lines_not_raw_json(tmp_path):
+    """Aggregated samples show the captured lines, not a JSON dict dump."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for pk in (1, 2):
+        handler.write_match(
+            RuleMatch(
+                rule_id="sigma:recon",
+                rule_type="SIGMA_MEMORY",
+                rule_name="recon",
+                severity="LOW",
+                table="/var/log/access.log",
+                row_pk=pk,
+                meta={"module": "logs", "file": "/var/log/access.log", "line": pk},
+                matched_data={
+                    "log_format": "apache",
+                    "occurrences": 41,
+                    "sample_lines": [
+                        '192.168.1.54 - - "GET /admin HTTP/1.1" 404',
+                        '192.168.1.54 - - "GET /setup HTTP/1.1" 404',
+                    ],
+                },
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert "GET /admin HTTP/1.1" in html
+    assert "{&quot;log_format&quot;" not in html

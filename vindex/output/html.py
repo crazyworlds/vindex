@@ -687,8 +687,32 @@ def _log_line(row: dict[str, Any]) -> str:
     line = data.get("line")
     if line not in (None, ""):
         return str(line)
+
+    # Aggregated findings carry a list of captured lines, not a single `line`.
+    # Show those lines verbatim; dumping the whole dict on one line is unreadable.
+    samples = data.get("sample_lines")
+    if isinstance(samples, list) and samples:
+        texts: list[str] = []
+        for sample in samples:
+            if isinstance(sample, dict):
+                for key in ("text", "line", "raw", "message", "msg", "path", "uri"):
+                    value = sample.get(key)
+                    if value not in (None, ""):
+                        texts.append(str(value))
+                        break
+                else:
+                    texts.append(json.dumps(sample, ensure_ascii=False, default=str))
+            elif sample not in (None, ""):
+                texts.append(str(sample))
+        if texts:
+            return "\n".join(texts)
+
+    for key in ("text", "message", "msg", "raw"):
+        value = data.get(key)
+        if value not in (None, ""):
+            return str(value)
     if data:
-        return json.dumps(data, ensure_ascii=False, default=str)
+        return json.dumps(data, ensure_ascii=False, indent=2, default=str)
     meta = row.get("meta") or {}
     return str(meta.get("line") or "")
 
@@ -719,11 +743,11 @@ def _asset_label(entry: dict[str, Any]) -> str:
         path = meta.get("file") or first.get("table") or ""
         label = f"File: {path}" if path else "File"
         if sha:
-            label += f" &middot; SHA-256 {_esc(sha)}"
+            label += f" \u00b7 SHA-256 {sha}"
         return label
-    # database asset
+    # database asset: raw text, escaped once by the caller.
     table = first.get("table") or ""
-    return f"{_esc(table)} &middot; pk {_esc(first.get('row_pk'))}"
+    return f"{table} \u00b7 pk {first.get('row_pk')}"
 
 
 def _asset_group_html(entry: dict[str, Any]) -> str:

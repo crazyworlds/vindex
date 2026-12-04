@@ -306,3 +306,32 @@ def test_dns_exfil_label_ignores_hashes_and_real_hosts() -> None:
 def test_binary_blob_is_not_reported_as_text() -> None:
     blob = base64.b64encode(bytes(range(256)) * 4).decode()
     assert code({"id": 93, "c": blob}) is None
+
+
+def test_benign_php_tag_in_base64_is_low():
+    """Legitimate form-builder PHP (no execution primitive) is LOW, not HIGH."""
+    payload = base64.b64encode(
+        b"<?php $clubs = array('a' => 1); echo json_encode($clubs); ?>" + b" " * 200
+    ).decode()
+    match = code({"id": 30, "extras": payload})
+    assert match is not None
+    assert match.severity == "LOW"
+    assert "base64_php_code" in _kinds(match)
+
+
+def test_base64_php_with_dangerous_function_stays_high():
+    """A decoded PHP payload calling system() remains HIGH/CRITICAL."""
+    payload = base64.b64encode(b"<?php system($cmd); ?>" + b" " * 200).decode()
+    match = code({"id": 31, "extras": payload})
+    assert match is not None
+    assert match.severity in {"HIGH", "CRITICAL"}
+    assert any(k.startswith("base64_exec") for k in _kinds(match))
+
+
+def test_base64_php_preg_replace_eval_modifier_is_high():
+    payload = base64.b64encode(
+        b"<?php preg_replace('/x/e', $code, $subject); ?>" + b" " * 200
+    ).decode()
+    match = code({"id": 32, "extras": payload})
+    assert match is not None
+    assert match.severity in {"HIGH", "CRITICAL"}

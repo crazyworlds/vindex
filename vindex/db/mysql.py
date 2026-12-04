@@ -76,6 +76,14 @@ class MySQLDatabase(AbstractDatabase):
                 "asyncmy is not installed. Reinstall Vindex with `pip install vindex`."
             ) from exc
 
+        # Suppress MySQL warnings like "Truncated incorrect datetime value: ''"
+        # which occur when DATETIME columns contain empty strings instead of NULL.
+        # asyncmy's Warning class doesn't inherit from Python's Warning, so we
+        # filter by message text instead.
+        import warnings
+
+        warnings.filterwarnings("ignore", message="Truncated incorrect datetime value")
+
         target = resolve_target(uri, config)
         kwargs = _connect_kwargs(target)
 

@@ -99,7 +99,9 @@ async def _fetch(
                 await cursor.execute(normalized, params or [])
                 names = [description[0] for description in cursor.description or []]
                 rows = await cursor.fetchall()
-            return [dict(zip(names, row, strict=False)) for row in rows]
+            result = [dict(zip(names, row, strict=False)) for row in rows]
+            log(f"DB objects query: {normalized} params={params or []} -> {len(result)} rows")
+            return result
         if dialect == "postgresql":
             rows = await conn._conn.fetch(sql, *(params or []))  # type: ignore[attr-defined]
             return [dict(row) for row in rows]
@@ -107,7 +109,8 @@ async def _fetch(
             cursor = await conn._conn.execute(sql, params or [])  # type: ignore[attr-defined]
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
-    except Exception:  # noqa: BLE001 - catalog access is best effort
+    except Exception as exc:  # noqa: BLE001 - catalog access is best effort
+        log(f"DB objects query failed: {sql} params={params or []} error={type(exc).__name__}: {exc}")
         return []
     return []
 
@@ -126,6 +129,7 @@ async def collect_objects(
             # Discovery passes schema=None for the current database.
             rows = await _fetch(database, conn, "SELECT DATABASE() AS db")
             scope = str(rows[0].get("db") or "") if rows else ""
+        log(f"DB objects scan: schema='{scope}', dialect=mysql")
         queries = [
             (
                 "trigger",
@@ -166,13 +170,15 @@ async def collect_objects(
         ):
             row["kind"] = "udf"
             objects.append(row)
+        log(f"DB objects: mysql.func -> {len([o for o in objects if o.get('kind') == 'udf'])} UDF(s)")
         for row in await _fetch(
             database,
             conn,
-            "SELECT name, dl AS target, plugin_type AS body FROM mysql.plugin WHERE dl IS NOT NULL",
+            "SELECT name, dl AS target, dl AS body FROM mysql.plugin WHERE dl IS NOT NULL",
         ):
             row["kind"] = "plugin"
             objects.append(row)
+        log(f"DB objects: mysql.plugin -> {len([o for o in objects if o.get('kind') == 'plugin'])} plugin(s)")
 
     elif dialect == "postgresql":
         queries = [
@@ -309,4 +315,6 @@ async def scan_db_objects(
             matches.append(match)
     if objects:
         log(f"DB objects: {len(objects)} checked, {len(matches)} suspicious")
+    else:
+        log(f"DB objects: 0 checked (no triggers, events, routines, views, or UDFs found in schema '{schema or 'current'}')")
     return matches

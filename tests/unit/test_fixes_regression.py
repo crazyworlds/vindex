@@ -11,7 +11,7 @@ import pytest
 
 from vindex.config import DatabaseConfig, LogsConfig, ScanConfig, VindexSettings
 from vindex.core.log_scanner import LogScanner
-from vindex.core.scanner import Scanner, _is_cms_sql_injection_fp
+from vindex.core.scanner import Scanner, _is_sigma_sql_keyword_fp
 from vindex.db.postgresql import _rewrite_placeholders
 from vindex.db.sqlite import SQLiteDatabase
 from vindex.models import RuleMatch
@@ -193,49 +193,49 @@ def test_cms_sql_injection_suppressed_on_chronoforms_html() -> None:
     """Joomla ChronoForms HTML content -> suppressed."""
     match = _sigma_match("Suspicious SQL Query", table="salsta_chronoengine_chronoforms")
     rows = [{"id": 42, "content": "<div class='form'>Select group</div>"}]
-    assert _is_cms_sql_injection_fp(match, rows) is True
+    assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_cms_sql_injection_suppressed_on_content_json() -> None:
     """Joomla content JSON attribs -> suppressed."""
     match = _sigma_match("Suspicious SQL Query", table="salsta_content")
     rows = [{"id": 130, "attribs": '{"show_title":"","link_titles":""}'}]
-    assert _is_cms_sql_injection_fp(match, rows) is True
+    assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_cms_sql_injection_suppressed_on_overrider_html() -> None:
     """Joomla overrider HTML content -> suppressed."""
     match = _sigma_match("Suspicious SQL Query", table="salsta_overrider")
     rows = [{"id": 7, "content": "<p>Article body text</p>"}]
-    assert _is_cms_sql_injection_fp(match, rows) is True
+    assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_cms_sql_injection_suppressed_on_ucm_history_json() -> None:
     """Joomla UCM history JSON version_data -> suppressed."""
     match = _sigma_match("Suspicious SQL Query", table="salsta_ucm_history")
     rows = [{"version_id": 418, "version_data": '{"id":130,"title":"article"}'}]
-    assert _is_cms_sql_injection_fp(match, rows) is True
+    assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
-def test_cms_sql_injection_not_suppressed_on_non_cms_table() -> None:
-    """Non-CMS table -> not suppressed (rule may be a real hit)."""
+def test_row_without_sql_keyword_not_suppressed() -> None:
+    """A row with no Sigma keyword and no SQL syntax is not suppressed."""
     match = _sigma_match("Suspicious SQL Query", table="wp_users")
     rows = [{"id": 1, "user_login": "admin"}]
-    assert _is_cms_sql_injection_fp(match, rows) is False
+    assert _is_sigma_sql_keyword_fp(match, rows) is False
 
 
 def test_cms_sql_injection_not_suppressed_on_cms_table_plain_text() -> None:
     """CMS table but plain-text value (no HTML/JSON) -> not suppressed."""
     match = _sigma_match("Suspicious SQL Query", table="salsta_content")
     rows = [{"id": 130, "title": "SELECT * FROM users"}]
-    assert _is_cms_sql_injection_fp(match, rows) is False
+    assert _is_sigma_sql_keyword_fp(match, rows) is False
 
 
 def test_non_sql_sigma_rule_not_suppressed() -> None:
     """Non-SQL Sigma rule -> not suppressed."""
     match = _sigma_match("Web exploitation attempt recorded in logs")
     rows = [{"id": 1, "uri": "/wp-admin/"}]
-    assert _is_cms_sql_injection_fp(match, rows) is False
+    assert _is_sigma_sql_keyword_fp(match, rows) is False
 
 
 def test_log_file_table_not_suppressed() -> None:
@@ -245,14 +245,14 @@ def test_log_file_table_not_suppressed() -> None:
         table="/raid1/VMDK/test/log/httpd/access_log",
     )
     rows = [{"id": 1, "uri": "/wp-admin/"}]
-    assert _is_cms_sql_injection_fp(match, rows) is False
+    assert _is_sigma_sql_keyword_fp(match, rows) is False
 
 
 def test_yara_rule_not_suppressed() -> None:
     """Non-SIGMA_MEMORY rule -> not suppressed."""
     match = _sigma_match("Suspicious SQL Query", rule_type="YARA")
     rows = [{"id": 1, "content": "<div>x</div>"}]
-    assert _is_cms_sql_injection_fp(match, rows) is False
+    assert _is_sigma_sql_keyword_fp(match, rows) is False
 
 
 def test_db_anomalous_query_by_rule_id_suppressed() -> None:
@@ -263,7 +263,7 @@ def test_db_anomalous_query_by_rule_id_suppressed() -> None:
         table="salsta_content",
     )
     rows = [{"id": 1, "content": "<p>html</p>"}]
-    assert _is_cms_sql_injection_fp(match, rows) is True
+    assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_suspicious_sql_by_rule_id_suppressed() -> None:
@@ -274,17 +274,36 @@ def test_suspicious_sql_by_rule_id_suppressed() -> None:
         table="salsta_overrider",
     )
     rows = [{"id": 1, "content": "<p>html</p>"}]
-    assert _is_cms_sql_injection_fp(match, rows) is True
+    assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_empty_rows_not_suppressed() -> None:
     """No rows -> not suppressed (avoid index error)."""
     match = _sigma_match("Suspicious SQL Query", table="salsta_content")
-    assert _is_cms_sql_injection_fp(match, []) is False
+    assert _is_sigma_sql_keyword_fp(match, []) is False
 
 
 def test_row_index_out_of_range_not_suppressed() -> None:
     """row_index out of range -> not suppressed."""
     match = _sigma_match("Suspicious SQL Query", table="salsta_content", row_index=5)
     rows = [{"id": 1}]
-    assert _is_cms_sql_injection_fp(match, rows) is False
+    assert _is_sigma_sql_keyword_fp(match, rows) is False
+
+
+def test_translation_strings_are_not_sql_injection() -> None:
+    """Bare SELECT/DROP in custom-app text is suppressed (no CMS assumption)."""
+    match = _sigma_match("Suspicious SQL Query", table="custom_app_settings")
+    rows = [
+        {
+            "id": 7,
+            "content": 'APP_LINK_DROP="Rilascia qui"\nAPP_SELECT="Seleziona"',
+        }
+    ]
+    assert _is_sigma_sql_keyword_fp(match, rows) is True
+
+
+def test_real_sql_on_custom_table_is_kept() -> None:
+    """A real injected query on a custom table is not suppressed."""
+    match = _sigma_match("Suspicious SQL Query", table="custom_app_log")
+    rows = [{"id": 7, "content": "'; DROP TABLE custom_users; --"}]
+    assert _is_sigma_sql_keyword_fp(match, rows) is False

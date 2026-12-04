@@ -55,26 +55,47 @@ def _ai_output_path(path: str, suffix: str = ".ai") -> str:
     return str(candidate.with_name(f"{candidate.stem}{suffix}{candidate.suffix}"))
 
 
-def _is_cms_sql_injection_fp(
+# Real SQL syntax (not just a word) that makes an anomalous-query match
+# plausible. Used to tell an injected query from application prose/translation
+# strings where the Sigma keyword list fires on bare words like "drop"/"select".
+_SQL_CONTEXT_RE = re.compile(
+    r"(?is)\b(?:"
+    r"drop\s+(?:table|database|schema|view|index)"
+    r"|truncate\s+table"
+    r"|dump\s+(?:table|database)"
+    r"|union\s+(?:all\s+)?select"
+    r"|select\s+\*"
+    r"|select\s+.+?\s+from\s+"
+    r"|insert\s+into"
+    r"|delete\s+from"
+    r"|update\s+\w+\s+set"
+    r")"
+)
+
+
+# Bare Sigma keywords of ``db_anomalous_query``. When one of these appears as
+# a substring (the rule's own matching semantics) without real SQL syntax, it
+# is CMS prose such as a translation key ``JCE_LINK_DROP``.
+_BARE_SQL_KEYWORD_RE = re.compile(r"(?i)(?:drop|truncate|dump|select)")
+
+
+def _is_sigma_sql_keyword_fp(
     match: RuleMatch, rows: list[dict[str, Any]]
 ) -> bool:
-    """Return True when a Sigma SQL-injection match is a benign CMS text field.
+    """Return True when a Sigma SQL-keyword match is benign application text.
 
     External Sigma rules like ``db_anomalous_query`` ("Suspicious SQL Query")
-    match generic SQL keywords in Joomla CMS text fields
-    (chronoforms, content, overrider, ucm_history). Those fields store benign
-    HTML/JSON/PHP content, not actual SQL injection attempts. The rule file is
-    downloaded externally and can change at any time, so the FP recognition
-    lives here in vindex code, never in the rule YAML.
+    match bare words (``drop``, ``select``, ...) anywhere in a row. Stored
+    application text -- translation strings, HTML/JSON/PHP content, config
+    values -- is full of such words in any tool or framework, CMS or custom.
+    The rule file is downloaded externally and can change at any time, so the
+    FP recognition lives here in vindex code, never in the rule YAML.
 
-    A match is suppressed when all of the following hold:
-
-    * it comes from a SIGMA_MEMORY rule whose name hints at SQL injection /
-      anomalous queries, and
-    * the table name contains a CMS segment (chronoforms, overrider,
-      ucm_history, content), and
-    * at least one row value contains HTML tags or a JSON object literal
-      (markers of benign CMS content rather than a raw query).
+    A match is suppressed when it comes from a SIGMA_MEMORY rule whose name
+    hints at SQL queries, and the matched row has no real SQL syntax (no
+    ``DROP TABLE``, ``TRUNCATE TABLE``, ``SELECT ... FROM``, ...) but does
+    carry a bare keyword or HTML/JSON content. A real-looking query is kept on
+    any table.
     """
     if match.rule_type != "SIGMA_MEMORY":
         return False
@@ -91,10 +112,7 @@ def _is_cms_sql_injection_fp(
 
     table = (match.table or "").lower()
     if "/" in table or table.endswith(".log"):
-        # Log-file tables (file paths) are not CMS DB tables.
-        return False
-    cms_segments = ("chronoforms", "overrider", "ucm_history", "content")
-    if not any(seg in table for seg in cms_segments):
+        # Log-file tables (file paths) are not database tables.
         return False
 
     idx = match.row_index
@@ -102,14 +120,21 @@ def _is_cms_sql_injection_fp(
         return False
     row = rows[idx]
 
-    for value in row.values():
-        if value is None:
-            continue
-        text = str(value)
-        # Benign CMS content markers: HTML tags or JSON object structure.
+    values = [str(value) for value in row.values() if value is not None]
+
+    # A genuine query carries real SQL syntax: never suppress it.
+    if any(_SQL_CONTEXT_RE.search(text) for text in values):
+        return False
+
+    # No SQL syntax: HTML/JSON content or a bare keyword (drop/truncate/dump/
+    # select) in application prose is what the external keyword rule
+    # false-positives on.
+    for text in values:
         if re.search(r"<[a-zA-Z][^>]*>", text):
             return True
         if re.search(r'\{\s*"[^"]+"\s*:', text):
+            return True
+        if _BARE_SQL_KEYWORD_RE.search(text):
             return True
 
     return False
@@ -823,7 +848,7 @@ class Scanner:
                             # text fields (Joomla chronoforms/content/overrider
                             # /ucm_history with HTML/JSON content). FP recognition
                             # lives in vindex code, not in the downloaded rule YAML.
-                            if _is_cms_sql_injection_fp(m, batch.rows):
+                            if _is_sigma_sql_keyword_fp(m, batch.rows):
                                 continue
                             matches.append(m)
 
@@ -1085,7 +1110,7 @@ class Scanner:
             from vindex.db.objects import scan_db_objects
 
             schema = specs[0].schema if specs else None
-            self.progress.add("schema", "schema", unit="obj")
+            self.progress.add("schema", "schema", unit="obj", total=1)
             try:
                 object_matches = await scan_db_objects(self.database, self.connection, schema)
             except Exception as exc:  # pragma: no cover - driver specific
@@ -1110,6 +1135,7 @@ class Scanner:
                 )
                 results.append(object_result)
                 await self._publish([object_result])
+            self.progress.advance("schema", 1)
             self.progress.finish(
                 "schema",
                 f"schema: {len(object_matches) if object_matches else 0} object match(es)",

@@ -383,8 +383,10 @@ _XOR_MARKER = re.compile(
 )
 _PHP_TAG = re.compile(r"<\?(?:php|=)", _FLAGS)
 _DECODED_EXEC = re.compile(
-    r"(eval|system|exec|shell_exec|passthru|popen|proc_open|assert|create_function|"
-    r"base64_decode|gzinflate|\$_(?:POST|GET|REQUEST|COOKIE))\s*\(?",
+    r"\b(?:eval|system|exec|shell_exec|passthru|popen|proc_open|assert|create_function|"
+    r"base64_decode|gzinflate)\b\s*\(?|"
+    r"preg_replace\s*\(\s*['\"][^'\"]*/e['\"]|"
+    r"\$_(?:POST|GET|REQUEST|COOKIE)\b",
     _FLAGS,
 )
 _REQUEST_INPUT = re.compile(r"\$_(?:POST|GET|REQUEST|COOKIE|FILES)\b", _FLAGS)
@@ -600,9 +602,10 @@ def _scan_text(column: str, text: str, findings: list[dict[str, Any]]) -> None:
                 _decoded_finding(column, "base64_js_payload", "base64", severity, decoded)
             )
         elif _PHP_TAG.search(decoded):
-            # Form builders store custom PHP on purpose: review, not critical.
+            # A bare `<?php` tag is legitimate custom PHP stored by form
+            # builders; only execution primitives (matched above) are HIGH.
             findings.append(
-                _decoded_finding(column, "base64_php_payload", "base64", "HIGH", decoded)
+                _decoded_finding(column, "base64_php_code", "base64", "LOW", decoded)
             )
         elif _SERIALIZED.search(decoded):
             # Oggetto/array serializzato PHP senza funzioni di esecuzione:
