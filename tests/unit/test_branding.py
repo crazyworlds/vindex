@@ -65,7 +65,7 @@ def test_rc_version_is_displayed_with_semver_hyphen():
     from vindex import display_version as package_display_version
     from vindex.branding import __version__, display_version
 
-    assert __version__ == "0.1.0rc2.dev2"  # Canonical PEP 440 version
-    assert display_version() == "0.1.0-rc2.dev2"  # Human-facing SemVer style
+    assert __version__ == "0.1.0rc2.dev3"  # Canonical PEP 440 version
+    assert display_version() == "0.1.0-rc2.dev3"  # Human-facing SemVer style
     assert package_version == __version__
     assert package_display_version() == display_version()
