@@ -115,7 +115,7 @@ def test_find_venv_python(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
     monkeypatch.chdir(tmp_path)
     found = up.find_venv_python()
-    assert found is not None and found.endswith("python")
+    assert found is not None and found.endswith(("python", "python.exe"))
     assert up.venv_project(found) == tmp_path
 
 

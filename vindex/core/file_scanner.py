@@ -108,7 +108,7 @@ def _is_vendor_file(path: Path) -> bool:
     appear as incidental strings in vendored libraries, language packs and
     Composer metadata, so matches there are treated as false positives.
     """
-    lowered = str(path).lower()
+    lowered = path.as_posix().lower()
     return any(segment in lowered for segment in _VENDOR_PATH_SEGMENTS)
 
 
@@ -569,7 +569,7 @@ def _is_domain_ioc_on_blocklist_file(path: Path, match: RuleMatch) -> bool:
 
     if _ioc_type_from_rule_id(match.rule_id) != "domain":
         return False
-    lowered = str(path).lower()
+    lowered = path.as_posix().lower()
     if lowered.endswith(".ini"):
         return True
     if "admintools/util/filter.php" in lowered:

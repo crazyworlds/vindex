@@ -273,4 +273,5 @@ def test_file_scanner_uses_yara_x_rules(tmp_path):
         assert len(matches) == 1
         assert matches[0].rule_type == "YARA"
         assert matches[0].meta["strings"] == ["$a"]
-        assert matches[0].meta["source"] == str(rule)
+        # Reports normalise separators to "/" on every platform.
+        assert matches[0].meta["source"] == rule.as_posix()
