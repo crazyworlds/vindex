@@ -19,6 +19,7 @@ required. Rules use only the Sigma subset supported by Vindex (see
 | generic | `sqli_artifacts.yml` | Sigma | medium | SQL injection fragments (`UNION SELECT`, `information_schema`, `SLEEP(`, `xp_cmdshell`, `INTO OUTFILE`, …) |
 | generic | `reverse_shell.yml` | Sigma | high | Reverse shell one-liners (`/dev/tcp/`, `nc -e`, `socat exec:`, encoded PowerShell) |
 | generic | `secrets_in_values.py` | Python | critical | AWS/GitHub/Slack/Stripe/Shopify/Google keys, private keys and DB URIs with passwords; values are redacted in the output |
+| generic | `foreign_script_in_values.py` | Python | high/medium/low | Cyrillic/Greek/CJK and other non-Latin scripts in Latin values: homoglyphs inside words (`pаssword`, high), foreign blocks injected into Latin text (medium), foreign-dominant cells still carrying Latin (low); HTML tags and isolated Greek symbols (`α`, `Ω`) are ignored |
 | joomla | `jce_vulnerable_version.py` | Python | critical | JCE < 2.9.99.5 (CVE-2026-48907) |
 | joomla | `jce_profile_php_upload.py` | Python | critical | JCE profiles that allow executable uploads (parsed from `params` JSON) |
 | joomla | `jce_imported_profile.yml` | Sigma | high | Exploit-generated JCE profile names (`jce_<epoch>`, `default_<random>`) |

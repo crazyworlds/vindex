@@ -63,6 +63,25 @@ _READ_AHEAD = 64
 _PRINTABLE_RE_4 = re.compile(rb"[\x09\x0a\x0d\x20-\x7e]{4,}")
 
 
+def _file_metadata(path: Path) -> dict[str, Any]:
+    """Return temporal metadata and permissions for a file on disk."""
+
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    from datetime import datetime, timezone
+
+    def _fmt(ts: float) -> str:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    return {
+        "mtime": _fmt(st.st_mtime),
+        "ctime": _fmt(st.st_ctime),
+        "permissions": oct(st.st_mode & 0o777),
+    }
+
+
 def _is_binary(data: bytes) -> bool:
     """Heuristic: should this file be treated as opaque binary content?"""
 
@@ -403,11 +422,13 @@ class FileScanner:
                             "size": len(data),
                             "sha256": sha256,
                             "strings": strings,
+                            **_file_metadata(path),
                         },
                         matched_data={
                             "file": str(path),
                             "sha256": sha256,
                             "strings": strings,
+                            **_file_metadata(path),
                         },
                         row_pk=sha256,
                         table=str(path),
@@ -502,9 +523,11 @@ class FileScanner:
         match.meta["module"] = "files"
         match.meta["file"] = str(path)
         match.meta["match_location"] = where
+        match.meta.update(_file_metadata(path))
         match.matched_data = {
             "file": str(path),
             "sha256": sha256,
+            **_file_metadata(path),
         }
 
 
