@@ -140,7 +140,9 @@ def _gradient(count: int) -> list[str]:
     return [_lerp_hex(bronze, cyan, i / (count - 1)) for i in range(count)]
 
 
-def print_banner(console: "Console", version: str, *, compact: bool = False, full: bool = False) -> None:
+def print_banner(
+    console: "Console", version: str, *, compact: bool = False, full: bool = False
+) -> None:
     """Print the Vindex banner to ``console``.
 
     Default: a compact boxed header (version + tagline). ``full`` also draws the

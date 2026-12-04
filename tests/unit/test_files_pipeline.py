@@ -290,7 +290,6 @@ def test_yara_extension_gate_suppresses_wrong_extension(tmp_path):
 
 def test_ioc_matches_on_vendor_files_are_suppressed(tmp_path):
     """Domain/CIDR IOC matches under vendor/ are incidental, not real hits."""
-    from pathlib import Path
 
     from vindex.ioc.matcher import IOCMatcher
     from vindex.ioc.models import IOCEntry, IOCType

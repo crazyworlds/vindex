@@ -758,16 +758,32 @@ def _decode_fuzzy(text: str, pairs: list[tuple[str, str]]) -> str:
 
 @app.command()
 def ai_decode(
-    mapping: Annotated[str, typer.Option("--mapping", help="SQLite mapping DB", callback=_consume_help_value)],
-    input: Annotated[str, typer.Option("--input", help="LLM response file (JSON/JSONL/text)", callback=_consume_help_value)],
+    mapping: Annotated[str, typer.Option(
+        "--mapping",
+        help="SQLite mapping DB",
+        callback=_consume_help_value,
+    )],
+    input: Annotated[str, typer.Option(
+        "--input",
+        help="LLM response file (JSON/JSONL/text)",
+        callback=_consume_help_value,
+    )],
     output: Annotated[
-        str | None, typer.Option("--output", help="Decoded output path (default: stdout)", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--output",
+            help="Decoded output path (default: stdout)",
+            callback=_consume_help_value,
+        )
     ] = None,
     fuzzy: Annotated[
         bool, typer.Option("--fuzzy/--no-fuzzy", help="Tolerate LLM-mutated tokens")
     ] = True,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
     ] = "text",
 ) -> None:
     """Restore original values in an AI response using a scan's mapping DB."""
@@ -806,9 +822,18 @@ def ai_decode(
 
 @app.command()
 def init_config(
-    out: Annotated[str, typer.Option("--out", "-o", help="Output config path", callback=_consume_help_value)] = "config.yaml",
+    out: Annotated[str, typer.Option(
+        "--out",
+        "-o",
+        help="Output config path",
+        callback=_consume_help_value,
+    )] = "config.yaml",
     preset: Annotated[
-        str | None, typer.Option("--preset", help="Preset: minimal, full (default: full)", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--preset",
+            help="Preset: minimal, full (default: full)",
+            callback=_consume_help_value,
+        )
     ] = "full",
 ) -> None:
     """Generate a starter configuration file.
@@ -891,17 +916,34 @@ output:
 
 @app.command()
 def test_rules(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
+    config: Annotated[str | None, typer.Option(
+        "--config",
+        "-c",
+        help="Config file (YAML)",
+        callback=_consume_help_value,
+    )] = None,
     rules_dir: Annotated[
         str | None,
-        typer.Option("--rules-dir", help="Rules directory to validate (default: config rule dirs)", callback=_consume_help_value),
+        typer.Option(
+            "--rules-dir",
+            help="Rules directory to validate (default: config rule dirs)",
+            callback=_consume_help_value,
+        ),
     ] = None,
     types: Annotated[
         str | None,
-        typer.Option("--type", help="Comma-separated rule types: yara, sigma, dsl, python", callback=_consume_help_value),
+        typer.Option(
+            "--type",
+            help="Comma-separated rule types: yara, sigma, dsl, python",
+            callback=_consume_help_value,
+        ),
     ] = None,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
     ] = "text",
 ) -> None:
     """Validate rule syntax without scanning.
@@ -1012,22 +1054,41 @@ def list_tables(
         str | None, typer.Option("--db-uri", help="Database URI", callback=_consume_help_value)
     ] = None,
     config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--config",
+            "-c",
+            help="Config file (YAML)",
+            callback=_consume_help_value,
+        )
     ] = None,
     tables: Annotated[
-        str | None, typer.Option("--tables", help="Comma-separated table patterns to include", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--tables",
+            help="Comma-separated table patterns to include",
+            callback=_consume_help_value,
+        )
     ] = None,
     exclude_tables: Annotated[
         str | None,
         typer.Option(
-            "--exclude-tables", help="Comma-separated table patterns to exclude", callback=_consume_help_value
+            "--exclude-tables",
+            help="Comma-separated table patterns to exclude",
+            callback=_consume_help_value
         )
     ] = None,
     schema: Annotated[
-        str | None, typer.Option("--schema", help="Database schema to inspect", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--schema",
+            help="Database schema to inspect",
+            callback=_consume_help_value,
+        )
     ] = None,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
     ] = "text",
 ) -> None:
     """Show tables and columns in a database."""
@@ -1103,7 +1164,12 @@ def list_tables(
 @app.command()
 def scenarios(
     config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--config",
+            "-c",
+            help="Config file (YAML)",
+            callback=_consume_help_value,
+        )
     ] = None,
     check: Annotated[
         bool, typer.Option("--check", help="Validate every scenario query")
@@ -1124,7 +1190,11 @@ def scenarios(
         bool, typer.Option("--names-only", help="Output only scenario names (for scripting)")
     ] = False,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
     ] = "text",
 ) -> None:
     """List the read-only SQL correlation scenarios and optionally validate them."""
@@ -1382,7 +1452,12 @@ def _perform_update(
 @app.command()
 def update(
     config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--config",
+            "-c",
+            help="Config file (YAML)",
+            callback=_consume_help_value,
+        )
     ] = None,
     only: Annotated[
         str,
@@ -1498,12 +1573,24 @@ app.add_typer(scan_app, name="scans")
 
 @scan_app.command("list")
 def scans_list(
-    scan_id: Annotated[str | None, typer.Option("--scan-id", help="Filter by scan id", callback=_consume_help_value)] = None,
+    scan_id: Annotated[str | None, typer.Option(
+        "--scan-id",
+        help="Filter by scan id",
+        callback=_consume_help_value,
+    )] = None,
     db_path: Annotated[
-        str, typer.Option("--db-path", help="Checkpoint database path", callback=_consume_help_value)
+        str, typer.Option(
+            "--db-path",
+            help="Checkpoint database path",
+            callback=_consume_help_value,
+        )
     ] = "~/.cache/vindex/checkpoints.db",
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
     ] = "text",
 ) -> None:
     """List resumable scan checkpoints."""
@@ -1532,9 +1619,17 @@ def scans_list(
 
 @scan_app.command("clear")
 def scans_clear(
-    scan_id: Annotated[str, typer.Option("--scan-id", help="Scan ID to delete checkpoints for", callback=_consume_help_value)],
+    scan_id: Annotated[str, typer.Option(
+        "--scan-id",
+        help="Scan ID to delete checkpoints for",
+        callback=_consume_help_value,
+    )],
     db_path: Annotated[
-        str, typer.Option("--db-path", help="Checkpoint database path", callback=_consume_help_value)
+        str, typer.Option(
+            "--db-path",
+            help="Checkpoint database path",
+            callback=_consume_help_value,
+        )
     ] = "~/.cache/vindex/checkpoints.db",
 ) -> None:
     """Delete checkpoints for a scan."""
@@ -1552,12 +1647,25 @@ app.add_typer(clean_app, name="clean")
 
 @clean_app.command("list")
 def clean_list(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
+    config: Annotated[str | None, typer.Option(
+        "--config",
+        "-c",
+        help="Config file (YAML)",
+        callback=_consume_help_value,
+    )] = None,
     scan_id: Annotated[
-        str | None, typer.Option("--scan-id", help="Filter by scan ID", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--scan-id",
+            help="Filter by scan ID",
+            callback=_consume_help_value,
+        )
     ] = None,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
     ] = "text",
 ) -> None:
     """List quarantined items."""
@@ -1590,7 +1698,12 @@ def clean_list(
 
 @clean_app.command("cleanup")
 def clean_cleanup(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
+    config: Annotated[str | None, typer.Option(
+        "--config",
+        "-c",
+        help="Config file (YAML)",
+        callback=_consume_help_value,
+    )] = None,
     retention_days: Annotated[
         int | None, typer.Option("--retention-days", help="Days to retain quarantine")
     ] = None,
@@ -1608,13 +1721,27 @@ def clean_cleanup(
 
 @clean_app.command("run")
 def clean_run(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
+    config: Annotated[str | None, typer.Option(
+        "--config",
+        "-c",
+        help="Config file (YAML)",
+        callback=_consume_help_value,
+    )] = None,
     results: Annotated[
         str | None,
-        typer.Option("--results", "-r", help="Path to scan results JSONL file", callback=_consume_help_value),
+        typer.Option(
+            "--results",
+            "-r",
+            help="Path to scan results JSONL file",
+            callback=_consume_help_value,
+        ),
     ] = None,
     scan_id: Annotated[
-        str | None, typer.Option("--scan-id", help="Scan ID to clean (uses latest results)", callback=_consume_help_value)
+        str | None, typer.Option(
+            "--scan-id",
+            help="Scan ID to clean (uses latest results)",
+            callback=_consume_help_value,
+        )
     ] = None,
     action: Annotated[
         str,
@@ -1635,7 +1762,11 @@ def clean_run(
         bool, typer.Option("--skip-backup", help="Skip DFIR backup (not recommended)")
     ] = False,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
     ] = "text",
 ) -> None:
     """Build and execute a cleanup plan from scan results."""

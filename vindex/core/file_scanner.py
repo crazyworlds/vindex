@@ -7,6 +7,7 @@ import hashlib
 import re
 from collections.abc import Iterator
 from concurrent.futures import Executor, ThreadPoolExecutor
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -70,10 +71,10 @@ def _file_metadata(path: Path) -> dict[str, Any]:
         st = path.stat()
     except OSError:
         return {}
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     def _fmt(ts: float) -> str:
-        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
 
     return {
         "mtime": _fmt(st.st_mtime),

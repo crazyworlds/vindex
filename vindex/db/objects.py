@@ -110,7 +110,10 @@ async def _fetch(
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
     except Exception as exc:  # noqa: BLE001 - catalog access is best effort
-        log(f"DB objects query failed: {sql} params={params or []} error={type(exc).__name__}: {exc}")
+        log(
+            f"DB objects query failed: {sql} params={params or []} "
+            f"error={type(exc).__name__}: {exc}"
+        )
         return []
     return []
 
@@ -170,7 +173,8 @@ async def collect_objects(
         ):
             row["kind"] = "udf"
             objects.append(row)
-        log(f"DB objects: mysql.func -> {len([o for o in objects if o.get('kind') == 'udf'])} UDF(s)")
+        udf_count = len([o for o in objects if o.get("kind") == "udf"])
+        log(f"DB objects: mysql.func -> {udf_count} UDF(s)")
         for row in await _fetch(
             database,
             conn,
@@ -178,7 +182,8 @@ async def collect_objects(
         ):
             row["kind"] = "plugin"
             objects.append(row)
-        log(f"DB objects: mysql.plugin -> {len([o for o in objects if o.get('kind') == 'plugin'])} plugin(s)")
+        plugin_count = len([o for o in objects if o.get("kind") == "plugin"])
+        log(f"DB objects: mysql.plugin -> {plugin_count} plugin(s)")
 
     elif dialect == "postgresql":
         queries = [
@@ -316,5 +321,8 @@ async def scan_db_objects(
     if objects:
         log(f"DB objects: {len(objects)} checked, {len(matches)} suspicious")
     else:
-        log(f"DB objects: 0 checked (no triggers, events, routines, views, or UDFs found in schema '{schema or 'current'}')")
+        log(
+            "DB objects: 0 checked (no triggers, events, routines, views, or UDFs "
+            f"found in schema '{schema or 'current'}')"
+        )
     return matches
