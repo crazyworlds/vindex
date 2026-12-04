@@ -110,7 +110,7 @@ def _consume_help_value(
     if isinstance(value, (list, tuple)) and ("--help" in value or "-h" in value):
         _show_command_help(ctx)
         raise typer.Exit()
-    return value  # type: ignore[return-value]
+    return value  # type: ignore[no-any-return]
 
 
 @app.command()
