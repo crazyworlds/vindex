@@ -978,7 +978,7 @@ class Scanner:
             results.append(result)
         log(
             f"scenarios: {len(scenarios) - skipped} run, {len(results)} reported, "
-            f"{empty} without rows, {skipped} skipped (tables missing)"
+            f"{empty} without rows, {skipped} skipped (not applicable or tables missing)"
         )
         return results
 

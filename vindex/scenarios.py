@@ -192,10 +192,9 @@ class ScenarioEngine:
         dialect = getattr(self.database, "dialect", "sqlite")
         sql = _select_query(scenario, dialect)
         if not sql:
-            return ScenarioOutcome(
-                scenario.name,
-                error=f"No query for dialect {dialect}",
-            )
+            # Dialect-specific scenarios (e.g. MySQL-only) are not applicable to
+            # other engines: skip them instead of reporting an error.
+            return ScenarioOutcome(scenario.name, skipped=True)
 
         try:
             resolved, missing, ambiguous = resolve_tables(scenario.tables, tables)
