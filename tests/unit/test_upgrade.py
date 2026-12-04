@@ -11,8 +11,28 @@ def test_default_is_pypi(monkeypatch):
     monkeypatch.setattr(up, "_direct_url", lambda: None)
     plan = up.plan_upgrade()
     assert plan.kind == "pypi"
-    assert plan.pip_args[-1] == "vindex"
+    assert plan.pip_args[-1] == "vindex-dfir"
     assert plan.pip_args[:4] == [sys.executable, "-m", "pip", "install"]
+
+
+def test_direct_url_falls_back_to_legacy_dist_name(monkeypatch):
+    """Checkouts installed before the rename are still recognised as such."""
+    import importlib.metadata as metadata
+
+    class _Dist:
+        def read_text(self, name):
+            assert name == "direct_url.json"
+            return '{"url": "file:///src/vindex", "dir_info": {"editable": false}}'
+
+    def fake_distribution(name):
+        if name == "vindex":
+            return _Dist()
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(metadata, "distribution", fake_distribution)
+    direct = up._direct_url()
+    assert direct is not None
+    assert direct["url"] == "file:///src/vindex"
 
 
 def test_detects_local_direct_url(monkeypatch, tmp_path):
