@@ -237,3 +237,96 @@ def test_include_bundled_noise_rule_is_gated_by_name(tmp_path):
         assert len(scanner._match_yara(Path("x.exe"), b"MZ" + b"\x00" * 64, "h")) == 1
     finally:
         scanner.close()
+
+
+class _PythonHit(_Hit):
+    rule = "PoetRat_Python"
+
+
+class _PythonRule(_Rule):
+    """YARA rule that only makes sense on Python source files."""
+
+    def match(self, data, externals=None, fast=False, timeout=0):
+        return [_PythonHit()]
+
+    def source_for(self, hit):
+        return "rules/external/yara/malware/poetrat.yara"
+
+
+class _HeaderEvasionHit(_Hit):
+    rule = "header_evasion"
+
+
+class _HeaderEvasionRule(_Rule):
+    """YARA rule that only makes sense on PDF files."""
+
+    def match(self, data, externals=None, fast=False, timeout=0):
+        return [_HeaderEvasionHit()]
+
+    def source_for(self, hit):
+        return "rules/external/yara/document/header_evasion.yara"
+
+
+def test_yara_extension_gate_suppresses_wrong_extension(tmp_path):
+    """PoetRat_Python must not flag .js; header_evasion must not flag .ai."""
+    from pathlib import Path
+
+    scanner = FileScanner(
+        _settings(tmp_path, workers=1), [_PythonRule(), _HeaderEvasionRule()], None
+    )
+    try:
+        # PoetRat_Python on a JS library is a false positive.
+        assert scanner._match_yara(Path("lib.js"), b"var x = 1;", "h") == []
+        # ...but on a .py file it is kept.
+        assert len(scanner._match_yara(Path("module.py"), b"import os", "h")) == 1
+
+        # header_evasion on an Adobe Illustrator file is a false positive.
+        assert scanner._match_yara(Path("logo.ai"), b"%PDF-1.4 fake", "h") == []
+        # ...but on a real PDF it is kept.
+        assert len(scanner._match_yara(Path("doc.pdf"), b"%PDF-1.4 real", "h")) == 1
+    finally:
+        scanner.close()
+
+
+def test_ioc_matches_on_vendor_files_are_suppressed(tmp_path):
+    """Domain/CIDR IOC matches under vendor/ are incidental, not real hits."""
+    from pathlib import Path
+
+    from vindex.ioc.matcher import IOCMatcher
+    from vindex.ioc.models import IOCEntry, IOCType
+
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="dyndns.info", source="feed")])
+
+    # Vendor path: the domain string inside Composer metadata is a false positive.
+    vendor = tmp_path / "libraries" / "vendor" / "composer" / "installed.php"
+    vendor.parent.mkdir(parents=True)
+    vendor.write_text('"dyndns.info"', encoding="utf-8")
+
+    # Non-vendor path: the same domain string is a real indicator.
+    custom = tmp_path / "custom" / "config.php"
+    custom.parent.mkdir(parents=True)
+    custom.write_text('"dyndns.info"', encoding="utf-8")
+
+    scanner = FileScanner(_settings(tmp_path, workers=1), [], matcher)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+
+    vendor_matches = [m for m in result.matches if str(vendor) in str(m.meta.get("file"))]
+    custom_matches = [m for m in result.matches if str(custom) in str(m.meta.get("file"))]
+    assert vendor_matches == []
+    assert len(custom_matches) == 1
+    assert custom_matches[0].rule_type == "IOC"
+
+
+def test_is_vendor_file_recognizes_dependency_dirs():
+    from pathlib import Path
+
+    from vindex.core.file_scanner import _is_vendor_file
+
+    assert _is_vendor_file(Path("/var/www/html/libraries/vendor/composer/installed.php"))
+    assert _is_vendor_file(Path("/var/www/html/vendor/symfony/foo.php"))
+    assert _is_vendor_file(Path("/var/www/html/node_modules/pkg/index.js"))
+    assert not _is_vendor_file(Path("/var/www/html/custom/config.php"))
+    assert not _is_vendor_file(Path("/var/www/html/wp-content/plugins/foo.php"))

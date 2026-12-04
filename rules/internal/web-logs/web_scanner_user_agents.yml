@@ -42,7 +42,23 @@ detection:
     - 'xray'
     - 'goby'
     - 'nmap'
-  condition: keywords
+  # Le righe di errore del server (AH00124, warning/error PHP, CGI) non sono
+  # user agent di scanner: keyword come "nuclei" o "nmap" possono apparire nei
+  # percorsi dei file nei messaggi di errore. Escludili per ridurre i falsi
+  # positivi su qualunque web server.
+  filter_server_errors:
+    line|contains:
+      - 'AH00124'
+      - 'AH00126'
+      - '[cgi:error]'
+      - '[core:error]'
+      - '[php7:warn]'
+      - '[php7:error]'
+      - '[php7:notice]'
+      - '[php8:warn]'
+      - '[php8:error]'
+      - '[php8:notice]'
+  condition: keywords and not filter_server_errors
 falsepositives:
   - Authorised penetration tests
   - Content that discusses these tools

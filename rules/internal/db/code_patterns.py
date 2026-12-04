@@ -605,8 +605,10 @@ def _scan_text(column: str, text: str, findings: list[dict[str, Any]]) -> None:
                 _decoded_finding(column, "base64_php_payload", "base64", "HIGH", decoded)
             )
         elif _SERIALIZED.search(decoded):
+            # Oggetto/array serializzato PHP senza funzioni di esecuzione:
+            # è configurazione CMS legittima (es. ChronoForms extras), non codice malevolo.
             findings.append(
-                _decoded_finding(column, "base64_php_serialized", "serialized", "MEDIUM", decoded)
+                _decoded_finding(column, "base64_php_serialized", "serialized", "LOW", decoded)
             )
         else:
             # Printable garbage can still be XOR-ed a second time (XOR of ASCII

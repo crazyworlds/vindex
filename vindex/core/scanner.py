@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,12 +28,12 @@ from vindex.output.jsonl import JSONLHandler
 from vindex.output.sarif import SARIFHandler
 from vindex.output.table import TableHandler
 from vindex.progress import ScanProgress
+from vindex.rules import create_yara_engine
 from vindex.rules.compiler_cache import RuleCache
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
 from vindex.rules.registry import RuleRegistry, discover_rule_files
 from vindex.rules.sigma_engine import SigmaEngine
-from vindex.rules.yara_engine import YaraEngine
 from vindex.scenarios import ScenarioEngine, ScenarioLoader
 from vindex.utils.mapping import SigmaFieldMapper
 
@@ -52,6 +53,66 @@ def _ai_output_path(path: str, suffix: str = ".ai") -> str:
 
     candidate = Path(path)
     return str(candidate.with_name(f"{candidate.stem}{suffix}{candidate.suffix}"))
+
+
+def _is_cms_sql_injection_fp(
+    match: RuleMatch, rows: list[dict[str, Any]]
+) -> bool:
+    """Return True when a Sigma SQL-injection match is a benign CMS text field.
+
+    External Sigma rules like ``db_anomalous_query`` ("Suspicious SQL Query")
+    match generic SQL keywords in Joomla CMS text fields
+    (chronoforms, content, overrider, ucm_history). Those fields store benign
+    HTML/JSON/PHP content, not actual SQL injection attempts. The rule file is
+    downloaded externally and can change at any time, so the FP recognition
+    lives here in vindex code, never in the rule YAML.
+
+    A match is suppressed when all of the following hold:
+
+    * it comes from a SIGMA_MEMORY rule whose name hints at SQL injection /
+      anomalous queries, and
+    * the table name contains a CMS segment (chronoforms, overrider,
+      ucm_history, content), and
+    * at least one row value contains HTML tags or a JSON object literal
+      (markers of benign CMS content rather than a raw query).
+    """
+    if match.rule_type != "SIGMA_MEMORY":
+        return False
+
+    name = (match.rule_name or "").lower()
+    rule_id = (match.rule_id or "").lower()
+    if not (
+        "sql" in name
+        or "anomalous" in name
+        or "db_anomalous" in rule_id
+        or "suspicious_sql" in rule_id
+    ):
+        return False
+
+    table = (match.table or "").lower()
+    if "/" in table or table.endswith(".log"):
+        # Log-file tables (file paths) are not CMS DB tables.
+        return False
+    cms_segments = ("chronoforms", "overrider", "ucm_history", "content")
+    if not any(seg in table for seg in cms_segments):
+        return False
+
+    idx = match.row_index
+    if idx is None or idx >= len(rows):
+        return False
+    row = rows[idx]
+
+    for value in row.values():
+        if value is None:
+            continue
+        text = str(value)
+        # Benign CMS content markers: HTML tags or JSON object structure.
+        if re.search(r"<[a-zA-Z][^>]*>", text):
+            return True
+        if re.search(r'\{\s*"[^"]+"\s*:', text):
+            return True
+
+    return False
 
 # Per-value and per-row caps for the full-row "result" attached to each match.
 # Large TEXT/JSON blobs are truncated so a finding stays readable and the report
@@ -136,10 +197,7 @@ class Scanner:
         # serialized to keep JSONL lines and HTML/console output intact.
         self._output_lock = asyncio.Lock()
         self.sigma_mapper: SigmaFieldMapper | None = None
-        self.yara_engine = YaraEngine(
-            max_blob_size=self.settings.scan.yara_max_blob_size,
-            chunk_size=self.settings.scan.yara_chunk_size,
-        )
+        self.yara_engine = create_yara_engine(self.settings)
         self.sigma_engine = SigmaEngine(mode=self.settings.rules.sigma_mode)
         self.log_sigma_engine = SigmaEngine(mode="memory")
         self.log_sigma_rules: list[Any] = []
@@ -286,8 +344,10 @@ class Scanner:
                 if path_key in yara_bundles:
                     for compiled in yara_bundles[path_key]:
                         self.registry.register(engine_name, compiled)
+                    label = getattr(engine, "label", "")
+                    label_note = f" [{label}]" if label else ""
                     log(
-                        f"{engine_name}: {len(paths)} file(s), "
+                        f"{engine_name}{label_note}: {len(paths)} file(s), "
                         f"{len(yara_bundles[path_key])} compiled set(s) (reused)"
                     )
                     continue
@@ -307,10 +367,14 @@ class Scanner:
                 elapsed = time.perf_counter() - started
                 for compiled in compiled_rules:
                     self.registry.register(engine_name, compiled)
+                fallback = getattr(engine, "fallback_files", 0)
+                fallback_note = f", {fallback} via yara-python" if fallback else ""
+                label = getattr(engine, "label", "")
+                label_note = f" [{label}]" if label else ""
                 log(
-                    f"{engine_name}: {len(paths)} file(s), "
-                    f"{len(compiled_rules)} compiled set(s), {skipped} skipped, "
-                    f"{elapsed:.1f}s"
+                    f"{engine_name}{label_note}: {len(paths)} file(s), "
+                    f"{len(compiled_rules)} compiled set(s), {skipped} skipped"
+                    f"{fallback_note}, {elapsed:.1f}s"
                 )
                 continue
             for path in paths:
@@ -407,6 +471,7 @@ class Scanner:
                     HTMLHandler(
                         path or f"results/scan_{timestamp}.html",
                         max_findings=handler.max_findings,
+                        target=self._scan_target(),
                     )
                 )
             elif handler.type == "table":
@@ -464,6 +529,49 @@ class Scanner:
         self.output_handlers = wrapped
 
     @staticmethod
+    def _sanitize_uri(uri: str) -> str:
+        """Strip credentials from a connection URI so it is safe to display."""
+
+        try:
+            parts = urlsplit(uri)
+        except ValueError:
+            return uri
+        if parts.username is None and parts.password is None:
+            return uri
+        netloc = parts.hostname or ""
+        if parts.port:
+            netloc = f"{netloc}:{parts.port}"
+        return parts._replace(netloc=netloc).geturl()
+
+    def _scan_target(self) -> str:
+        """Human-readable description of what this scan targets.
+
+        Combines the database, file paths and log paths from the configuration
+        so an archived HTML report stays self-describing (which host/path was
+        scanned). Credentials are stripped from any database URI.
+        """
+
+        settings = self.settings
+        modules = settings.scan.modules
+        parts: list[str] = []
+        if "sql" in modules:
+            db = settings.database
+            if db.uri:
+                parts.append(f"db:{self._sanitize_uri(db.uri)}")
+            elif db.type or db.host:
+                location = db.host or ""
+                if db.port:
+                    location = f"{location}:{db.port}" if location else str(db.port)
+                if db.database:
+                    location = f"{location}/{db.database}" if location else db.database
+                parts.append(f"db:{db.type or 'database'}://{location}".rstrip("/"))
+        if "files" in modules and settings.files.paths:
+            parts.append("files: " + ", ".join(settings.files.paths))
+        if "logs" in modules and settings.logs.paths:
+            parts.append("logs: " + ", ".join(settings.logs.paths))
+        return "  \u00b7  ".join(part for part in parts if part)
+
+    @staticmethod
     def _make_ai_twin(handler: AbstractOutputHandler, suffix: str) -> AbstractOutputHandler | None:
         """Build a same-type handler writing to the ``.ai.*`` path, if file-based."""
 
@@ -478,7 +586,12 @@ class Scanner:
         if isinstance(handler, SARIFHandler):
             return SARIFHandler(ai_path)
         if isinstance(handler, HTMLHandler):
-            return HTMLHandler(ai_path, max_findings=handler.max_findings)
+            return HTMLHandler(
+                ai_path,
+                max_findings=handler.max_findings,
+                target=getattr(handler, "target", None),
+                host=getattr(handler, "host", None),
+            )
         return None
 
     # -- table discovery ----------------------------------------------------
@@ -703,11 +816,16 @@ class Scanner:
                 if sigma_rules:
                     prepared_sigma_rows = self.sigma_engine.prepare_batch(batch.rows)
                     for compiled in sigma_rules:
-                        matches.extend(
-                            await self.sigma_engine.scan_batch(
-                                batch, compiled, prepared_rows=prepared_sigma_rows
-                            )
-                        )
+                        for m in await self.sigma_engine.scan_batch(
+                            batch, compiled, prepared_rows=prepared_sigma_rows
+                        ):
+                            # Suppress SQL-injection Sigma matches on benign CMS
+                            # text fields (Joomla chronoforms/content/overrider
+                            # /ucm_history with HTML/JSON content). FP recognition
+                            # lives in vindex code, not in the downloaded rule YAML.
+                            if _is_cms_sql_injection_fp(m, batch.rows):
+                                continue
+                            matches.append(m)
 
                 for compiled in dsl_rules:
                     matches.extend(await self.dsl_engine.scan_batch(batch, compiled))
@@ -967,6 +1085,7 @@ class Scanner:
             from vindex.db.objects import scan_db_objects
 
             schema = specs[0].schema if specs else None
+            self.progress.add("schema", "schema", unit="obj")
             try:
                 object_matches = await scan_db_objects(self.database, self.connection, schema)
             except Exception as exc:  # pragma: no cover - driver specific
@@ -991,6 +1110,10 @@ class Scanner:
                 )
                 results.append(object_result)
                 await self._publish([object_result])
+            self.progress.finish(
+                "schema",
+                f"schema: {len(object_matches) if object_matches else 0} object match(es)",
+            )
 
         self.progress.finish(
             "sql",
@@ -1020,7 +1143,20 @@ class Scanner:
         )
 
         done_files = 0
-        self.progress.add("files", "files", unit="files")
+        from vindex.core.paths import expand_paths
+
+        try:
+            _paths = list(
+                expand_paths(
+                    self.settings.files.paths,
+                    exclude=self.settings.files.exclude,
+                    follow_symlinks=self.settings.files.follow_symlinks,
+                )
+            )
+            _total = len(_paths)
+        except Exception:
+            _total = None
+        self.progress.add("files", "files", unit="files", total=_total)
 
         async def _emit_chunk(results: list[Any]) -> None:
             nonlocal done_files

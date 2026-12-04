@@ -73,9 +73,18 @@ def test_plain_article_text_is_not_flagged():
 def test_account_generic_login_and_personal_mailbox():
     match = accounts({"id": 9, "username": "admin", "email": "x@regione.example"})
     assert match is not None and match.severity == "HIGH"
-    match = accounts({"id": 10, "username": "dariofonzo", "email": "d.fonzo@gmail.com"})
-    assert match is not None and match.severity == "LOW"
+    # A personal mailbox alone is a legit account, not an anomaly.
+    assert accounts({"id": 10, "username": "dariofonzo", "email": "d.fonzo@gmail.com"}) is None
+    # Paired with a malicious login it is recorded as context.
+    match = accounts({"id": 11, "username": "admin", "email": "d.fonzo@gmail.com"})
+    assert match is not None and match.severity == "HIGH"
     assert "personal_mailbox_on_account" in _kinds(match)
+    assert "known_malicious_login" in _kinds(match)
+
+
+def test_generated_login_alone_is_not_an_anomaly():
+    # Auto-generated-looking logins are common for legit service accounts.
+    assert accounts({"id": 12, "username": "mario01", "email": "mario@regione.example"}) is None
 
 
 def test_normal_account_is_not_flagged():

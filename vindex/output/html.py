@@ -10,9 +10,12 @@ Design goals (informed by DFIR review workflows):
   ``path:line`` + SHA-256 for files/logs) and an *Evidence* panel that shows the
   **result of that locator** — the actual detected row/data, not the rule's own
   metadata.
+* **Asset-centric, not rule-centric.** A file (or database row) hit by several
+  rules is rendered as one card listing every rule that matched it, so the
+  noisiest assets rise to the top instead of appearing once per rule.
 * **Readable without JavaScript.** Findings, locators and evidence are rendered
-  server-side. Severity filtering and the open/close-all controls are
-  progressive enhancement.
+  server-side. Severity/origin/rule filtering, live text search and the
+  open/close-all controls are progressive enhancement.
 * **Compact by default.** Every collapsible panel is closed initially; an
   *Open all / Close all* control expands them in one click.
 
@@ -64,10 +67,17 @@ class HTMLHandler(AbstractOutputHandler):
         path: str,
         title: str = "Vindex scan report",
         max_findings: int | None = None,
+        target: str | None = None,
+        host: str | None = None,
     ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.title = title
+        # Target/host metadata shown in the header so archived reports from
+        # different clients/hosts stay self-describing. ``host`` defaults to
+        # the local hostname; ``target`` is the scanned path(s)/database.
+        self.target = target
+        self.host = host if host is not None else _hostname()
         self.max_findings = (
             self._DEFAULT_MAX_FINDINGS if max_findings is None else max(0, max_findings)
         )
@@ -129,11 +139,14 @@ class HTMLHandler(AbstractOutputHandler):
 
     @staticmethod
     def _entry_sort_key(entry: dict[str, Any]) -> tuple[int, str]:
-        sev = entry.get("severity")
+        rows = entry.get("rows")
+        if rows:
+            sev = _max_severity(rows)
+            target = rows[0].get("table") or ""
+        else:
+            sev = entry.get("severity")
+            target = entry.get("table") or ""
         rank = _SEVERITIES.index(sev) if sev in _SEVERITIES else len(_SEVERITIES)
-        target = entry.get("table")
-        if not target and entry.get("rows"):
-            target = entry["rows"][0].get("table")
         return (rank, str(target or ""))
 
     def _count_row(self, row: dict[str, Any]) -> None:
@@ -185,14 +198,13 @@ class HTMLHandler(AbstractOutputHandler):
         cov["errors"] += len(result.errors)
 
     def finalize(self) -> None:
-        # Group first (logs/files collapse into a few entries with correct
+        # Group first (logs/files/db collapse into a few entries with correct
         # counts), then cap the number of rendered entries. Database rows are
         # batch-trimmed at write time and finalized to max_findings here.
         if self.max_findings and len(self._db_rows) > self.max_findings:
             self._db_rows.sort(key=self._sev_sort_key)
             del self._db_rows[self.max_findings :]
-        entries = _group_rows(self._other_rows)
-        entries.extend(self._db_rows)
+        entries = _build_entries(self._other_rows, self._db_rows)
         entries.sort(key=self._entry_sort_key)
         total = self._total
         rendered = entries
@@ -204,6 +216,8 @@ class HTMLHandler(AbstractOutputHandler):
         summary = self._summary(self._coverage, rendered)
         summary["rendered"] = rendered_findings
         summary["omitted"] = max(0, total - rendered_findings)
+        summary["target"] = self.target
+        summary["host"] = self.host
         html = _render(self.title, rendered, summary)
         try:
             self.path.write_text(html, encoding="utf-8")
@@ -279,6 +293,8 @@ class HTMLHandler(AbstractOutputHandler):
             "by_origin": dict(self._by_origin),
             "by_type": dict(sorted(self._by_type.items(), key=lambda kv: -kv[1])),
             "top_rules": sorted(self._by_rule.items(), key=lambda kv: -kv[1])[:10],
+            # Full rule list for the rule filter dropdown (name -> count).
+            "rules": sorted(self._by_rule.items(), key=lambda kv: (-kv[1], kv[0])),
             "affected": {key: len(value) for key, value in self._affected.items()},
             "tables": len(tables),
             "columns": columns,
@@ -442,6 +458,7 @@ def _evidence_source(row: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 _GROUP_SAMPLES = 5
 _GROUP_TARGETS = 10
+_DB_SUMMARY_ROWS = 10
 
 
 def _spread(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
@@ -457,61 +474,186 @@ def _spread(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     return [rows[index * step] for index in range(limit)]
 
 
-def _group_key(row: dict[str, Any]) -> tuple[str, str, str] | None:
-    """Return the aggregation key for a row, or ``None`` to keep it individual.
+def _max_severity(rows: list[dict[str, Any]]) -> str:
+    """Return the most severe severity among ``rows``."""
 
-    Repeated log hits are the main noise source: the same rule firing on
-    thousands of request lines is one story. Group per rule and client (or per
-    file when the line has no client address). File hits group only when the
-    content is identical, i.e. the same SHA-256 was found in several paths.
-    Database rows stay individual: each primary key is a distinct artifact and
-    grouping would hide the locator.
+    best = "INFO"
+    best_rank = len(_SEVERITIES)
+    for row in rows:
+        sev = row.get("severity")
+        rank = _SEVERITIES.index(sev) if sev in _SEVERITIES else len(_SEVERITIES)
+        if rank < best_rank:
+            best_rank = rank
+            best = sev or "INFO"
+    return best
+
+
+def _distinct_rules(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the unique rules (in first-seen order) that matched a group."""
+
+    seen: set[str] = set()
+    rules: list[dict[str, Any]] = []
+    for row in rows:
+        rid = str(row.get("rule_id") or "")
+        if rid in seen:
+            continue
+        seen.add(rid)
+        rules.append(row)
+    return rules
+
+
+def _pk_repr(pk: Any) -> str:
+    if isinstance(pk, dict):
+        return json.dumps(pk, sort_keys=True, default=str)
+    return str(pk)
+
+
+def _asset_key(row: dict[str, Any]) -> tuple[str, str] | None:
+    """Return the asset identity for a row, or ``None`` to keep it individual.
+
+    The report is *asset-centric*: one card per file (or database row) that
+    lists every rule that matched it, so a file hit by several rules is read as
+    a single story instead of one card per rule. The asset key is the content
+    hash for files (identical content in several paths is one asset) and the
+    ``(table, primary key)`` for database rows.
     """
 
     origin = row.get("origin")
     meta = row.get("meta") or {}
-    rule_id = str(row.get("rule_id") or "")
-    if origin == "logs":
-        client = str(meta.get("remote_addr") or "")
-        if client:
-            return ("logs", rule_id, f"client:{client}")
-        return ("logs", rule_id, f"file:{meta.get('file') or ''}")
     if origin == "files":
         sha = str(meta.get("sha256") or "")
         if sha:
-            return ("files", rule_id, f"sha256:{sha}")
+            return ("sha256", sha)
+        path = str(meta.get("file") or row.get("table") or "")
+        return ("path", path) if path else None
+    if origin == "db":
+        pk = row.get("row_pk")
+        if pk is None:
+            return None
+        return ("row", json.dumps([row.get("table") or "", _pk_repr(pk)], default=str))
     return None
 
 
-def _group_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Collapse log and duplicate-file findings into group entries.
+def _new_group(row: dict[str, Any], mode: str) -> dict[str, Any]:
+    return {
+        "origin": row["origin"],
+        "rule_id": row.get("rule_id"),
+        "rule_name": row.get("rule_name"),
+        "rule_type": row.get("rule_type"),
+        "severity": row.get("severity"),
+        "tags": row.get("tags") or [],
+        "mode": mode,
+        "rows": [],
+    }
 
-    Returns a list where each item is either a single row or a group dict with
-    a ``rows`` list. Single-member groups are rendered as normal findings.
-    """
+
+def _group_logs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse repeated log hits per rule and client (or per file)."""
 
     entries: list[dict[str, Any]] = []
-    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
     for row in rows:
-        key = _group_key(row)
+        meta = row.get("meta") or {}
+        client = str(meta.get("remote_addr") or "")
+        suffix = f"client:{client}" if client else f"file:{meta.get('file') or ''}"
+        key = (str(row.get("rule_id") or ""), suffix)
+        entry = groups.get(key)
+        if entry is None:
+            entry = _new_group(row, "logs")
+            groups[key] = entry
+            entries.append(entry)
+        entry["rows"].append(row)
+    return entries
+
+
+def _group_files(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group file hits asset-centrically (one card per file/content)."""
+
+    entries: list[dict[str, Any]] = []
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = _asset_key(row)
         if key is None:
             entries.append(row)
             continue
         entry = groups.get(key)
         if entry is None:
-            entry = {
-                "origin": row["origin"],
-                "rule_id": row["rule_id"],
-                "rule_name": row["rule_name"],
-                "rule_type": row["rule_type"],
-                "severity": row["severity"],
-                "tags": row.get("tags") or [],
-                "key": key,
-                "rows": [],
-            }
+            entry = _new_group(row, "files")
+            entry["asset"] = key
             groups[key] = entry
             entries.append(entry)
         entry["rows"].append(row)
+    return entries
+
+
+def _group_db(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group database hits asset-centrically, then collapse single-rule rows.
+
+    Rows are first grouped per asset (``table`` + primary key) so a row hit by
+    several rules becomes one card. Assets left with a single rule are then
+    grouped per ``(rule_id, table)``: a rule that fires on hundreds of rows in
+    the same table (e.g. *Anomalous user account*) collapses into one summary
+    card with a table of the affected rows instead of hundreds of identical
+    cards.
+    """
+
+    entries: list[dict[str, Any]] = []
+    assets: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for row in rows:
+        key = _asset_key(row)
+        if key is None:
+            entries.append(row)
+            continue
+        entry = assets.get(key)
+        if entry is None:
+            entry = _new_group(row, "asset")
+            entry["asset"] = key
+            assets[key] = entry
+            order.append(key)
+        entry["rows"].append(row)
+
+    # Multi-rule assets stay as one card; single-rule rows are re-grouped.
+    single: list[dict[str, Any]] = []
+    for key in order:
+        entry = assets[key]
+        if len({r.get("rule_id") for r in entry["rows"]}) > 1:
+            entries.append(entry)
+        else:
+            single.extend(entry["rows"])
+
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    bucket_order: list[tuple[str, str]] = []
+    for row in single:
+        bkey = (str(row.get("rule_id") or ""), str(row.get("table") or ""))
+        bucket = buckets.get(bkey)
+        if bucket is None:
+            buckets[bkey] = [row]
+            bucket_order.append(bkey)
+        else:
+            bucket.append(row)
+    for bkey in bucket_order:
+        bucket = buckets[bkey]
+        if len(bucket) > 1:
+            entry = _new_group(bucket[0], "db-summary")
+            entry["rows"] = bucket
+            entries.append(entry)
+        else:
+            entries.append(bucket[0])
+    return entries
+
+
+def _build_entries(
+    other_rows: list[dict[str, Any]], db_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Turn raw rows into render entries (individual rows and group dicts)."""
+
+    entries: list[dict[str, Any]] = []
+    entries.extend(_group_logs([r for r in other_rows if r.get("origin") == "logs"]))
+    entries.extend(_group_files([r for r in other_rows if r.get("origin") == "files"]))
+    # Any other origin (defensive) stays individual.
+    entries.extend(r for r in other_rows if r.get("origin") not in ("logs", "files"))
+    entries.extend(_group_db(db_rows))
     return entries
 
 
@@ -533,20 +675,152 @@ def _target_table(title: str, counts: Counter[str]) -> str:
     )
 
 
-def _group_html(entry: dict[str, Any]) -> str:
+def _log_line(row: dict[str, Any]) -> str:
+    """Return the log line text for a sample, with a safe fallback.
+
+    Aggregated findings (repeated failed probes) and some file/log rules do not
+    carry ``matched_data.line``; without a fallback the sample box renders
+    empty. Fall back to the raw matched content, then to the meta line number.
+    """
+
+    data = row.get("matched_data") or {}
+    line = data.get("line")
+    if line not in (None, ""):
+        return str(line)
+    if data:
+        return json.dumps(data, ensure_ascii=False, default=str)
+    meta = row.get("meta") or {}
+    return str(meta.get("line") or "")
+
+
+def _rule_reasons(rows: list[dict[str, Any]]) -> str:
+    """Render one reason block per distinct rule in an asset group."""
+
+    blocks: list[str] = []
+    for rule in _distinct_rules(rows):
+        rule_rows = [r for r in rows if r.get("rule_id") == rule.get("rule_id")]
+        extra = (
+            f' <span class="chip gcount">+{len(rule_rows) - 1} more</span>'
+            if len(rule_rows) > 1
+            else ""
+        )
+        blocks.append(
+            f'<div class="reason">{_finding_body(rule)}{extra}</div>'
+        )
+    return "".join(blocks)
+
+
+def _asset_label(entry: dict[str, Any]) -> str:
     rows = entry["rows"]
     first = rows[0]
     meta = first.get("meta") or {}
+    if entry["origin"] == "files":
+        sha = meta.get("sha256")
+        path = meta.get("file") or first.get("table") or ""
+        label = f"File: {path}" if path else "File"
+        if sha:
+            label += f" &middot; SHA-256 {_esc(sha)}"
+        return label
+    # database asset
+    table = first.get("table") or ""
+    return f"{_esc(table)} &middot; pk {_esc(first.get('row_pk'))}"
+
+
+def _asset_group_html(entry: dict[str, Any]) -> str:
+    rows = entry["rows"]
     origin = entry["origin"]
+    rules = _distinct_rules(rows)
     count = len(rows)
-    sev = entry["severity"]
+    sev = _max_severity(rows)
     sev_cls = _SEV_CLASS.get(sev, "info")
-    tags = "".join(f'<span class="tag">{_esc(t)}</span>' for t in (entry.get("tags") or []))
+    rule_names = "|".join(str(r.get("rule_name") or r.get("rule_id") or "") for r in rules)
+    tags = "".join(
+        f'<span class="tag">{_esc(t)}</span>'
+        for t in dict.fromkeys(t for r in rows for t in (r.get("tags") or []))
+    )
+    label = _asset_label(entry)
+    return f"""
+<article class="finding group asset" data-sev="{_esc(sev)}" data-origin="{_esc(origin)}" data-count="{count}" data-rule="{_esc(rule_names)}">
+  <div class="fhead">
+    <span class="badge b-{sev_cls}">{_esc(sev)}</span>
+    <span class="fname">{_esc(label)}</span>
+    <span class="chip">{_esc(origin)}</span>
+    <span class="chip gcount">{_plural(len(rules), "rule")}</span>
+    <span class="fmeta mono">{_plural(count, "match", "matches")}</span>
+  </div>
+  <div class="ftags">{tags}</div>
+  <div class="gstat">{len(rules)} distinct rule(s) matched this asset &middot; highest severity {_esc(sev)}</div>
+  {_rule_reasons(rows)}
+</article>"""
+
+
+def _db_summary_html(entry: dict[str, Any]) -> str:
+    rows = entry["rows"]
+    count = len(rows)
+    first = rows[0]
+    sev = _max_severity(rows)
+    sev_cls = _SEV_CLASS.get(sev, "info")
+    rule_id = first.get("rule_id")
+    rule_name = first.get("rule_name") or rule_id
+    table = first.get("table") or ""
+    rule_id_line = f'<div class="frule mono">{_esc(rule_id)}</div>' if first.get("rule_name") else ""
+
+    # Column set: row_pk plus up to three of the most common matched_data keys.
+    key_order: list[str] = []
+    for row in rows:
+        for key in (row.get("matched_data") or {}):
+            if key not in key_order:
+                key_order.append(key)
+    columns = key_order[:3]
+
+    shown = _spread(rows, _DB_SUMMARY_ROWS)
+    head = "<tr><th class='n'>#</th><th>row_pk</th>"
+    head += "".join(f"<th>{_esc(col)}</th>" for col in columns)
+    head += "</tr>"
+    body_rows: list[str] = []
+    for index, row in enumerate(shown, start=1):
+        cells = [f"<td class='n'>{index}</td>", f"<td class='mono'>{_esc(row.get('row_pk'))}</td>"]
+        data = row.get("matched_data") or {}
+        for col in columns:
+            value = data.get(col, "")
+            text = value if isinstance(value, str) else json.dumps(value, default=str)
+            cells.append(f"<td>{_esc(text)}</td>")
+        body_rows.append("<tr>" + "".join(cells) + "</tr>")
+    more = (
+        f"<p class='note'>Showing {_DB_SUMMARY_ROWS} of {_fmt_int(count)} rows; "
+        "the JSONL/SARIF output has every finding.</p>"
+        if count > _DB_SUMMARY_ROWS
+        else ""
+    )
+    tags = "".join(f'<span class="tag">{_esc(t)}</span>' for t in (first.get("tags") or []))
+    return f"""
+<article class="finding group" data-sev="{_esc(sev)}" data-origin="{_esc(entry['origin'])}" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}">
+  <div class="fhead">
+    <span class="badge b-{sev_cls}">{_esc(sev)}</span>
+    <span class="fname">{_esc(rule_name)}</span>
+    <span class="chip">{_esc(first.get('rule_type'))}</span>
+    <span class="chip gcount">{_fmt_int(count)} grouped</span>
+    <span class="fmeta mono">{_esc(table)}</span>
+  </div>
+  {rule_id_line}
+  <div class="ftags">{tags}</div>
+  <div class="gstat">{_plural(count, "row")} in <span class="mono">{_esc(table)}</span></div>
+  <details class="block occp"><summary>Rows <span class="kind">{_fmt_int(count)} total</span></summary>
+    <table class="bt">{head}{''.join(body_rows)}</table>{more}
+  </details>
+</article>"""
+
+
+def _logs_group_html(entry: dict[str, Any]) -> str:
+    rows = entry["rows"]
+    first = rows[0]
+    meta = first.get("meta") or {}
+    count = len(rows)
+    sev = _max_severity(rows)
+    sev_cls = _SEV_CLASS.get(sev, "info")
     rule_id = entry["rule_id"]
     rule_name = entry["rule_name"] or rule_id
-    rule_id_line = f'<div class="frule mono">{_esc(rule_id)}</div>'
-    item = "file" if origin == "files" else "finding"
-    item = f"{item}s" if count != 1 else item
+    rule_id_line = f'<div class="frule mono">{_esc(rule_id)}</div>' if entry.get("rule_name") else ""
 
     file_counts: Counter[str] = Counter()
     target_counts: Counter[str] = Counter()
@@ -554,53 +828,42 @@ def _group_html(entry: dict[str, Any]) -> str:
         row_meta = row.get("meta") or {}
         if row_meta.get("file"):
             file_counts[str(row_meta["file"])] += 1
-        if origin == "logs" and row_meta.get("path"):
+        if row_meta.get("path"):
             target_counts[str(row_meta["path"])] += 1
 
-    stats = [f"{_fmt_int(count)} {item}"]
+    stats = [_plural(count, "finding")]
     if target_counts:
         stats.append(f"{_fmt_int(len(target_counts))} distinct targets")
-    if origin == "logs":
-        stats.append(f"{_fmt_int(len(file_counts))} file(s)")
+    stats.append(_plural(len(file_counts), "file"))
 
-    if origin == "logs":
-        client = meta.get("remote_addr")
-        key_label = f"client {client}" if client else str(meta.get("file") or "")
-        # A table of 400 targets that each fired once adds nothing; the
-        # sample lines below already show the probe pattern.
-        occurrences = (
-            _target_table("Top targets", target_counts)
-            if target_counts and len(target_counts) < count
-            else ""
-        )
-        samples = "".join(
-            f'<div class="sample"><div class="sloc mono">'
-            f'{_esc((row.get("meta") or {}).get("file", ""))}:'
-            f'{_esc((row.get("meta") or {}).get("line", ""))}</div>'
-            f'<pre class="val">{_esc((row.get("matched_data") or {}).get("line", ""))}</pre></div>'
-            for row in _spread(rows, _GROUP_SAMPLES)
-        )
-        more = (
-            f'<p class="note">Showing the first {_GROUP_SAMPLES} of '
-            f'{_fmt_int(count)} lines; the JSONL/SARIF output has every finding.</p>'
-            if count > _GROUP_SAMPLES
-            else ""
-        )
-        panel = (
-            f'<details class="block occp"><summary>Occurrences '
-            f'<span class="kind">{_fmt_int(count)} total</span></summary>'
-            f"{occurrences}{samples}{more}</details>"
-        )
-    else:
-        key_label = f"sha256 {meta.get('sha256')}"
-        panel = (
-            f'<details class="block occp"><summary>Locations '
-            f'<span class="kind">{_fmt_int(len(file_counts))} path(s)</span></summary>'
-            f"{_target_table('Files', file_counts)}</details>"
-        )
-
+    client = meta.get("remote_addr")
+    key_label = f"client {client}" if client else str(meta.get("file") or "")
+    occurrences = (
+        _target_table("Top targets", target_counts)
+        if target_counts and len(target_counts) < count
+        else ""
+    )
+    samples = "".join(
+        f'<div class="sample"><div class="sloc mono">'
+        f'{_esc((row.get("meta") or {}).get("file", ""))}:'
+        f'{_esc((row.get("meta") or {}).get("line", ""))}</div>'
+        f'<pre class="val">{_esc(_log_line(row))}</pre></div>'
+        for row in _spread(rows, _GROUP_SAMPLES)
+    )
+    more = (
+        f'<p class="note">Showing the first {_GROUP_SAMPLES} of '
+        f'{_fmt_int(count)} lines; the JSONL/SARIF output has every finding.</p>'
+        if count > _GROUP_SAMPLES
+        else ""
+    )
+    panel = (
+        f'<details class="block occp"><summary>Occurrences '
+        f'<span class="kind">{_fmt_int(count)} total</span></summary>'
+        f"{occurrences}{samples}{more}</details>"
+    )
+    tags = "".join(f'<span class="tag">{_esc(t)}</span>' for t in (entry.get("tags") or []))
     return f"""
-<article class="finding group" data-sev="{_esc(sev)}" data-origin="{_esc(origin)}" data-count="{count}">
+<article class="finding group" data-sev="{_esc(sev)}" data-origin="logs" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}">
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
@@ -615,7 +878,62 @@ def _group_html(entry: dict[str, Any]) -> str:
 </article>"""
 
 
-def _finding_html(row: dict[str, Any]) -> str:
+def _files_group_html(entry: dict[str, Any]) -> str:
+    rows = entry["rows"]
+    first = rows[0]
+    meta = first.get("meta") or {}
+    count = len(rows)
+    sev = _max_severity(rows)
+    sev_cls = _SEV_CLASS.get(sev, "info")
+    rule_id = entry["rule_id"]
+    rule_name = entry["rule_name"] or rule_id
+    rule_id_line = f'<div class="frule mono">{_esc(rule_id)}</div>' if entry.get("rule_name") else ""
+
+    file_counts: Counter[str] = Counter()
+    for row in rows:
+        row_meta = row.get("meta") or {}
+        if row_meta.get("file"):
+            file_counts[str(row_meta["file"])] += 1
+
+    item = "file" if count == 1 else "files"
+    stats = [f"{_fmt_int(count)} {item}"]
+    tags = "".join(f'<span class="tag">{_esc(t)}</span>' for t in (entry.get("tags") or []))
+    key_label = f"sha256 {meta.get('sha256')}" if meta.get("sha256") else str(meta.get("file") or "")
+    panel = (
+        f'<details class="block occp"><summary>Locations '
+        f'<span class="kind">{_plural(len(file_counts), "path")}</span></summary>'
+        f"{_target_table('Files', file_counts)}</details>"
+    )
+    return f"""
+<article class="finding group" data-sev="{_esc(sev)}" data-origin="files" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}">
+  <div class="fhead">
+    <span class="badge b-{sev_cls}">{_esc(sev)}</span>
+    <span class="fname">{_esc(rule_name)}</span>
+    <span class="chip">{_esc(entry['rule_type'])}</span>
+    <span class="chip gcount">{_fmt_int(count)} grouped</span>
+    <span class="fmeta mono">{_esc(key_label)}</span>
+  </div>
+  {rule_id_line}
+  <div class="ftags">{tags}</div>
+  <div class="gstat">{' &middot; '.join(stats)}</div>
+  {panel}
+</article>"""
+
+
+def _group_html(entry: dict[str, Any]) -> str:
+    mode = entry.get("mode")
+    rows = entry["rows"]
+    if mode == "logs":
+        return _logs_group_html(entry)
+    # A file/DB asset matched by more than one rule is rendered asset-centric.
+    if len({r.get("rule_id") for r in rows}) > 1:
+        return _asset_group_html(entry)
+    if mode == "db-summary":
+        return _db_summary_html(entry)
+    return _files_group_html(entry)
+
+
+def _finding_body(row: dict[str, Any]) -> str:
     sev = row["severity"]
     sev_cls = _SEV_CLASS.get(sev, "info")
     kind, loc_title, loc_body = _locator(row)
@@ -635,7 +953,6 @@ def _finding_html(row: dict[str, Any]) -> str:
     )
 
     return f"""
-<article class="finding" data-sev="{_esc(sev)}" data-origin="{_esc(row['origin'])}" data-count="1">
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
@@ -649,7 +966,14 @@ def _finding_html(row: dict[str, Any]) -> str:
     <div class="codewrap"><pre class="code">{_esc(loc_body)}</pre>
       <button class="copy" type="button">Copy</button></div>
   </details>
-  {evidence_block}
+  {evidence_block}"""
+
+
+def _finding_html(row: dict[str, Any]) -> str:
+    rule_key = row.get("rule_name") or row.get("rule_id") or ""
+    return f"""
+<article class="finding" data-sev="{_esc(row['severity'])}" data-origin="{_esc(row['origin'])}" data-count="1" data-rule="{_esc(rule_key)}">
+  {_finding_body(row)}
 </article>"""
 
 
@@ -660,6 +984,13 @@ def _fmt_int(value: Any) -> str:
         return f"{int(value):,}"
     except (TypeError, ValueError):
         return _esc(value)
+
+
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    """Format ``count`` with a correctly pluralized noun (e.g. ``1 file``)."""
+
+    word = singular if count == 1 else (plural or singular + "s")
+    return f"{_fmt_int(count)} {word}"
 
 
 def _fmt_bytes(value: int) -> str:
@@ -716,6 +1047,10 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
         f'<span class="badge">{o.upper()}</span></label>'
         for o in ("db", "files", "logs")
     )
+    rule_options = "".join(
+        f'<option value="{_esc(name)}">{_esc(name)} ({_fmt_int(count)})</option>'
+        for name, count in summary.get("rules", [])
+    )
     findings = "".join(_entry_html(entry) for entry in entries) or (
         '<p class="empty">No findings were produced by this scan.</p>'
     )
@@ -747,6 +1082,18 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
             for r in (entry["rows"] if "rows" in entry else [entry])
         )
         else ""
+    )
+    # Scanned target/host metadata: essential when archiving reports from
+    # many clients/hosts. Rendered only when known.
+    host = summary.get("host") or ""
+    target = summary.get("target") or ""
+    meta_bits = []
+    if host:
+        meta_bits.append(f"<span>Host <b>{_esc(host)}</b></span>")
+    if target:
+        meta_bits.append(f"<span>Target <b>{_esc(target)}</b></span>")
+    meta_html = (
+        f'<div class="hero-meta">{"".join(meta_bits)}</div>' if meta_bits else ""
     )
 
     items = summary["files"] + summary["tables"] + summary["logs"]
@@ -805,6 +1152,9 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   header.hero .brand svg{{width:100%;height:100%;display:block;}}
   header.hero .hero-title{{font-size:24px;font-weight:700;letter-spacing:.01em;}}
   header.hero .hero-sub{{color:var(--muted);font-size:13px;margin-top:4px;}}
+  header.hero .hero-meta{{display:flex;justify-content:center;gap:18px;flex-wrap:wrap;margin-top:10px;
+    color:var(--muted);font-size:12px;}}
+  header.hero .hero-meta b{{color:var(--text);font-weight:600;margin-left:4px;overflow-wrap:anywhere;}}
   .pseudo-badge{{display:inline-flex;align-items:center;gap:6px;margin-top:14px;padding:4px 12px;
     background:var(--panel-2);border:1px solid var(--border);border-radius:999px;font-size:11px;color:var(--muted);}}
   .pseudo-icon{{width:16px;height:16px;flex:0 0 auto;opacity:0.7;line-height:0;}}
@@ -854,7 +1204,11 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .filters{{position:sticky;top:0;z-index:5;background:var(--panel);border:1px solid var(--border);
     border-radius:8px;padding:14px 16px;margin-bottom:18px;display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;}}
   .filters .group{{display:flex;flex-direction:column;gap:6px;}}
+  .filters .group.grow{{flex:1 1 220px;min-width:180px;}}
   .filters label{{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;}}
+  .filters input[type=search],.filters select{{background:var(--bg);color:var(--text);border:1px solid var(--border);
+    border-radius:6px;padding:7px 10px;font-size:13px;min-width:0;width:100%;}}
+  .filters input[type=search]:focus,.filters select:focus{{outline:none;border-color:var(--accent);}}
   .sev-toggles{{display:flex;gap:10px;flex-wrap:wrap;}}
   .sev-toggles label{{display:flex;align-items:center;gap:6px;color:var(--text);text-transform:none;letter-spacing:0;font-size:13px;cursor:pointer;}}
   .btns{{display:flex;gap:8px;}}
@@ -876,10 +1230,14 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .finding.group{{background:linear-gradient(180deg,rgba(68,147,248,.04),var(--panel) 40%);}}
   .gcount{{background:rgba(68,147,248,.14);border-color:rgba(68,147,248,.4);color:var(--accent);}}
   .gstat{{color:var(--muted);font-size:12px;margin-top:6px;}}
+  .reason{{border:1px solid var(--border);border-radius:6px;padding:10px 12px;margin:0 0 10px;background:var(--bg);}}
+  .reason:last-child{{margin-bottom:0;}}
   .block.occp table.bt{{width:calc(100% - 24px);margin:0 12px 8px;border-collapse:collapse;font-size:12.5px;}}
-  .block.occp table.bt td{{padding:4px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere;word-break:break-word;}}
+  .block.occp table.bt td,.block.occp table.bt th{{padding:4px 6px;border-bottom:1px solid var(--border);
+    overflow-wrap:anywhere;word-break:break-word;text-align:left;vertical-align:top;}}
+  .block.occp table.bt th{{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;}}
   .block.occp table.bt tr:last-child td{{border-bottom:none;}}
-  .block.occp table.bt td.n{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;width:1%;padding-left:12px;}}
+  .block.occp table.bt td.n{{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;width:1%;}}
   .occ-title{{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);
     margin:0 12px 6px;}}
   .sample{{margin:0 12px 10px;}}
@@ -928,6 +1286,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   <div class="brand">{ICON_SVG}</div>
   <div class="hero-title">{title_html}</div>
   <div class="hero-sub">{total} finding(s){group_note} &middot; generated {escape(_now())}</div>
+  {meta_html}
   {pseudo_badge}
   <div class="hero-stats">
     <span><b>{total}</b> findings</span>
@@ -962,8 +1321,9 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
       <div><b>{summary["log_throughput"]:.1f} MB/s</b><span>log throughput</span></div>
     </div>
     <div class="glance-note">
-      Repeated log findings are grouped per rule and client; identical file
-      content is grouped by SHA-256. Database rows stay individual.
+      Findings are grouped asset-centrically: repeated log hits per rule and
+      client, identical file content by SHA-256, database rows per rule and
+      table, and any asset matched by several rules into one card.
       Database, files and logs run concurrently; {_fmt_int(summary["errors"])} scan error(s).
     </div>
   </section>
@@ -981,6 +1341,17 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   </section>
 
   <section class="filters">
+    <div class="group grow">
+      <label for="textFilter">Search</label>
+      <input type="search" id="textFilter" placeholder="IP, file path, table, rule…" autocomplete="off">
+    </div>
+    <div class="group">
+      <label for="ruleFilter">Rule</label>
+      <select id="ruleFilter">
+        <option value="">All rules</option>
+        {rule_options}
+      </select>
+    </div>
     <div class="group">
       <label>Severity</label>
       <div class="sev-toggles">{sev_boxes}</div>
@@ -1010,16 +1381,27 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   var arts = Array.prototype.slice.call(document.querySelectorAll('.finding'));
   var boxes = Array.prototype.slice.call(document.querySelectorAll('.sevbox'));
   var originBoxes = Array.prototype.slice.call(document.querySelectorAll('.originbox'));
+  var textFilter = document.getElementById('textFilter');
+  var ruleFilter = document.getElementById('ruleFilter');
   var count = document.getElementById('count');
   var empty = document.getElementById('empty');
   function apply(){{
     var n = 0, findings = 0;
     var sev = {{}};
     var origins = {{}};
+    var text = (textFilter && textFilter.value ? textFilter.value : '').toLowerCase();
+    var rule = (ruleFilter && ruleFilter.value) ? ruleFilter.value : '';
     boxes.forEach(function(b){{ sev[b.value] = b.checked; }});
     originBoxes.forEach(function(b){{ origins[b.value] = b.checked; }});
     arts.forEach(function(a){{
       var ok = (sev[a.getAttribute('data-sev')] !== false) && (origins[a.getAttribute('data-origin')] !== false);
+      if (ok && rule) {{
+        var rules = (a.getAttribute('data-rule') || '').split('|');
+        ok = rules.indexOf(rule) !== -1;
+      }}
+      if (ok && text) {{
+        ok = (a.textContent || '').toLowerCase().indexOf(text) !== -1;
+      }}
       a.style.display = ok ? '' : 'none';
       if (ok) {{
         n++;
@@ -1032,6 +1414,29 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   }}
   boxes.forEach(function(b){{ b.addEventListener('change', apply); }});
   originBoxes.forEach(function(b){{ b.addEventListener('change', apply); }});
+  if (textFilter) textFilter.addEventListener('input', apply);
+  if (ruleFilter) {{
+    // Populate from the rendered findings so the dropdown always matches what
+    // is on screen, even if the server-rendered summary list is empty/partial.
+    var seen = {{}};
+    arts.forEach(function(a){{
+      (a.getAttribute('data-rule') || '').split('|').forEach(function(name){{
+        if (name) seen[name] = (seen[name] || 0) + 1;
+      }});
+    }});
+    var existing = {{}};
+    Array.prototype.forEach.call(ruleFilter.options, function(o){{
+      if (o.value) existing[o.value] = true;
+    }});
+    Object.keys(seen).sort(function(x, y){{ return x.localeCompare(y); }}).forEach(function(name){{
+      if (existing[name]) return;
+      var opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name + ' (' + seen[name] + ')';
+      ruleFilter.appendChild(opt);
+    }});
+    ruleFilter.addEventListener('change', apply);
+  }}
   function setAll(open){{
     Array.prototype.forEach.call(document.querySelectorAll('.finding details'), function(d){{ d.open = open; }});
   }}
@@ -1064,6 +1469,15 @@ def _now() -> str:
     from datetime import UTC, datetime
 
     return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _hostname() -> str:
+    import socket
+
+    try:
+        return socket.gethostname()
+    except OSError:  # pragma: no cover - gethostname rarely fails
+        return ""
 
 
 __all__ = ["HTMLHandler"]

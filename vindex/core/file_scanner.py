@@ -42,6 +42,22 @@ _EXECUTABLE_SUFFIXES = {
     ".bin",
     ".com",
 }
+# YARA rule families that are only meaningful on specific file extensions.
+# The downloaded YARA rules are not modified; this gate is applied in vindex
+# code so that e.g. a Python malware rule does not flag a JavaScript library
+# and a PDF header-evasion rule does not flag an Adobe Illustrator file.
+# Extensions are compared case-insensitively.
+_YARA_EXTENSION_GATE: dict[str, frozenset[str]] = {
+    "PoetRat_Python": frozenset({".py"}),
+    "header_evasion": frozenset({".pdf"}),
+}
+# Path segments that mark third-party dependency directories. IOC indicators
+# (CIDR netblocks, dynamic-DNS domains, ...) frequently appear as incidental
+# strings in vendored libraries, language packs and Composer metadata, so
+# matches there are treated as false positives. This is application-agnostic:
+# WordPress, Drupal, Joomla and custom PHP projects all vendor dependencies
+# under these segments.
+_VENDOR_PATH_SEGMENTS = ("/vendor/", "/node_modules/", "/libraries/vendor/")
 # Files read ahead of the matching stage; bounds resident memory (~64 MB).
 _READ_AHEAD = 64
 _PRINTABLE_RE_4 = re.compile(rb"[\x09\x0a\x0d\x20-\x7e]{4,}")
@@ -63,6 +79,28 @@ def _is_executable(path: Path, data: bytes) -> bool:
     if detect_filetype(data[:4096]) in {"ELF", "EXE"}:
         return True
     return path.suffix.lower() in _EXECUTABLE_SUFFIXES
+
+
+def _is_vendor_file(path: Path) -> bool:
+    """True when ``path`` lives under a third-party dependency directory.
+
+    IOC indicators (CIDR netblocks, dynamic-DNS domains, ...) frequently
+    appear as incidental strings in vendored libraries, language packs and
+    Composer metadata, so matches there are treated as false positives.
+    """
+    lowered = str(path).lower()
+    return any(segment in lowered for segment in _VENDOR_PATH_SEGMENTS)
+
+
+def _is_webshell_rule(rule_name: str, source: str) -> bool:
+    """True when a YARA rule targets web shells.
+
+    Le regole YARA scaricate raramente portano tag di severità, quindi il default
+    è MEDIUM. Una webshell su disco è un compromesso confermato: la regola è
+    riconosciuta dal nome o dal percorso sorgente, non dal tag.
+    """
+    lowered = (rule_name + " " + source).lower()
+    return "webshell" in lowered
 
 
 def _printable_strings(data: bytes, min_length: int = 4) -> Iterator[str]:
@@ -326,11 +364,26 @@ class FileScanner:
                     or any(marker in source for marker in _BINARY_ONLY_YARA_DIRS)
                 ):
                     continue
+                # Extension gate: some YARA families only make sense on specific
+                # file types. Firing them on other extensions is a false
+                # positive (e.g. PoetRat_Python on a .js library, header_evasion
+                # on an .ai file). The downloaded rule is not modified; the gate
+                # is applied here in vindex code.
+                if rule_name in _YARA_EXTENSION_GATE:
+                    if path.suffix.lower() not in _YARA_EXTENSION_GATE[rule_name]:
+                        continue
                 tags = [str(tag) for tag in (getattr(hit, "tags", None) or [])]
                 severity = next(
                     (tag.upper() for tag in tags if tag.upper() in _SEVERITIES),
                     "MEDIUM",
                 )
+                # I tag YARA scaricati raramente portano una severità: il default è MEDIUM.
+                # Una webshell su disco è un compromesso confermato: la severità va alzata
+                # a CRITICAL indipendentemente dal tag della regola esterna.
+                if severity in ("INFO", "LOW", "MEDIUM") and _is_webshell_rule(
+                    rule_name, source
+                ):
+                    severity = "CRITICAL"
                 strings = [
                     str(getattr(item, "identifier", item))
                     for item in (getattr(hit, "strings", None) or [])
@@ -394,13 +447,24 @@ class FileScanner:
         if not self.config.ioc_matching:
             return matches
 
+        # IOC matches on vendored/third-party files are incidental strings
+        # (CIDR netblocks in Composer metadata, dynamic-DNS domains in language
+        # packs, ...) rather than real indicators. Hash matches are kept because
+        # an exact known-bad hash is meaningful anywhere.
+        vendor = _is_vendor_file(path)
+
         row = {"path": str(path), "filename": path.name}
-        for match in self.ioc_matcher.match_row(row, list(row)):
-            if match.rule_id in seen:
-                continue
-            seen.add(match.rule_id)
-            self._tag(match, path, sha256, "filename")
-            matches.append(match)
+        if not vendor:
+            for match in self.ioc_matcher.match_row(row, list(row)):
+                if match.rule_id in seen:
+                    continue
+                # Su file .json/.php i netblock CIDR (es. "1.19.0.0/16") sono
+                # quasi sempre stringhe di versione lette come indirizzi di rete.
+                if _is_cidr_ioc_on_config_file(path, match):
+                    continue
+                seen.add(match.rule_id)
+                self._tag(match, path, sha256, "filename")
+                matches.append(match)
 
         # Domain/URL indicators are substring-based; running them over decoded
         # binary data (JPEG, ZIP) matches random byte noise. Executables are the
@@ -414,13 +478,18 @@ class FileScanner:
         else:
             text = data.decode("utf-8", errors="ignore")
 
-        for chunk in _chunks(text):
-            for match in self.ioc_matcher.match_row({"content": chunk}, ["content"]):
-                if match.rule_id in seen:
-                    continue
-                seen.add(match.rule_id)
-                self._tag(match, path, sha256, "content")
-                matches.append(match)
+        if not vendor:
+            for chunk in _chunks(text):
+                for match in self.ioc_matcher.match_row({"content": chunk}, ["content"]):
+                    if match.rule_id in seen:
+                        continue
+                    # Su file .json/.php i netblock CIDR sono versioni lette come
+                    # indirizzi di rete: saltali.
+                    if _is_cidr_ioc_on_config_file(path, match):
+                        continue
+                    seen.add(match.rule_id)
+                    self._tag(match, path, sha256, "content")
+                    matches.append(match)
         return matches
 
     def _tag(self, match: RuleMatch, path: Path, sha256: str, where: str) -> None:
@@ -433,6 +502,25 @@ class FileScanner:
             "file": str(path),
             "sha256": sha256,
         }
+
+
+def _ioc_type_from_rule_id(rule_id: str) -> str | None:
+    """Estrae il tipo IOC da un rule_id tipo ``ioc:cidr:1.19.0.0/16``."""
+    parts = rule_id.split(":", 2)
+    return parts[1] if len(parts) >= 2 else None
+
+
+def _is_cidr_ioc_on_config_file(path: Path, match: RuleMatch) -> bool:
+    """True quando un match IOC tipo CIDR colpisce un file di configurazione.
+
+    I file ``.json``/``.php`` (composer metadata, language pack, configurazione
+    CMS) contengono stringhe di versione (es. ``"1.19.0"``) che un netblock
+    CIDR come ``1.19.0.0/16`` può leggere come indirizzo di rete. Questi file
+    non hanno contesto di rete: il match è un falso positivo.
+    """
+    if path.suffix.lower() not in (".json", ".php"):
+        return False
+    return _ioc_type_from_rule_id(match.rule_id) == "cidr"
 
 
 def _chunks(text: str) -> Iterator[str]:

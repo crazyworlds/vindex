@@ -22,10 +22,10 @@ from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
 from vindex.ioc.feeds import FEEDS
 from vindex.models import RuleMatch, ScanResult
+from vindex.rules import create_yara_engine
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
-from vindex.rules.yara_engine import DEFAULT_EXTERNALS, YaraEngine
 from vindex.scenarios import ScenarioLoader, validate_query
 from vindex.updater import UpdateRunner
 
@@ -290,6 +290,16 @@ def scan(
         bool | None,
         typer.Option("--resume/--no-resume", help="Resume from the last checkpoint"),
     ] = None,
+    yara_engine: Annotated[
+        str | None,
+        typer.Option(
+            "--yara-engine",
+            help=(
+                "YARA engine: auto (default; hybrid: yara-x with yara-python "
+                "fallback), yara-python (legacy only), yara-x (Rust only)"
+            ),
+        ),
+    ] = None,
     output: Annotated[
         list[str] | None,
         typer.Option(
@@ -389,6 +399,8 @@ def scan(
             settings.scan.max_workers = workers
         if resume is not None:
             settings.scan.resume = resume
+        if yara_engine is not None:
+            settings.scan.yara_engine = yara_engine
 
         if output:
             # Build a dict of CLI handlers by type for deduplication
@@ -765,7 +777,7 @@ def test_rules(
                 if output_format == "text":
                     console.print(f"[red]FAIL[/red] {kind:<6} {path} — {exc}")
 
-        yara = YaraEngine()
+        yara = create_yara_engine(settings)
         sigma = SigmaEngine()
         dsl = DslEngine()
         python = PythonEngine()
@@ -781,7 +793,7 @@ def test_rules(
                     check(
                         "yara",
                         path,
-                        lambda p: yara.compile(filepath=str(p), externals=DEFAULT_EXTERNALS),
+                        lambda p: yara.compile(str(p)),
                     )
             if "sigma" in selected_types:
                 for path in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):

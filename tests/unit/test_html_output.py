@@ -48,15 +48,18 @@ def test_self_contained_and_server_rendered(tmp_path):
     assert "SELECT * FROM `wp_posts` WHERE `id` = 42;" in html
 
 
-def test_no_search_or_useless_dropdowns(tmp_path):
-    """Search and the rule-type/table dropdowns were removed."""
+def test_search_and_rule_filter_present(tmp_path):
+    """A live text search and a rule-name filter are available; the noisy
+    rule-type/table dropdowns stay removed."""
     p = tmp_path / "report.html"
     handler = HTMLHandler(str(p))
     handler.write_match(_sample())
     handler.finalize()
 
     html = p.read_text(encoding="utf-8")
-    assert 'id="textFilter"' not in html
+    assert 'id="textFilter"' in html
+    assert 'id="ruleFilter"' in html
+    # The old rule-type/table dropdowns are still gone.
     assert 'id="typeFilter"' not in html
     assert 'id="tableFilter"' not in html
     # Open/close-all controls are present.
@@ -416,7 +419,9 @@ def test_identical_file_content_is_grouped_by_sha256(tmp_path):
     assert "/var/www/b/shell.php" in html
 
 
-def test_db_findings_are_never_grouped(tmp_path):
+def test_db_findings_group_by_rule_and_table(tmp_path):
+    """Database rows from the same rule and table collapse into one summary
+    card listing the affected rows instead of one card per primary key."""
     p = tmp_path / "report.html"
     handler = HTMLHandler(str(p))
     for pk in (1, 2):
@@ -433,10 +438,33 @@ def test_db_findings_are_never_grouped(tmp_path):
     handler.finalize()
 
     html = p.read_text(encoding="utf-8")
+    assert html.count('class="finding group"') == 1
+    assert "2 grouped" in html
+    assert "2 rows in" in html
+    # Both primary keys stay available in the summary table.
+    assert "<td class='mono'>1</td>" in html
+    assert "<td class='mono'>2</td>" in html
+
+
+def test_single_db_row_is_not_grouped(tmp_path):
+    """A lone database row stays an individual finding with its locator."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="sigma:db",
+            rule_type="SIGMA_MEMORY",
+            rule_name="db hit",
+            severity="HIGH",
+            table="wp_options",
+            row_pk=1,
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
     assert 'class="finding group"' not in html
-    assert html.count('class="finding"') == 2
     assert "SELECT * FROM `wp_options` WHERE `id` = 1;" in html
-    assert "SELECT * FROM `wp_options` WHERE `id` = 2;" in html
 
 
 def test_duration_reflects_longest_module_and_file_stage(tmp_path):
@@ -544,3 +572,106 @@ def test_row_data_not_duplicated_in_meta(tmp_path):
     html = p.read_text(encoding="utf-8")
     # Stored once (evidence), not also embedded inside the meta block.
     assert html.count("UNIQUE_ROW_MARKER") == 1
+
+
+def test_file_matched_by_multiple_rules_is_one_asset_card(tmp_path):
+    """A file hit by several rules renders as one asset card listing every
+    rule and summing the matches (asset-centric dedup)."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for rule_id, rule_name in (
+        ("yara:webshell", "WEBSHELL_PHP_OBFUSC"),
+        ("yara:malfunctions", "php_malfunctions"),
+    ):
+        handler.write_match(
+            RuleMatch(
+                rule_id=rule_id,
+                rule_type="YARA",
+                rule_name=rule_name,
+                severity="HIGH",
+                table="/var/www/cache.php",
+                row_pk="deadbeef",
+                meta={
+                    "module": "files",
+                    "file": "/var/www/cache.php",
+                    "sha256": "deadbeef",
+                },
+                matched_data={"file": "/var/www/cache.php"},
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert html.count('class="finding group asset"') == 1
+    assert "2 rules" in html
+    assert "WEBSHELL_PHP_OBFUSC" in html
+    assert "php_malfunctions" in html
+    assert "2 matches" in html
+
+
+def test_db_row_matched_by_multiple_rules_is_one_asset_card(tmp_path):
+    """A database row hit by several rules is one asset card, not one per rule."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for rule_id, rule_name in (("sigma:a", "Rule A"), ("sigma:b", "Rule B")):
+        handler.write_match(
+            RuleMatch(
+                rule_id=rule_id,
+                rule_type="SIGMA_MEMORY",
+                rule_name=rule_name,
+                severity="HIGH",
+                table="wp_users",
+                row_pk=5,
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert html.count('class="finding group asset"') == 1
+    assert "2 rules" in html
+    assert "Rule A" in html and "Rule B" in html
+
+
+def test_target_and_host_in_header(tmp_path):
+    """Scanned target path and hostname appear in the report header."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p), target="/raid1/VMDK/test/", host="client-01")
+    handler.write_match(_sample())
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert "hero-meta" in html
+    assert "client-01" in html
+    assert "/raid1/VMDK/test/" in html
+
+
+def test_grouped_log_sample_has_fallback_when_line_missing(tmp_path):
+    """Aggregated findings without ``matched_data.line`` still show sample
+    text instead of an empty ``<pre class="val"></pre>``."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for i in (1, 2):
+        handler.write_match(
+            RuleMatch(
+                rule_id="sigma:recon",
+                rule_type="SIGMA_MEMORY",
+                rule_name="recon",
+                severity="LOW",
+                table="/var/log/access.log",
+                row_pk=i,
+                meta={
+                    "module": "logs",
+                    "file": "/var/log/access.log",
+                    "line": i,
+                    "remote_addr": "192.168.1.54",
+                    "path": "/admin",
+                },
+                matched_data={"log_format": "apache"},
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert '<pre class="val"></pre>' not in html
+    # The fallback renders the matched content (log_format) in the sample box.
+    assert "log_format" in html

@@ -72,6 +72,11 @@ class ScanConfig(BaseModel):
     scan_id: str | None = None
     yara_max_blob_size: int = 67_108_864
     yara_chunk_size: int = 1_048_576
+    # YARA engine: "auto" (default; hybrid: YARA-X first, yara-python for the
+    # rule files YARA-X rejects), "yara-python" (legacy only) or "yara-x"
+    # (Rust engine only). "auto" is identical to yara-python when the optional
+    # yara-x package is not installed.
+    yara_engine: str = "auto"
 
     @property
     def effective_max_workers(self) -> int:

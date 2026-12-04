@@ -38,6 +38,7 @@ dependencies = [
     "rich>=13.7",
     "aiosqlite>=0.19",
     "yara-python>=4.3",
+    "yara-x>=1.25",          # default YARA engine (yara-python stays as fallback)
     # Optional backends, now part of the default install:
     "asyncmy>=0.2.5",        # MySQL
     "asyncpg>=0.29",         # PostgreSQL

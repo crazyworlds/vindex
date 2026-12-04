@@ -125,6 +125,11 @@ def rule(row: dict[str, Any]) -> RuleMatch | None:
     if not findings:
         return None
     severity = max((f["severity"] for f in findings), key=lambda s: _RANK[s])
+    # Low-only signals (personal mailbox, generated login) describe legitimate
+    # accounts; do not surface them as standalone anomalous findings. They are
+    # still recorded as context when paired with a higher-severity signal.
+    if severity == "LOW":
+        return None
     return RuleMatch(
         rule_id="python:db:account_anomalies",
         rule_type="PYTHON",

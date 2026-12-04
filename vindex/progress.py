@@ -70,7 +70,6 @@ class ScanProgress:
                 TextColumn("{task.percentage:>5.1f}%"),
                 TextColumn("{task.fields[count]}"),
                 TimeElapsedColumn(),
-                TimeRemainingColumn(),
                 TextColumn("[dim]{task.fields[detail]}"),
                 console=Console(stderr=True),
                 transient=False,

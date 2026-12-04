@@ -85,11 +85,14 @@ python -m pip install --upgrade pip
 Supported platforms are Linux, Windows and macOS. `yara-python` ships wheels
 for CPython 3.11–3.13 on Linux and Windows and for macOS (x86_64 10.13+,
 arm64 11+); pip selects the 4.5.2 universal2/x86_64 wheel when the 4.5.4 wheel
-requires macOS 14.
+requires macOS 14. `yara-x` ships wheels for macOS 14+, manylinux 2.28
+x86_64/aarch64 and Windows amd64/arm64; on other targets pip builds it from
+source and needs a Rust toolchain.
 The BSD family needs a source build (see below).
 
-Install (every backend is included by default: SQLite, YARA, DSL/Python and
-Sigma rules, MySQL, PostgreSQL, STIX2, fast IOC matching):
+Install (every backend is included by default: SQLite, YARA with both
+`yara-python` and `yara-x`, DSL/Python and Sigma rules, MySQL, PostgreSQL,
+STIX2, fast IOC matching):
 
 ```bash
 pip install .
@@ -106,7 +109,7 @@ pip install -e ".[dev]"
 | Linux | yes | manylinux x86_64/aarch64/i686 |
 | Windows | yes | win_amd64/win32 |
 | macOS | yes | x86_64 10.13+, arm64 11+; 4.5.4 for macOS 14+, 4.5.2 universal2 fallback for older releases |
-| FreeBSD / OpenBSD | no | source build: Rust (pydantic-core) + C compiler/OpenSSL; `yara-python` supports these targets in its build script |
+| FreeBSD / OpenBSD | no | source build: Rust (pydantic-core, yara-x) + C compiler/OpenSSL; `yara-python` supports these targets in its build script |
 | NetBSD | no | source build, not tested in CI |
 
 BSD is not part of the CI matrix yet. The Vindex code itself uses only portable
@@ -308,6 +311,28 @@ rule suspicious_macro
         $cmd or $exec
 }
 ```
+
+Two engines are available (`scan.yara_engine` or `--yara-engine`):
+
+| Value | Behaviour |
+| --- | --- |
+| `auto` | Default. Hybrid: YARA-X compiles the rules it accepts; files it rejects (YARA-X is stricter than legacy YARA) are compiled with `yara-python`, so no rule is lost. |
+| `yara-python` | The legacy C engine only, unchanged behaviour. |
+| `yara-x` | VirusTotal's Rust engine only. Faster on complex/regex rules, stricter syntax, native compiled-rule serialization. An unsupported rule is an error. |
+
+```yaml
+scan:
+  yara_engine: auto      # default
+```
+
+`yara-x` is installed by default. Its wheels cover macOS 14+, manylinux 2.28
+x86_64/aarch64 and Windows amd64/arm64; on other targets pip builds it from
+source and needs a Rust toolchain (see the platform table above). If it is
+missing at runtime, `auto` falls back to `yara-python`.
+
+On the public corpora (signature-base, Trellix, ESET) all rule files compile
+with YARA-X; the fallback exists for private rule sets that use legacy-only
+constructs.
 
 ### Sigma
 
