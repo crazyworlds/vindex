@@ -60,6 +60,12 @@ _SCRIPT_RE = re.compile(
 # Latin letter directly next to a Greek/Cyrillic letter (homoglyph candidate).
 _HOMOGLYPH_RE = re.compile(rf"[A-Za-z][{_GREEK_CYRILLIC}]|[{_GREEK_CYRILLIC}][A-Za-z]")
 
+# Greek prefix notation in chemistry/medicine (βHB, αKG, γGT): not a spoof.
+_GREEK_NOTATION_RE = re.compile(r"^[\u0370-\u03FF\u1F00-\u1FFF][A-Z0-9]{1,4}$")
+
+# Characters that keep a domain, email or hyphenated name in one token.
+_TOKEN_EXTRA = frozenset("_-.'@")
+
 # Latin scripts: ASCII plus Latin-1/Extended-A/B/Additional (excluding × and ÷).
 _LATIN_RE = re.compile(r"[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF]")
 
@@ -178,14 +184,20 @@ def _homoglyph_offsets(clean: str) -> list[int]:
     offsets: list[int] = []
     for match in _HOMOGLYPH_RE.finditer(clean):
         start = match.start()
-        while start > 0 and clean[start - 1].isalnum():
+        while start > 0 and (clean[start - 1].isalnum() or clean[start - 1] in _TOKEN_EXTRA):
             start -= 1
         end = match.end()
-        while end < len(clean) and clean[end].isalnum():
+        while end < len(clean) and (clean[end].isalnum() or clean[end] in _TOKEN_EXTRA):
             end += 1
         token = clean[start:end]
+        if _GREEK_NOTATION_RE.match(token.strip("_-.'@")):
+            continue
         if len(token) >= 3 and len(_LATIN_RE.findall(token)) >= 2:
-            offsets.append(match.start())
+            # Report the foreign character, not the adjacent Latin one.
+            foreign_pos = match.start()
+            if _LATIN_RE.match(clean[foreign_pos]):
+                foreign_pos += 1
+            offsets.append(foreign_pos)
     return offsets
 
 
@@ -215,6 +227,7 @@ def _findings(row: dict[str, Any]) -> list[dict[str, Any]]:
         if homoglyphs:
             kind = "homoglyph_mix"
             pos = homoglyphs[0]
+            codepoint_positions = homoglyphs
         elif (
             foreign >= _MIN_FOREIGN
             and 0.01 <= ratio <= 0.85
@@ -222,6 +235,7 @@ def _findings(row: dict[str, Any]) -> list[dict[str, Any]]:
         ):
             kind = "mixed_script_injection"
             pos = first_pos
+            codepoint_positions = positions
         elif (
             # Markup-heavy cells are structured values (form definitions, i18n
             # blobs): do not flag them as foreign-dominant prose.
@@ -232,6 +246,7 @@ def _findings(row: dict[str, Any]) -> list[dict[str, Any]]:
         ):
             kind = "predominantly_foreign"
             pos = first_pos
+            codepoint_positions = positions
         else:
             continue
 
@@ -250,7 +265,7 @@ def _findings(row: dict[str, Any]) -> list[dict[str, Any]]:
                 "foreign_ratio": round(ratio, 3),
                 "longest_run": longest,
                 "position": pos,
-                "codepoints": _codepoints(clean, positions),
+                "codepoints": _codepoints(clean, codepoint_positions),
                 "preview": _contextual_preview(clean, pos),
             }
         )
