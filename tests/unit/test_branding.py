@@ -15,10 +15,10 @@ from vindex.branding import (
 )
 
 
-def _capture(version: str, *, compact: bool, width: int = 200) -> str:
+def _capture(version: str, *, compact: bool, full: bool = False, width: int = 200) -> str:
     buf = io.StringIO()
     console = Console(file=buf, force_terminal=False, width=width, no_color=True)
-    print_banner(console, version, compact=compact)
+    print_banner(console, version, compact=compact, full=full)
     return buf.getvalue()
 
 
@@ -32,7 +32,7 @@ def test_wordmark_rows_are_aligned():
 
 
 def test_banner_full_contains_wordmark_and_tagline():
-    out = _capture("9.9.9", compact=False)
+    out = _capture("9.9.9", compact=False, full=True)
     # Block letters are drawn with the full block glyph.
     assert "█" in out
     assert TAGLINE in out

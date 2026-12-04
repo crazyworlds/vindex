@@ -140,24 +140,36 @@ def _gradient(count: int) -> list[str]:
     return [_lerp_hex(bronze, cyan, i / (count - 1)) for i in range(count)]
 
 
-def print_banner(console: "Console", version: str, *, compact: bool = False) -> None:
-    """Print the Vindex ASCII-art banner to ``console``.
+def print_banner(console: "Console", version: str, *, compact: bool = False, full: bool = False) -> None:
+    """Print the Vindex banner to ``console``.
 
-    The wordmark is drawn with block letters in a bronze -> cyan gradient and
-    framed by a tagline box. ``compact`` renders a single line instead (useful
-    for non-interactive logs).
+    Default: a compact boxed header (version + tagline). ``full`` also draws the
+    block-letter wordmark above it. ``compact`` renders a single line instead
+    (useful for non-interactive logs).
     """
 
     if compact:
         console.print(f"[bold {BRONZE}]Vindex[/] [dim]v{version} — {TAGLINE}[/]")
         return
 
-    rows = wordmark_rows()
-    for text, color in zip(rows, _gradient(len(rows)), strict=True):
-        console.print(f"[{color}]{text}[/]")
+    if full:
+        rows = wordmark_rows()
+        for text, color in zip(rows, _gradient(len(rows)), strict=True):
+            console.print(f"[{color}]{text}[/]")
+        console.print()
 
-    width = len(TAGLINE)
-    console.print(f"[{BRONZE}]┌" + "─" * (width + 4) + "┐[/]")
-    console.print(f"[{BRONZE}]│[/]  [{CYAN}]{TAGLINE}[/]  [{BRONZE}]│[/]")
-    console.print(f"[{BRONZE}]└" + "─" * (width + 4) + "┘[/]")
-    console.print(f"[dim]v{version}[/]")
+    body = f"Vindex v{version}"
+    inner = max(len(body), len(TAGLINE))
+    width = inner + 6  # "│  " + content + "  │"
+    console.print(f"[{BRONZE}]┌" + "─" * (width - 2) + "┐[/]")
+    console.print(
+        f"[{BRONZE}]│[/]  [bold]{body}[/]"
+        + " " * (inner - len(body))
+        + f"  [{BRONZE}]│[/]"
+    )
+    console.print(
+        f"[{BRONZE}]│[/]  [{CYAN}]{TAGLINE}[/]"
+        + " " * (inner - len(TAGLINE))
+        + f"  [{BRONZE}]│[/]"
+    )
+    console.print(f"[{BRONZE}]└" + "─" * (width - 2) + "┘[/]")

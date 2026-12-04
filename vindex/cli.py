@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Annotated
@@ -29,12 +30,17 @@ from vindex.rules.sigma_engine import SigmaEngine
 from vindex.scenarios import ScenarioLoader, validate_query
 from vindex.updater import UpdateRunner
 
+# Cap the rendered width so help text and panels wrap at a readable column
+# instead of stretching across ultra-wide TTYs.
+_tty_columns = shutil.get_terminal_size(fallback=(80, 24)).columns
+console = Console(width=min(_tty_columns, 110))
+
 app = typer.Typer(
     name="vindex",
     help="Vindex — Database scanner with Sigma, YARA, and IOC support.",
     no_args_is_help=True,
+    rich_help_panel="Vindex",
 )
-console = Console()
 
 
 def version_callback(value: bool) -> None:
@@ -47,6 +53,13 @@ def version_callback(value: bool) -> None:
 def _main(
     no_banner: Annotated[
         bool, typer.Option("--no-banner", help="Suppress the startup banner")
+    ] = False,
+    full_banner: Annotated[
+        bool,
+        typer.Option(
+            "--full-banner",
+            help="Show the full block-letter wordmark instead of the compact header",
+        ),
     ] = False,
     version: Annotated[
         bool | None,
@@ -62,7 +75,7 @@ def _main(
     """Vindex — Database, Files and Logs DFIR Scanner."""
 
     if not no_banner:
-        print_banner(console, display_version(), compact=not console.is_terminal)
+        print_banner(console, display_version(), compact=not console.is_terminal, full=full_banner)
 
 
 def _run_async(coro) -> None:
@@ -78,6 +91,28 @@ def _run_async(coro) -> None:
         raise typer.Exit(code=1) from None
 
 
+def _show_command_help(ctx: typer.Context) -> None:
+    """Print the help text for the command bound to ``ctx``."""
+
+    console.print(ctx.command.get_help(ctx))
+
+
+def _consume_help_value(
+    ctx: typer.Context, param: typer.CallbackParam, value
+) -> str | list[str] | None:
+    """If ``--help``/``-h`` was passed as the *value* of a value-taking option
+    (e.g. ``scan --db-uri --help``), show this command's help instead of
+    treating ``--help`` as an argument and running the command with an empty URI.
+    """
+    if isinstance(value, str) and value in ("--help", "-h"):
+        _show_command_help(ctx)
+        raise typer.Exit()
+    if isinstance(value, (list, tuple)) and ("--help" in value or "-h" in value):
+        _show_command_help(ctx)
+        raise typer.Exit()
+    return value  # type: ignore[return-value]
+
+
 @app.command()
 def version() -> None:
     """Show the Vindex version."""
@@ -85,64 +120,91 @@ def version() -> None:
     console.print(f"[bold #F59E0B]Vindex[/] [dim]v{display_version()}[/]")
 
 
-@app.command()
+@app.command(
+    help="Reinstall Vindex from its install source (PyPI, git or a local checkout)."
+)
 def upgrade(
+    # --- Origine -----------------------------------------------------------
     source: Annotated[
         str | None,
         typer.Option(
             "--source",
-            help="Install source: local path, git+URL, or pip spec (default: auto-detect)",
+            help="Install source: local path, git+URL, or pip spec. When omitted, "
+            "Vindex auto-detects how it was installed (pip direct_url.json).",
+            callback=_consume_help_value,
+            rich_help_panel="Origine",
         ),
     ] = None,
+    branch: Annotated[
+        str | None,
+        typer.Option(
+            "--branch",
+            help="Git branch to check out and pull before reinstalling (default: main).",
+            callback=_consume_help_value,
+            rich_help_panel="Origine",
+        ),
+    ] = None,
+    # --- Comportamento -----------------------------------------------------
     check: Annotated[
         bool,
-        typer.Option("--check", "--dry-run", help="Show what would run, then exit"),
+        typer.Option(
+            "--check",
+            "--dry-run",
+            help="Show the exact command that would run, then exit without changing anything.",
+            rich_help_panel="Comportamento",
+        ),
     ] = False,
     pull: Annotated[
         bool | None,
         typer.Option(
             "--pull/--no-pull",
-            help="git pull before reinstalling (default: auto for git checkouts)",
+            help="Run git pull before reinstalling (default: automatic for git checkouts).",
+            rich_help_panel="Comportamento",
         ),
     ] = None,
     no_deps: Annotated[
         bool,
-        typer.Option("--no-deps", help="Reinstall Vindex only, leave dependencies untouched"),
+        typer.Option(
+            "--no-deps",
+            help="Reinstall Vindex only, leave its dependencies untouched.",
+            rich_help_panel="Comportamento",
+        ),
     ] = False,
     editable: Annotated[
         bool | None,
-        typer.Option("--editable/--no-editable", help="Install in editable mode"),
+        typer.Option(
+            "--editable/--no-editable",
+            help="Install Vindex in editable mode (changes take effect immediately).",
+            rich_help_panel="Comportamento",
+        ),
     ] = None,
     python: Annotated[
         str | None,
         typer.Option(
             "--python",
-            help="Interpreter to install into (e.g. .venv/bin/python); default: current",
+            help="Interpreter to install into (e.g. .venv/bin/python); default: the current one.",
+            callback=_consume_help_value,
+            rich_help_panel="Comportamento",
         ),
     ] = None,
     break_system: Annotated[
         bool,
         typer.Option(
             "--break-system-packages",
-            help="Allow pip to modify an externally-managed Python (PEP 668)",
+            help="Allow pip to modify an externally-managed Python (PEP 668).",
+            rich_help_panel="Comportamento",
         ),
     ] = False,
     no_venv: Annotated[
         bool,
         typer.Option(
             "--no-venv",
-            help="Do not auto-detect and use a project .venv when run outside one",
+            help="Do not auto-detect and use a project .venv when run outside one.",
+            rich_help_panel="Comportamento",
         ),
     ] = False,
-    branch: Annotated[
-        str | None,
-        typer.Option(
-            "--branch",
-            help="Git branch to check out and pull (default: main)",
-        ),
-    ] = None,
     yes: Annotated[
-        bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")
+        bool, typer.Option("--yes", "-y", help="Do not ask for confirmation before reinstalling")
     ] = False,
 ) -> None:
     """Reinstall Vindex from its install source (PyPI, git or a local checkout).
@@ -151,6 +213,12 @@ def upgrade(
     ``git pull`` a local checkout first (on ``main`` unless ``--branch`` is
     given), then reruns ``pip install``. Use ``--check`` to see the exact
     command without running it.
+
+    Examples:
+
+      vindex upgrade --check
+      vindex upgrade --source git+https://github.com/crazyworlds/vindex.git --branch main
+      vindex upgrade --python .venv/bin/python --yes
     """
 
     from vindex.upgrade import (
@@ -209,133 +277,250 @@ def upgrade(
     )
 
 
-@app.command()
+@app.command(help="Scan database, files, and/or logs against configured rules and IOCs.")
 def scan(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    # --- General -----------------------------------------------------------
+    config: Annotated[
+        str | None,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path to a YAML configuration file. When omitted, Vindex looks for "
+            "config.yaml in the current directory.",
+            rich_help_panel="Generale",
+        ),
+    ] = None,
     modules: Annotated[
         str | None,
-        typer.Option("--modules", help="Comma-separated modules: sql, files, logs"),
+        typer.Option(
+            "--modules",
+            help="Comma-separated modules to run: sql, files, logs. Defaults to what the "
+            "config enables; CLI targets (--files/--logs/--db-uri) auto-enable their module.",
+            rich_help_panel="Generale",
+        ),
     ] = None,
-    # Database options
-    db_uri: Annotated[str | None, typer.Option("--db-uri", help="Override database URI")] = None,
-    tables: Annotated[str | None, typer.Option("--tables", help="Comma-separated tables")] = None,
+    # --- Database ----------------------------------------------------------
+    db_uri: Annotated[
+        str | None,
+        typer.Option(
+            "--db-uri",
+            help="Override the database URI (e.g. sqlite:///target.db, "
+            "postgresql://user:pass@host/db, mysql://...). Enables the sql module.",
+            callback=_consume_help_value,
+            rich_help_panel="Database",
+        ),
+    ] = None,
+    tables: Annotated[
+        str | None,
+        typer.Option(
+            "--tables",
+            help="Comma-separated table names to include in the scan.",
+            rich_help_panel="Database",
+        ),
+    ] = None,
     exclude_tables: Annotated[
-        str | None, typer.Option("--exclude-tables", help="Comma-separated table patterns to skip")
+        str | None,
+        typer.Option(
+            "--exclude-tables",
+            help="Comma-separated table name patterns (fnmatch) to skip.",
+            rich_help_panel="Database",
+        ),
     ] = None,
-    # Files options (replace config paths, like --db-uri)
+    # --- Files -------------------------------------------------------------
     files: Annotated[
         list[str] | None,
-        typer.Option("--files", help="File/directory to scan (repeatable, replaces config paths)"),
+        typer.Option(
+            "--files",
+            help="File or directory to scan (repeatable). Replaces the configured "
+            "file paths and auto-enables the files module.",
+            callback=_consume_help_value,
+            rich_help_panel="File",
+        ),
     ] = None,
     files_exclude: Annotated[
         list[str] | None,
         typer.Option(
             "--files-exclude",
-            help="Exclude patterns for files (repeatable, replaces config)",
+            help="Exclude patterns for files (repeatable, e.g. **/.git/**)",
+            rich_help_panel="File",
         ),
     ] = None,
     files_max_size: Annotated[
         int | None,
-        typer.Option("--files-max-size", help="Max file size in bytes (overrides config)"),
+        typer.Option(
+            "--files-max-size",
+            help="Maximum file size in bytes to scan (overrides config).",
+            rich_help_panel="File",
+        ),
     ] = None,
     files_follow_symlinks: Annotated[
         bool | None,
-        typer.Option("--files-follow-symlinks/--no-files-follow-symlinks", help="Follow symlinks"),
+        typer.Option(
+            "--files-follow-symlinks/--no-files-follow-symlinks",
+            help="Follow symbolic links when scanning files.",
+            rich_help_panel="File",
+        ),
     ] = None,
     files_yara_fast: Annotated[
         bool | None,
         typer.Option(
             "--files-yara-fast/--no-files-yara-fast",
-            help="Fast YARA mode (no string offsets)",
+            help="Fast YARA mode: skip string offsets (faster, less detail).",
+            rich_help_panel="File",
         ),
     ] = None,
     files_yara_timeout: Annotated[
         int | None,
         typer.Option(
             "--files-yara-timeout",
-            help="Per-file YARA timeout in seconds (0 = no limit)",
+            help="Per-file YARA timeout in seconds (0 = no limit).",
+            rich_help_panel="File",
         ),
     ] = None,
-    # Logs options (replace config paths, like --db-uri)
+    # --- Logs --------------------------------------------------------------
     logs: Annotated[
         list[str] | None,
-        typer.Option("--logs", help="Log file/directory/glob (repeatable, replaces config paths)"),
+        typer.Option(
+            "--logs",
+            help="Log file, directory or glob to scan (repeatable). Replaces the "
+            "configured log paths and auto-enables the logs module.",
+            callback=_consume_help_value,
+            rich_help_panel="Log",
+        ),
     ] = None,
     logs_exclude: Annotated[
         list[str] | None,
         typer.Option(
             "--logs-exclude",
-            help="Exclude patterns for logs (repeatable, replaces config)",
+            help="Exclude patterns for logs (repeatable).",
+            rich_help_panel="Log",
         ),
     ] = None,
     logs_format: Annotated[
         str | None,
-        typer.Option("--logs-format", help="Log format: auto, apache, json, syslog, kv, raw"),
+        typer.Option(
+            "--logs-format",
+            help="Log format: auto, apache, json, syslog, kv, raw.",
+            rich_help_panel="Log",
+        ),
     ] = None,
     logs_sigma_dirs: Annotated[
         list[str] | None,
         typer.Option(
             "--logs-sigma-dirs",
-            help="Sigma rule dirs for logs (repeatable, replaces config)",
+            help="Sigma rule directories for logs (repeatable, replaces config).",
+            rich_help_panel="Log",
         ),
     ] = None,
-    # Common scan options
+    # --- Common scan behaviour ---------------------------------------------
     batch_size: Annotated[
-        int | None, typer.Option("--batch-size", help="Rows per batch (default: from config)")
+        int | None,
+        typer.Option(
+            "--batch-size",
+            help="Rows per database batch (default: from config).",
+            rich_help_panel="Comportamento",
+        ),
     ] = None,
     workers: Annotated[
-        int | None, typer.Option("--workers", help="Parallel workers (default: from config)")
+        int | None,
+        typer.Option(
+            "--workers",
+            help="Parallel workers (default: from config).",
+            rich_help_panel="Comportamento",
+        ),
     ] = None,
     resume: Annotated[
         bool | None,
-        typer.Option("--resume/--no-resume", help="Resume from the last checkpoint"),
+        typer.Option(
+            "--resume/--no-resume",
+            help="Resume from the last checkpoint if a previous scan was interrupted.",
+            rich_help_panel="Comportamento",
+        ),
     ] = None,
     yara_engine: Annotated[
         str | None,
         typer.Option(
             "--yara-engine",
             help=(
-                "YARA engine: auto (default; hybrid: yara-x with yara-python "
-                "fallback), yara-python (legacy only), yara-x (Rust only)"
+                "YARA engine: auto (default; hybrid yara-x + yara-python fallback), "
+                "yara-python (legacy only), yara-x (Rust only)."
             ),
+            rich_help_panel="Comportamento",
         ),
     ] = None,
     output: Annotated[
         list[str] | None,
         typer.Option(
             "--output",
-            help="Output handler: type[:path] (appends to config); @type replaces that handler"
-        )
+            help="Output handler as type[:path] (appends to config). Prefix with @ to "
+            "replace that handler (e.g. @html). Repeatable.",
+            callback=_consume_help_value,
+            rich_help_panel="Output",
+        ),
     ] = None,
     output_replace: Annotated[
         bool,
         typer.Option(
             "--output-replace",
-            help="Replace all config handlers (same as @ for each)",
-        )
+            help="Replace all configured output handlers with the CLI ones.",
+            rich_help_panel="Output",
+        ),
     ] = False,
     no_cache: Annotated[
-        bool, typer.Option("--no-cache", help="Ignore the compiled-rule cache")
+        bool,
+        typer.Option(
+            "--no-cache",
+            help="Ignore the compiled-rule cache and recompile rules.",
+            rich_help_panel="Comportamento",
+        ),
     ] = False,
     ai_report: Annotated[
         bool | None,
         typer.Option(
             "--ai-report/--no-ai-report",
-            help="Enable/disable pseudonymized AI report (dual .ai.* output)",
+            help="Enable/disable the pseudonymized AI report (dual .ai.* output files).",
+            rich_help_panel="IA",
         ),
     ] = None,
     ai_suffix: Annotated[
-        str | None, typer.Option("--ai-suffix", help="Suffix for AI-targeted files (default: .ai)")
+        str | None,
+        typer.Option(
+            "--ai-suffix",
+            help="File suffix for AI-targeted files (default: .ai).",
+            rich_help_panel="IA",
+        ),
     ] = None,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Show the plan without scanning")
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Show the scan plan (modules, tables, paths) without scanning.",
+            rich_help_panel="Comportamento",
+        ),
     ] = False,
     verbose: Annotated[
         bool,
-        typer.Option("--verbose", "-v", help="Show per-rule skip details and progress"),
+        typer.Option(
+            "--verbose",
+            "-v",
+            help="Show per-rule skip details and progress while scanning.",
+            rich_help_panel="Comportamento",
+        ),
     ] = False,
 ) -> None:
-    """Scan database, files, and/or logs against configured rules and IOCs."""
+    """Scan database, files, and/or logs against configured rules and IOCs.
+
+    At least one module (sql, files, logs) must be enabled. When you point
+    ``--db-uri``/``--files``/``--logs`` at a target without a config file,
+    Vindex enables only that module and skips the others (a quick, targeted scan).
+
+    Examples:
+
+      vindex scan --db-uri sqlite:///target.db
+      vindex scan --files /var/www --dry-run
+      vindex scan --modules files,logs --logs /var/log/nginx/*.log --verbose
+      vindex scan --output html:results/scan.html --yara-engine yara-x
+    """
 
     async def _scan() -> None:
         settings = load_config(config)
@@ -573,16 +758,16 @@ def _decode_fuzzy(text: str, pairs: list[tuple[str, str]]) -> str:
 
 @app.command()
 def ai_decode(
-    mapping: Annotated[str, typer.Option("--mapping", help="SQLite mapping DB")],
-    input: Annotated[str, typer.Option("--input", help="LLM response file (JSON/JSONL/text)")],
+    mapping: Annotated[str, typer.Option("--mapping", help="SQLite mapping DB", callback=_consume_help_value)],
+    input: Annotated[str, typer.Option("--input", help="LLM response file (JSON/JSONL/text)", callback=_consume_help_value)],
     output: Annotated[
-        str | None, typer.Option("--output", help="Decoded output path (default: stdout)")
+        str | None, typer.Option("--output", help="Decoded output path (default: stdout)", callback=_consume_help_value)
     ] = None,
     fuzzy: Annotated[
         bool, typer.Option("--fuzzy/--no-fuzzy", help="Tolerate LLM-mutated tokens")
     ] = True,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json")
+        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
     ] = "text",
 ) -> None:
     """Restore original values in an AI response using a scan's mapping DB."""
@@ -621,9 +806,9 @@ def ai_decode(
 
 @app.command()
 def init_config(
-    out: Annotated[str, typer.Option("--out", "-o", help="Output config path")] = "config.yaml",
+    out: Annotated[str, typer.Option("--out", "-o", help="Output config path", callback=_consume_help_value)] = "config.yaml",
     preset: Annotated[
-        str | None, typer.Option("--preset", help="Preset: minimal, full (default: full)")
+        str | None, typer.Option("--preset", help="Preset: minimal, full (default: full)", callback=_consume_help_value)
     ] = "full",
 ) -> None:
     """Generate a starter configuration file.
@@ -706,17 +891,17 @@ output:
 
 @app.command()
 def test_rules(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
     rules_dir: Annotated[
         str | None,
-        typer.Option("--rules-dir", help="Rules directory to validate (default: config rule dirs)"),
+        typer.Option("--rules-dir", help="Rules directory to validate (default: config rule dirs)", callback=_consume_help_value),
     ] = None,
     types: Annotated[
         str | None,
-        typer.Option("--type", help="Comma-separated rule types: yara, sigma, dsl, python"),
+        typer.Option("--type", help="Comma-separated rule types: yara, sigma, dsl, python", callback=_consume_help_value),
     ] = None,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json")
+        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
     ] = "text",
 ) -> None:
     """Validate rule syntax without scanning.
@@ -824,25 +1009,25 @@ def test_rules(
 @app.command()
 def list_tables(
     db_uri: Annotated[
-        str | None, typer.Option("--db-uri", help="Database URI")
+        str | None, typer.Option("--db-uri", help="Database URI", callback=_consume_help_value)
     ] = None,
     config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)
     ] = None,
     tables: Annotated[
-        str | None, typer.Option("--tables", help="Comma-separated table patterns to include")
+        str | None, typer.Option("--tables", help="Comma-separated table patterns to include", callback=_consume_help_value)
     ] = None,
     exclude_tables: Annotated[
         str | None,
         typer.Option(
-            "--exclude-tables", help="Comma-separated table patterns to exclude"
+            "--exclude-tables", help="Comma-separated table patterns to exclude", callback=_consume_help_value
         )
     ] = None,
     schema: Annotated[
-        str | None, typer.Option("--schema", help="Database schema to inspect")
+        str | None, typer.Option("--schema", help="Database schema to inspect", callback=_consume_help_value)
     ] = None,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json")
+        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
     ] = "text",
 ) -> None:
     """Show tables and columns in a database."""
@@ -918,7 +1103,7 @@ def list_tables(
 @app.command()
 def scenarios(
     config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)
     ] = None,
     check: Annotated[
         bool, typer.Option("--check", help="Validate every scenario query")
@@ -939,7 +1124,7 @@ def scenarios(
         bool, typer.Option("--names-only", help="Output only scenario names (for scripting)")
     ] = False,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json")
+        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
     ] = "text",
 ) -> None:
     """List the read-only SQL correlation scenarios and optionally validate them."""
@@ -1197,7 +1382,7 @@ def _perform_update(
 @app.command()
 def update(
     config: Annotated[
-        str | None, typer.Option("--config", "-c", help="Config file (YAML)")
+        str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)
     ] = None,
     only: Annotated[
         str,
@@ -1313,12 +1498,12 @@ app.add_typer(scan_app, name="scans")
 
 @scan_app.command("list")
 def scans_list(
-    scan_id: Annotated[str | None, typer.Option("--scan-id", help="Filter by scan id")] = None,
+    scan_id: Annotated[str | None, typer.Option("--scan-id", help="Filter by scan id", callback=_consume_help_value)] = None,
     db_path: Annotated[
-        str, typer.Option("--db-path", help="Checkpoint database path")
+        str, typer.Option("--db-path", help="Checkpoint database path", callback=_consume_help_value)
     ] = "~/.cache/vindex/checkpoints.db",
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json")
+        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
     ] = "text",
 ) -> None:
     """List resumable scan checkpoints."""
@@ -1347,9 +1532,9 @@ def scans_list(
 
 @scan_app.command("clear")
 def scans_clear(
-    scan_id: Annotated[str, typer.Option("--scan-id", help="Scan ID to delete checkpoints for")],
+    scan_id: Annotated[str, typer.Option("--scan-id", help="Scan ID to delete checkpoints for", callback=_consume_help_value)],
     db_path: Annotated[
-        str, typer.Option("--db-path", help="Checkpoint database path")
+        str, typer.Option("--db-path", help="Checkpoint database path", callback=_consume_help_value)
     ] = "~/.cache/vindex/checkpoints.db",
 ) -> None:
     """Delete checkpoints for a scan."""
@@ -1367,12 +1552,12 @@ app.add_typer(clean_app, name="clean")
 
 @clean_app.command("list")
 def clean_list(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
     scan_id: Annotated[
-        str | None, typer.Option("--scan-id", help="Filter by scan ID")
+        str | None, typer.Option("--scan-id", help="Filter by scan ID", callback=_consume_help_value)
     ] = None,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json")
+        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
     ] = "text",
 ) -> None:
     """List quarantined items."""
@@ -1405,7 +1590,7 @@ def clean_list(
 
 @clean_app.command("cleanup")
 def clean_cleanup(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
     retention_days: Annotated[
         int | None, typer.Option("--retention-days", help="Days to retain quarantine")
     ] = None,
@@ -1423,13 +1608,13 @@ def clean_cleanup(
 
 @clean_app.command("run")
 def clean_run(
-    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)")] = None,
+    config: Annotated[str | None, typer.Option("--config", "-c", help="Config file (YAML)", callback=_consume_help_value)] = None,
     results: Annotated[
         str | None,
-        typer.Option("--results", "-r", help="Path to scan results JSONL file"),
+        typer.Option("--results", "-r", help="Path to scan results JSONL file", callback=_consume_help_value),
     ] = None,
     scan_id: Annotated[
-        str | None, typer.Option("--scan-id", help="Scan ID to clean (uses latest results)")
+        str | None, typer.Option("--scan-id", help="Scan ID to clean (uses latest results)", callback=_consume_help_value)
     ] = None,
     action: Annotated[
         str,
@@ -1437,6 +1622,7 @@ def clean_run(
             "--action",
             "-a",
             help="Default action for matches: quarantine, delete, restore, ignore",
+            callback=_consume_help_value,
         ),
     ] = "quarantine",
     dry_run: Annotated[
@@ -1449,7 +1635,7 @@ def clean_run(
         bool, typer.Option("--skip-backup", help="Skip DFIR backup (not recommended)")
     ] = False,
     output_format: Annotated[
-        str, typer.Option("--format", help="Output format: text, json")
+        str, typer.Option("--format", help="Output format: text, json", callback=_consume_help_value)
     ] = "text",
 ) -> None:
     """Build and execute a cleanup plan from scan results."""
