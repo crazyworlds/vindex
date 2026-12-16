@@ -225,6 +225,7 @@ def test_scan_persistent_uses_local_paths_when_data_missing(tmp_path, monkeypatc
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
 
     target = tmp_path / "data.txt"
     target.write_text("hello\n")
@@ -261,6 +262,7 @@ def test_scan_persistent_prompts_and_installs_when_confirmed(tmp_path, monkeypat
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
 
     calls = []
 
@@ -302,6 +304,7 @@ def test_scan_persistent_prompt_declined_keeps_local_paths(tmp_path, monkeypatch
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
 
     called = {"n": 0}
 
@@ -334,6 +337,7 @@ def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
 
     settings = VindexSettings()  # persistent_dir default = ~/.local/vindex -> home
     root = persistent_root(settings)
@@ -392,8 +396,9 @@ def test_remap_internal_paths(tmp_path):
     remapped = remap_internal_paths(
         [package_yara, "rules/internal/joomla", "rules/external/yara"], settings
     )
-    assert remapped[0].endswith("/internal/yara")
-    assert remapped[1].endswith("/internal/joomla")
+    norm = lambda s: s.replace("\\", "/")
+    assert norm(remapped[0]).endswith("/internal/yara")
+    assert norm(remapped[1]).endswith("/internal/joomla")
     assert remapped[2] == "rules/external/yara"
 
 

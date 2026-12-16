@@ -75,6 +75,7 @@ def test_load_config_uses_global_config_when_present(tmp_path: Path, monkeypatch
         "scan:\n  batch_size: 42\n", encoding="utf-8"
     )
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
     settings = load_config(None)
     assert settings.scan.batch_size == 42
 
@@ -83,6 +84,7 @@ def test_load_config_defaults_when_global_absent(tmp_path: Path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows
     settings = load_config(None)
     assert settings.scan.batch_size == 10_000
 
