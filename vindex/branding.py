@@ -17,6 +17,7 @@ __all__ = [
     "__version__",
     "display_version",
     "TAGLINE",
+    "PROJECT_URL",
     "ICON_SVG",
     "LOGO_SVG",
     "BRONZE",
@@ -38,6 +39,10 @@ def display_version() -> str:
 # Brand palette (Roman bronze + DFIR cyan).
 BRONZE = "#F59E0B"
 CYAN = "#22D3EE"
+
+# Canonical project home; used in reports and diagnostics so archived output
+# stays self-describing.
+PROJECT_URL = "https://github.com/crazyworlds/vindex"
 
 TAGLINE = "DATABASE · FILES · LOGS // DFIR SCANNER"
 

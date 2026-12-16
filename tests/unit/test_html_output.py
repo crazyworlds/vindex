@@ -32,12 +32,14 @@ def test_self_contained_and_server_rendered(tmp_path):
     # No external resources: fully offline. The inline SVG carries an xmlns
     # namespace URI (not a fetched resource), so check for actual external
     # references (script/link/img src, CSS url(), @import) instead of any
-    # "http" substring.
+    # "http" substring. The only external hrefs allowed are the inert project
+    # links (hero logo + footer); hyperlinks, not fetched resources.
     assert "<script src" not in html
-    assert 'href="http' not in html and "href='http" not in html
     assert 'src="http' not in html and "src='http" not in html
     assert "url(http" not in html
     assert "@import" not in html
+    external_hrefs = re.findall(r'href="(https?://[^"]+)"', html)
+    assert set(external_hrefs) == {"https://github.com/crazyworlds/vindex"}
     # The finding is rendered server-side (readable without JavaScript).
     assert 'class="finding"' in html
     # Branding: header icon mark + inline base64 favicon.
@@ -700,8 +702,12 @@ def test_rule_dropdown_populates_from_rendered_findings(tmp_path):
     # The inline script repopulates the select from data-rule on load.
     assert "ruleFilter.appendChild" in html
     assert "data-rule" in html
-    # No backend dependency: everything is inline.
-    assert 'src="http' not in html and 'href="http' not in html
+    # No backend dependency: everything is inline (the only external hrefs
+    # are the inert project links on the logo and in the footer).
+    assert 'src="http' not in html
+    assert set(re.findall(r'href="(https?://[^"]+)"', html)) <= {
+        "https://github.com/crazyworlds/vindex"
+    }
 
 
 def test_asset_title_separator_is_not_double_escaped(tmp_path):
