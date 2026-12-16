@@ -18,7 +18,7 @@ from rich.console import Console
 from vindex import display_version
 from vindex.branding import print_banner
 from vindex.checkpoint.store import CheckpointStore
-from vindex.config import OutputHandlerConfig, load_config
+from vindex.config import OutputHandlerConfig, _INTERNAL_RULES_ROOT, load_config
 from vindex.core.cleaner import Cleaner
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
@@ -1524,6 +1524,32 @@ def _perform_update(
             f"[bold]IOC indicators loaded:[/bold] {indicators} → "
             f"{settings.update.ioc_dir}"
         )
+
+    # Riepilogo regole interne bundle nel pacchetto (non scaricate, già presenti).
+    try:
+        yara_count = sum(
+            1
+            for p in _INTERNAL_RULES_ROOT.rglob("*")
+            if p.is_file() and p.suffix.lower() in (".yar", ".yara")
+        )
+        sigma_count = sum(
+            1
+            for p in _INTERNAL_RULES_ROOT.rglob("*")
+            if p.is_file() and p.suffix.lower() in (".yml", ".yaml")
+        )
+        python_count = sum(
+            1
+            for p in _INTERNAL_RULES_ROOT.rglob("*")
+            if p.is_file() and p.suffix.lower() == ".py"
+        )
+        console.print(
+            f"[bold]Regole interne bundle[/bold] → {_INTERNAL_RULES_ROOT}"
+        )
+        console.print(
+            f"  YARA: {yara_count}  Sigma: {sigma_count}  Python: {python_count}"
+        )
+    except OSError:
+        pass
 
     if results and failures == len(results):
         console.print("[red]Nothing could be updated.[/red]")

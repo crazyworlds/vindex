@@ -22,8 +22,12 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from rich.console import Console
+
 from vindex.config import SourceConfig, VindexSettings, standard_sources
 from vindex.exceptions import VindexError
+
+_console = Console()
 from vindex.ioc.feeds import (
     FEEDS,
     IOCType,
@@ -133,6 +137,7 @@ class UpdateRunner:
         results: list[UpdateResult] = []
 
         try:
+            _console.print(f"[dim]download rules yara-base da {config.yara_url}[/dim]")
             path = self.rule_updater.update_yara(
                 source_url=config.yara_url, dest_dir=config.yara_dest
             )
@@ -141,6 +146,7 @@ class UpdateRunner:
             results.append(UpdateResult("yara-base", "yara", error=str(exc)))
 
         try:
+            _console.print(f"[dim]download rules sigma-base da {config.sigma_url}[/dim]")
             path = self.rule_updater.update_sigma(
                 source_url=config.sigma_url, dest_dir=config.sigma_dest
             )
@@ -213,6 +219,7 @@ class UpdateRunner:
         )
 
     def _install_rules(self, source: SourceConfig, kind: str) -> UpdateResult:
+        _console.print(f"[dim]download rules {source.name} da {source.url}[/dim]")
         base = Path(self.settings.update.extra_rules_dir) / kind / source.name
         destination = Path(source.dest) if source.dest else base
         # Owned destinations are replaced atomically so a re-update never leaves
@@ -310,6 +317,7 @@ class UpdateRunner:
         return removed
 
     def _install_iocs(self, source: SourceConfig) -> UpdateResult:
+        _console.print(f"[dim]download rules {source.name} da {source.url}[/dim]")
         text = fetch_url_text(source.url, label=source.name)
         parser = source.parser or "auto"
         if parser not in IOC_PARSERS:
@@ -354,6 +362,8 @@ class UpdateRunner:
                     )
                 )
                 continue
+            spec = FEEDS[name]
+            _console.print(f"[dim]download rules {name} da {spec.url}[/dim]")
             try:
                 path, count = update_feed(
                     name, self.settings.update.ioc_dir, auth_key=auth_key
