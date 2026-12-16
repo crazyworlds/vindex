@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from vindex.config import VindexSettings
+from vindex.config import VindexSettings, _INTERNAL_RULES_ROOT
 
-PACK = Path(__file__).resolve().parents[2] / "rules" / "internal" / "db"
+PACK = _INTERNAL_RULES_ROOT / "db"
 
 
 def _rule(name: str):
@@ -106,8 +106,9 @@ def test_script_reference_in_upload_dir_is_flagged():
 
 def test_pack_directory_is_loaded_by_default():
     settings = VindexSettings()
-    assert "rules/internal/db" in settings.rules.sigma_dirs
-    assert "rules/internal/db" in settings.rules.python_dirs
+    expected = str(_INTERNAL_RULES_ROOT / "db")
+    assert expected in settings.rules.sigma_dirs
+    assert expected in settings.rules.python_dirs
 
 
 @pytest.mark.parametrize(

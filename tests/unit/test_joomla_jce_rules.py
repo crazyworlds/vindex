@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
-from pathlib import Path
 
 from vindex.db.base import RowBatch
+from vindex.config import _INTERNAL_RULES_ROOT
 from vindex.models import RuleMatch
 from vindex.rules.sigma_engine import SigmaEngine
 
-RULES_DIR = Path(__file__).resolve().parents[2] / "rules" / "internal" / "joomla"
+RULES_DIR = _INTERNAL_RULES_ROOT / "joomla"
 PYTHON_RULE = RULES_DIR / "jce_profile_php_upload.py"
 SIGMA_RULE = RULES_DIR / "jce_imported_profile.yml"
 

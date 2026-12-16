@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from vindex.config import ScenarioConfig, VindexSettings
+from vindex.config import ScenarioConfig, VindexSettings, _INTERNAL_RULES_ROOT
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
 from vindex.scenarios import ScenarioEngine, ScenarioLoader, resolve_tables, validate_query
 
-PACKS = Path(__file__).resolve().parents[2] / "rules" / "internal" / "scenarios"
+PACKS = _INTERNAL_RULES_ROOT / "scenarios"
 
 
 def _settings(dirs: list[str] | None = None, inline: list[dict] | None = None) -> VindexSettings:

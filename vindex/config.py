@@ -13,6 +13,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ENV_PATTERN = re.compile(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# Root directory of internal rule packs bundled with the package.
+_INTERNAL_RULES_ROOT = Path(__file__).resolve().parent / "data" / "rules" / "internal"
+
 
 def interpolate_env(value: Any) -> Any:
     """Recursively replace ``${ENV:VAR}`` placeholders with environment values.
@@ -124,7 +127,7 @@ class LogsConfig(BaseModel):
     paths: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
     format: str = "auto"  # auto | apache | json | syslog | kv | raw
-    sigma_dirs: list[str] = Field(default_factory=lambda: ["rules/internal/web-logs"])
+    sigma_dirs: list[str] = Field(default_factory=lambda: [str(_INTERNAL_RULES_ROOT / "web-logs")])
     max_line_length: int = 65_536
     ioc_matching: bool = True
     # Reduce noise from failed web requests. Applies only to log matches that
@@ -155,22 +158,22 @@ class LogsConfig(BaseModel):
 # ``scenarios`` are deliberately absent: web-log Sigma rules belong to the log
 # module and scenarios are SQL hunts loaded by their own runner.
 INTERNAL_DB_RULE_DIRS: list[str] = [
-    "rules/internal/db",
-    "rules/internal/generic",
-    "rules/internal/joomla",
-    "rules/internal/wordpress",
-    "rules/internal/drupal",
-    "rules/internal/magento",
-    "rules/internal/moodle",
-    "rules/internal/phpmyadmin",
-    "rules/internal/prestashop",
+    str(_INTERNAL_RULES_ROOT / "db"),
+    str(_INTERNAL_RULES_ROOT / "generic"),
+    str(_INTERNAL_RULES_ROOT / "joomla"),
+    str(_INTERNAL_RULES_ROOT / "wordpress"),
+    str(_INTERNAL_RULES_ROOT / "drupal"),
+    str(_INTERNAL_RULES_ROOT / "magento"),
+    str(_INTERNAL_RULES_ROOT / "moodle"),
+    str(_INTERNAL_RULES_ROOT / "phpmyadmin"),
+    str(_INTERNAL_RULES_ROOT / "prestashop"),
 ]
 
 
 class RulesConfig(BaseModel):
     yara_dirs: list[str] = Field(
         default_factory=lambda: [
-            "rules/internal/yara",
+            str(_INTERNAL_RULES_ROOT / "yara"),
             "rules/external/yara",
             "rules/external/extra/yara",
         ]
@@ -487,7 +490,7 @@ class ScenarioConfig(BaseModel):
 
 class ScenariosConfig(BaseModel):
     enabled: bool = True
-    dirs: list[str] = Field(default_factory=lambda: ["rules/internal/scenarios"])
+    dirs: list[str] = Field(default_factory=lambda: [str(_INTERNAL_RULES_ROOT / "scenarios")])
     inline: list[ScenarioConfig] = Field(default_factory=list)
     limit: int = 500
 

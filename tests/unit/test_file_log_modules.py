@@ -7,10 +7,10 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
-from vindex.config import VindexSettings
+from vindex.config import VindexSettings, _INTERNAL_RULES_ROOT
 from vindex.core.scanner import Scanner
 
-PACKS = Path(__file__).resolve().parents[2] / "rules" / "internal"
+PACKS = _INTERNAL_RULES_ROOT
 
 
 def _settings(tmp_path: Path, **overrides) -> VindexSettings:

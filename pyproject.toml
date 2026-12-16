@@ -72,7 +72,7 @@ include = ["vindex*"]
 exclude = ["tests*", "docs*"]
 
 [tool.setuptools.package-data]
-vindex = ["py.typed"]
+vindex = ["py.typed", "data/rules/internal/**/*"]
 
 [tool.ruff]
 line-length = 100
