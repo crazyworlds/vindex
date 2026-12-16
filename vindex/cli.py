@@ -338,13 +338,14 @@ def scan(
     persistent: Annotated[
         bool,
         typer.Option(
-            "--persistent",
-            help="Modalità persistente: configurazione globale in ~/.config/vindex "
-            "e definizioni (regole/IOC) in ~/.local/vindex. Blocca la scansione "
-            "se i dati mancano o sono obsoleti; propone `vindex update --persistent`.",
+            "--persistent/--no-persistent",
+            help="Usa configurazione globale in ~/.config/vindex e definizioni "
+            "(regole/IOC) in ~/.local/vindex. Se i dati mancano o sono obsoleti "
+            "vengono scaricati automaticamente in ~/.local/vindex prima della "
+            "scansione. Attivo per default; passa --no-persistent per disabilitare.",
             rich_help_panel="Generale",
         ),
-    ] = False,
+    ] = True,
     modules: Annotated[
         str | None,
         typer.Option(
@@ -580,20 +581,34 @@ def scan(
     async def _scan() -> None:
         settings = load_config(config)
         # Modalità persistente: conf globale in ~/.config/vindex e definizioni
-        # (regole/IOC) in ~/.local/vindex. La scansione è bloccata se i dati
-        # persistenti mancano o sono obsoleti; si propone `vindex update
-        # --persistent`.
+        # (regole/IOC) in ~/.local/vindex. Se i dati mancano o sono obsoleti
+        # vengono scaricati automaticamente in ~/.local/vindex prima di
+        # avviare la scansione (passa --no-persistent per disabilitare).
         if persistent:
             status = component_status(settings)
             not_ok = {k: v for k, v in status.items() if v != "ok"}
             if not_ok:
                 parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
                 console.print(
-                    f"[red]Dati persistenti non disponibili: {parts}.[/red] "
-                    f"Esegui `vindex update --persistent` per scaricare le ultime "
-                    f"definizioni, poi rilancia la scansione."
+                    f"[yellow]Dati persistenti non disponibili: {parts}.[/yellow] "
+                    f"Scaricamento automatico in {persistent_root(settings)} ..."
                 )
-                raise typer.Exit(code=1)
+                try:
+                    results = install_persistent(settings, only="all")
+                    failed = [r for r in results if not r.ok]
+                    if failed:
+                        console.print(
+                            f"[red]Scaricamento fallito per: "
+                            f"{', '.join(r.name for r in failed)}[/red]"
+                        )
+                        raise typer.Exit(code=1)
+                except typer.Exit:
+                    raise
+                except Exception as exc:
+                    console.print(
+                        f"[red]Impossibile scaricare le definizioni: {exc}[/red]"
+                    )
+                    raise typer.Exit(code=1)
             root = persistent_root(settings)
             settings.rules.yara_dirs = [str(yara_dir(settings)), *settings.rules.yara_dirs]
             settings.rules.sigma_dirs = [str(sigma_dir(settings)), *settings.rules.sigma_dirs]

@@ -191,7 +191,7 @@ def test_install_persistent_failure_leaves_no_marker(tmp_path, monkeypatch):
     assert installed_at(persistent_root(settings)) is None
 
 
-def test_scan_persistent_blocked_when_data_missing(tmp_path, monkeypatch):
+def test_scan_persistent_downloads_when_data_missing(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
     from vindex.cli import app
@@ -199,17 +199,37 @@ def test_scan_persistent_blocked_when_data_missing(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    # Nessun dato persistente sotto ~/.local/vindex.
 
     target = tmp_path / "data.txt"
     target.write_text("hello\n")
 
+    # Simula un download persistente riuscito prima della scansione.
+    import vindex.cli as _cli
+
+    called = {"flag": False}
+
+    def _fake_install(settings, only="all", auth_key=None):
+        called["flag"] = True
+        root = persistent_root(settings)
+        (root / "rules" / "yara").mkdir(parents=True, exist_ok=True)
+        (root / "rules" / "yara" / "test.yar").write_text(
+            "rule x { condition: true }\n"
+        )
+        (root / "rules" / "sigma").mkdir(parents=True, exist_ok=True)
+        (root / "rules" / "sigma" / "test.yml").write_text("title: x\n")
+        (root / "iocs").mkdir(parents=True, exist_ok=True)
+        (root / "iocs" / "feed.csv").write_text("a;b\n", encoding="utf-8")
+        mark_installed(root)
+        return []
+
+    monkeypatch.setattr(_cli, "install_persistent", _fake_install)
+
     result = CliRunner().invoke(
         app, ["scan", "--persistent", "--dry-run", "--files", str(target)]
     )
-    assert result.exit_code != 0, result.output
-    assert "Dati persistenti non disponibili" in result.output
-    assert "vindex update --persistent" in result.output
+    assert called["flag"], "install_persistent should have been invoked"
+    assert result.exit_code == 0, result.output
+    assert "Modalità persistente" in result.output
 
 
 def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
@@ -245,12 +265,12 @@ def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
     assert "Modalità persistente" in result.output
 
 
-def test_persistent_flag_defaults_to_false():
+def test_persistent_flag_defaults_to_true():
     from vindex.cli import app
 
     command = typer.main.get_command(app).commands["scan"]
     for param in command.params:
         if param.name == "persistent":
-            assert param.default is False
+            assert param.default is True
             return
     raise AssertionError("option persistent not found")
