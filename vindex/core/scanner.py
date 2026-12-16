@@ -216,6 +216,7 @@ class Scanner:
         self.ioc_matcher: IOCMatcher | None = None
         self.checkpoint: CheckpointManager | None = None
         self.output_handlers: list[AbstractOutputHandler] = []
+        self.output_files: list[tuple[str, str]] = []
         self._pseudonymizer: Any = None
         self.progress = ScanProgress(enabled=False)
         # Modules run concurrently; handlers are shared, so writes are
@@ -515,6 +516,14 @@ class Scanner:
                 )
             else:
                 raise VindexError(f"Unknown output handler type: {handler.type}")
+
+        # Remember where file-based reports are written so the CLI can report
+        # the exact output file paths after the scan completes.
+        self.output_files: list[tuple[str, str]] = []
+        for config, handler in zip(handlers, concrete):
+            handler_path = getattr(handler, "path", None)
+            if handler_path is not None:
+                self.output_files.append((config.type, str(handler_path)))
 
         # Initialize concrete handlers before wrapping: the wrapper does not
         # expose ``initialize`` and only the table handler needs it.
