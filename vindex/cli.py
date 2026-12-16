@@ -581,9 +581,11 @@ def scan(
     async def _scan() -> None:
         settings = load_config(config)
         # Modalità persistente: conf globale in ~/.config/vindex e definizioni
-        # (regole/IOC) in ~/.local/vindex. Se i dati mancano o sono obsoleti
-        # vengono scaricati automaticamente in ~/.local/vindex prima di
-        # avviare la scansione (passa --no-persistent per disabilitare).
+        # (regole/IOC) in ~/.local/vindex. Attiva per default.
+        # I persistent dirs vengono aggiunti in testa ai path locali esistenti
+        # (rules/external/...) senza mai sovrascriverli: lo scaricamento delle
+        # definizioni è un'azione esplicita (`vindex update --persistent`),
+        # non un effetto collaterale della scansione.
         if persistent:
             status = component_status(settings)
             not_ok = {k: v for k, v in status.items() if v != "ok"}
@@ -591,28 +593,17 @@ def scan(
                 parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
                 console.print(
                     f"[yellow]Dati persistenti non disponibili: {parts}.[/yellow] "
-                    f"Scaricamento automatico in {persistent_root(settings)} ..."
+                    f"Uso i percorsi locali (rules/external/). Esegui "
+                    f"`vindex update --persistent` per scaricare le definizioni "
+                    f"in ~/.local/vindex."
                 )
-                try:
-                    results = install_persistent(settings, only="all")
-                    failed = [r for r in results if not r.ok]
-                    if failed:
-                        console.print(
-                            f"[red]Scaricamento fallito per: "
-                            f"{', '.join(r.name for r in failed)}[/red]"
-                        )
-                        raise typer.Exit(code=1)
-                except typer.Exit:
-                    raise
-                except Exception as exc:
-                    console.print(
-                        f"[red]Impossibile scaricare le definizioni: {exc}[/red]"
-                    )
-                    raise typer.Exit(code=1)
             root = persistent_root(settings)
-            settings.rules.yara_dirs = [str(yara_dir(settings)), *settings.rules.yara_dirs]
-            settings.rules.sigma_dirs = [str(sigma_dir(settings)), *settings.rules.sigma_dirs]
-            settings.iocs.dirs = [str(ioc_dir(settings)), *settings.iocs.dirs]
+            if yara_dir(settings).exists():
+                settings.rules.yara_dirs = [str(yara_dir(settings)), *settings.rules.yara_dirs]
+            if sigma_dir(settings).exists():
+                settings.rules.sigma_dirs = [str(sigma_dir(settings)), *settings.rules.sigma_dirs]
+            if ioc_dir(settings).exists():
+                settings.iocs.dirs = [str(ioc_dir(settings)), *settings.iocs.dirs]
             console.print(f"[dim]Modalità persistente: {root}[/dim]")
         if ai_report is not None:
             settings.pseudonymization.enabled = ai_report

@@ -95,17 +95,19 @@ vindex update --persistent --only feeds
 
 Then scan. `--persistent` is **on by default**: Vindex checks at startup that
 the install exists and is fresh (younger than `update.freshness_days`, default
-7 days). When it is missing or stale the definitions are **downloaded
-automatically** into `~/.local/vindex` before the scan starts; when it is fresh
-the scanner reads the rules and IOCs straight from `~/.local/vindex` without
-re-downloading:
+7 days). When it is missing or stale Vindex keeps using the local paths
+(`rules/external/...`) and prints a suggestion to run `vindex update
+--persistent`; it never downloads automatically during a scan. When the
+persistent install exists, its directories (`~/.local/vindex/rules/yara`,
+`~/.local/vindex/rules/sigma`, `~/.local/vindex/iocs/`) are added in front of
+the local paths so persistent definitions take precedence without replacing
+the local ones:
 
 ```bash
 vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 ```
 
-To fall back to the non-persistent paths (`rules/external/`, local config),
-pass `--no-persistent`:
+To fall back to the non-persistent paths only, pass `--no-persistent`:
 
 ```bash
 vindex scan --no-persistent --config config.yaml --db-uri "sqlite:///target.db"

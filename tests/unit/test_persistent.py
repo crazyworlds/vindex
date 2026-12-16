@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import re
+
 import pytest
 import typer
 
@@ -191,7 +193,7 @@ def test_install_persistent_failure_leaves_no_marker(tmp_path, monkeypatch):
     assert installed_at(persistent_root(settings)) is None
 
 
-def test_scan_persistent_downloads_when_data_missing(tmp_path, monkeypatch):
+def test_scan_persistent_uses_local_paths_when_data_missing(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
     from vindex.cli import app
@@ -203,23 +205,13 @@ def test_scan_persistent_downloads_when_data_missing(tmp_path, monkeypatch):
     target = tmp_path / "data.txt"
     target.write_text("hello\n")
 
-    # Simula un download persistente riuscito prima della scansione.
+    # install_persistent non deve mai essere invocato durante lo scan.
     import vindex.cli as _cli
 
     called = {"flag": False}
 
     def _fake_install(settings, only="all", auth_key=None):
         called["flag"] = True
-        root = persistent_root(settings)
-        (root / "rules" / "yara").mkdir(parents=True, exist_ok=True)
-        (root / "rules" / "yara" / "test.yar").write_text(
-            "rule x { condition: true }\n"
-        )
-        (root / "rules" / "sigma").mkdir(parents=True, exist_ok=True)
-        (root / "rules" / "sigma" / "test.yml").write_text("title: x\n")
-        (root / "iocs").mkdir(parents=True, exist_ok=True)
-        (root / "iocs" / "feed.csv").write_text("a;b\n", encoding="utf-8")
-        mark_installed(root)
         return []
 
     monkeypatch.setattr(_cli, "install_persistent", _fake_install)
@@ -227,9 +219,12 @@ def test_scan_persistent_downloads_when_data_missing(tmp_path, monkeypatch):
     result = CliRunner().invoke(
         app, ["scan", "--persistent", "--dry-run", "--files", str(target)]
     )
-    assert called["flag"], "install_persistent should have been invoked"
+    output = re.sub(r"\s+", "", result.output)
+    assert not called["flag"], "install_persistent must not be invoked by scan"
     assert result.exit_code == 0, result.output
-    assert "Modalità persistente" in result.output
+    assert "Datipersistentinondisponibili" in output
+    assert "update--persistent" in output
+    assert "Modalitàpersistente" in output
 
 
 def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
