@@ -396,7 +396,9 @@ def test_remap_internal_paths(tmp_path):
     remapped = remap_internal_paths(
         [package_yara, "rules/internal/joomla", "rules/external/yara"], settings
     )
-    norm = lambda s: s.replace("\\", "/")
+    def norm(s: str) -> str:
+        return s.replace("\\", "/")
+
     assert norm(remapped[0]).endswith("/internal/yara")
     assert norm(remapped[1]).endswith("/internal/joomla")
     assert remapped[2] == "rules/external/yara"

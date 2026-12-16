@@ -73,18 +73,18 @@ def remap_internal_paths(paths: list[str], settings: VindexSettings) -> list[str
     target = internal_dir(settings)
     if not target.is_dir():
         return list(paths)
-    root = str(INTERNAL_RULES_ROOT)
+    root = str(INTERNAL_RULES_ROOT).replace("\\", "/")
     out: list[str] = []
     for path in paths:
-        sp = str(path)
-        if sp.startswith(root):
+        sp = str(path).replace("\\", "/")
+        if sp == root or sp.startswith(root + "/"):
             rel = sp[len(root):].lstrip("/")
             out.append(str(target / rel) if rel else str(target))
         elif sp == "rules/internal" or sp.startswith("rules/internal/"):
             rel = sp[len("rules/internal"):].lstrip("/")
             out.append(str(target / rel) if rel else str(target))
         else:
-            out.append(sp)
+            out.append(str(path))
     return out
 
 
