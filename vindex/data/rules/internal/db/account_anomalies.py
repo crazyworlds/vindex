@@ -82,14 +82,22 @@ def _findings(row: dict[str, Any]) -> list[dict[str, str]]:
         elif PERSONAL.search(domain):
             # Journalists and external contributors legitimately use personal
             # mailboxes: informational unless combined with another signal.
-            found.append({"kind": "personal_mailbox_on_account", "severity": "LOW", "value": domain})
+            found.append({
+                "kind": "personal_mailbox_on_account",
+                "severity": "LOW",
+                "value": domain,
+            })
 
     # A login that only looks like an admin name is an impersonation attempt.
     for value in (login, display):
         if not value:
             continue
         if INVISIBLE.search(value):
-            found.append({"kind": "invisible_characters_in_name", "severity": "HIGH", "value": value})
+            found.append({
+                "kind": "invisible_characters_in_name",
+                "severity": "HIGH",
+                "value": value,
+            })
         scripts = set()
         if any(ch in _CYRILLIC for ch in value.lower()):
             scripts.add("cyrillic")

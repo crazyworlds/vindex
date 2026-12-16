@@ -520,7 +520,7 @@ class Scanner:
         # Remember where file-based reports are written so the CLI can report
         # the exact output file paths after the scan completes.
         self.output_files: list[tuple[str, str]] = []
-        for config, handler in zip(handlers, concrete):
+        for config, handler in zip(handlers, concrete, strict=True):
             handler_path = getattr(handler, "path", None)
             if handler_path is not None:
                 self.output_files.append((config.type, str(handler_path)))

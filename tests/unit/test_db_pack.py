@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import base64
 import importlib.util
-from pathlib import Path
 
 import pytest
 
-from vindex.config import VindexSettings, _INTERNAL_RULES_ROOT
+from vindex.config import _INTERNAL_RULES_ROOT, VindexSettings
 
 PACK = _INTERNAL_RULES_ROOT / "db"
 

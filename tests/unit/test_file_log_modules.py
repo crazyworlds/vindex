@@ -7,7 +7,7 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
-from vindex.config import VindexSettings, _INTERNAL_RULES_ROOT
+from vindex.config import _INTERNAL_RULES_ROOT, VindexSettings
 from vindex.core.scanner import Scanner
 
 PACKS = _INTERNAL_RULES_ROOT

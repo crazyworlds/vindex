@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from vindex.config import ScenarioConfig, VindexSettings, _INTERNAL_RULES_ROOT
+from vindex.config import _INTERNAL_RULES_ROOT, ScenarioConfig, VindexSettings
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
 from vindex.scenarios import ScenarioEngine, ScenarioLoader, resolve_tables, validate_query

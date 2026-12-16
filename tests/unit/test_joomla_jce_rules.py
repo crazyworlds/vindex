@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 
-from vindex.db.base import RowBatch
 from vindex.config import _INTERNAL_RULES_ROOT
+from vindex.db.base import RowBatch
 from vindex.models import RuleMatch
 from vindex.rules.sigma_engine import SigmaEngine
 

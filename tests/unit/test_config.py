@@ -146,7 +146,7 @@ def test_effective_max_workers_explicit_wins(monkeypatch):
 def test_default_db_rule_dirs_include_internal_cms_packs():
     """Internal CMS Sigma/Python packs must run on database rows by default."""
 
-    from vindex.config import VindexSettings, _INTERNAL_RULES_ROOT
+    from vindex.config import _INTERNAL_RULES_ROOT, VindexSettings
 
     rules = VindexSettings().rules
     expected_subdirs = ("joomla", "wordpress", "generic")
@@ -155,7 +155,10 @@ def test_default_db_rule_dirs_include_internal_cms_packs():
         assert expected in rules.sigma_dirs, f"{expected} not in sigma_dirs"
         assert expected in rules.python_dirs, f"{expected} not in python_dirs"
     # Internal CMS pack paths are absolute and under the package data root.
-    internal_subdirs = ("db", "generic", "joomla", "wordpress", "drupal", "magento", "moodle", "phpmyadmin", "prestashop")
+    internal_subdirs = (
+        "db", "generic", "joomla", "wordpress", "drupal",
+        "magento", "moodle", "phpmyadmin", "prestashop",
+    )
     for d in rules.sigma_dirs + rules.python_dirs:
         if any(sd in d for sd in internal_subdirs):
             assert d.startswith(str(_INTERNAL_RULES_ROOT)), d

@@ -26,8 +26,6 @@ from rich.console import Console
 
 from vindex.config import SourceConfig, VindexSettings, standard_sources
 from vindex.exceptions import VindexError
-
-_console = Console()
 from vindex.ioc.feeds import (
     FEEDS,
     IOCType,
@@ -38,6 +36,8 @@ from vindex.ioc.feeds import (
 )
 from vindex.ioc.loader import IOCLoader
 from vindex.rules.updater import RuleUpdater
+
+_console = Console()
 
 RULE_PATTERNS = {
     "sigma": ("**/*.yml", "**/*.yaml"),
