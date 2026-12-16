@@ -3,6 +3,12 @@
 Configuration is loaded from a YAML file, with environment variable
 interpolation (`${ENV:VAR}`) and CLI overrides.
 
+## Config file location
+
+When no `--config` / `-c` is given, Vindex looks for the global configuration
+file at `~/.config/vindex/config.yaml`. When it is absent, built-in defaults
+are used. Pass an explicit path with `--config` to override.
+
 ## Full reference
 
 ```yaml
@@ -303,6 +309,14 @@ update:
   # ESET YARA, Citizen Lab YARA, bartblaze YARA, Blocklist Project ransomware,
   # Tor exit nodes, mthcht awesome-lists) is installed unless disabled.
   standard_sources: true
+  # Persistent install directory for rules and IOCs (~/.local/vindex by
+  # default). `vindex update --persistent` installs the official YARA/Sigma
+  # rule sets and the IOC feeds here so `vindex scan --persistent` picks them
+  # up without re-downloading on every run.
+  persistent_dir: ~/.local/vindex
+  # Propose a re-download at scan startup when the persistent install is older
+  # than this many days (default: 7, one week).
+  freshness_days: 7
   # User sources are appended; a same-name entry overrides the standard one.
   sources:
     - name: signature-base

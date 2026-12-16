@@ -79,6 +79,38 @@ nothing.
 vindex update            # = --only all: base archives + extra sources + IOC feeds
 ```
 
+## Persistent install (`~/.local/vindex`)
+
+Re-downloading the rule sets on every scan is slow. Install them once into a
+persistent user directory (`~/.local/vindex` by default) and reuse them:
+
+```bash
+# Install official YARA/Sigma rules and IOC feeds into ~/.local/vindex
+vindex update --persistent
+
+# Limit scope: only base rules, or only IOC feeds
+vindex update --persistent --only base
+vindex update --persistent --only feeds
+```
+
+Then scan with `--persistent`. Vindex checks at startup that the install exists
+and is fresh (younger than `update.freshness_days`, default 7 days). When it
+is missing or stale the scan is **blocked** and you are told to run
+`vindex update --persistent`; when it is fresh the scanner reads the rules and
+IOCs straight from `~/.local/vindex` without re-downloading:
+
+```bash
+vindex scan --persistent --config config.yaml --db-uri "sqlite:///target.db"
+```
+
+The persistent directories are:
+- `~/.local/vindex/rules/yara` — official YARA rule set
+- `~/.local/vindex/rules/sigma` — official Sigma rule set
+- `~/.local/vindex/iocs/` — one CSV per IOC feed
+
+Configure them under `update.persistent_dir` and `update.freshness_days` (see
+`docs/configuration.md`).
+
 ## Quick scans (no config file needed)
 
 For a fast look you can scan a single target straight from the command line.
