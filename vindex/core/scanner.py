@@ -474,10 +474,11 @@ class Scanner:
         if not handlers:
             # Defaults: a compact HTML summary plus complete JSONL and CSV
             # streams so every finding is always available for review/import.
+            output_dir = Path(self.settings.output.output_dir).expanduser()
             handlers = [
-                OutputHandlerConfig(type="html", path=f"results/scan_{timestamp}.html"),
-                OutputHandlerConfig(type="jsonl", path=f"results/scan_{timestamp}.jsonl"),
-                OutputHandlerConfig(type="csv", path=f"results/scan_{timestamp}.csv"),
+                OutputHandlerConfig(type="html", path=str(output_dir / f"scan_{timestamp}.html")),
+                OutputHandlerConfig(type="jsonl", path=str(output_dir / f"scan_{timestamp}.jsonl")),
+                OutputHandlerConfig(type="csv", path=str(output_dir / f"scan_{timestamp}.csv")),
             ]
 
         concrete: list[AbstractOutputHandler] = []

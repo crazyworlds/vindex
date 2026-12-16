@@ -735,6 +735,11 @@ def scan(
             f"\n[bold green]Scan complete[/bold green]: "
             f"{total_rows:,} item(s) scanned, {total_matches:,} match(es)"
         )
+        results_dir = Path(settings.output.output_dir).expanduser()
+        if results_dir.exists() or total_matches:
+            console.print(
+                f"[dim]Results: {results_dir}[/dim]"
+            )
 
         severity: dict[str, int] = {}
         sources = {"database": 0, "files": 0, "logs": 0, "scenarios": 0}

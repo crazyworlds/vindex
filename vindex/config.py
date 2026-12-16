@@ -240,6 +240,10 @@ class OutputHandlerConfig(BaseModel):
 
 
 class OutputConfig(BaseModel):
+    # Default directory for report files when no output handler path is
+    # given. Expanded with ``~`` (user home) at setup time. Handlers that are
+    # configured with an explicit path are unaffected.
+    output_dir: str = "~/.local/vindex/results"
     handlers: list[OutputHandlerConfig] = Field(default_factory=list)
 
 
