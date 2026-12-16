@@ -310,9 +310,10 @@ update:
   # Tor exit nodes, mthcht awesome-lists) is installed unless disabled.
   standard_sources: true
   # Persistent install directory for rules and IOCs (~/.local/vindex by
-  # default). `vindex update --persistent` installs the official YARA/Sigma
-  # rule sets and the IOC feeds here so `vindex scan --persistent` picks them
-  # up without re-downloading on every run.
+  # default). `vindex update` installs the official YARA/Sigma rule sets, the
+  # extra sources, the IOC feeds and the bundled internal rule packs here by
+  # default (`--no-persistent` restores the legacy repo-local behavior), so
+  # `vindex scan` picks them up without re-downloading on every run.
   persistent_dir: ~/.local/vindex
   # Propose a re-download at scan startup when the persistent install is older
   # than this many days (default: 7, one week).

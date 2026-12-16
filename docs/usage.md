@@ -82,24 +82,30 @@ vindex update            # = --only all: base archives + extra sources + IOC fee
 ## Persistent install (`~/.local/vindex`)
 
 Re-downloading the rule sets on every scan is slow. Install them once into a
-persistent user directory (`~/.local/vindex` by default) and reuse them:
+persistent user directory (`~/.local/vindex` by default) and reuse them.
+`vindex update` installs into the persistent directory **by default**:
 
 ```bash
-# Install official YARA/Sigma rules and IOC feeds into ~/.local/vindex
-vindex update --persistent
+# Install everything into ~/.local/vindex (base + sources + IOC feeds)
+vindex update
 
 # Limit scope: only base rules, or only IOC feeds
-vindex update --persistent --only base
-vindex update --persistent --only feeds
+vindex update --only base
+vindex update --only feeds
 ```
+
+Use `--no-persistent` to write into the repository's `rules/external/…`
+directories instead (the old default).
 
 Then scan. `--persistent` is **on by default**: Vindex checks at startup that
 the install exists and is fresh (younger than `update.freshness_days`, default
-7 days). When it is missing or stale Vindex keeps using the local paths
-(`rules/external/...`) and prints a suggestion to run `vindex update
---persistent`; it never downloads automatically during a scan. When the
-persistent install exists, its directories (`~/.local/vindex/rules/yara`,
-`~/.local/vindex/rules/sigma`, `~/.local/vindex/iocs/`) are added in front of
+7 days). When it is missing or stale and the terminal is interactive, Vindex
+asks whether to download everything now (a full persistent install); if you
+decline — or the run is not interactive — it keeps using the local paths and
+prints a suggestion to run `vindex update`. When the persistent install exists,
+its directories (`~/.local/vindex/rules/yara`, `~/.local/vindex/rules/sigma`,
+`~/.local/vindex/rules/extra/…`, `~/.local/vindex/iocs/`,
+`~/.local/vindex/internal` for the bundled internal rules) are added in front of
 the local paths so persistent definitions take precedence without replacing
 the local ones:
 
@@ -116,7 +122,9 @@ vindex scan --no-persistent --config config.yaml --db-uri "sqlite:///target.db"
 The persistent directories are:
 - `~/.local/vindex/rules/yara` — official YARA rule set
 - `~/.local/vindex/rules/sigma` — official Sigma rule set
+- `~/.local/vindex/rules/extra/{yara,sigma}/<source>` — extra repositories (signature-base, Trellix, …)
 - `~/.local/vindex/iocs/` — one CSV per IOC feed
+- `~/.local/vindex/internal/` — the internal rule packs bundled with Vindex, copied there on every `vindex update`
 
 Configure them under `update.persistent_dir` and `update.freshness_days` (see
 `docs/configuration.md`).

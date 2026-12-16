@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import re
-
-import pytest
 import typer
 
 from vindex.config import VindexSettings
 from vindex.persistent import (
     MARKER_FILE,
     component_status,
-    ioc_dir,
+    install_internal,
     install_persistent,
     installed_at,
+    ioc_dir,
     is_fresh,
     mark_installed,
     persistent_root,
+    remap_internal_paths,
     sigma_dir,
     yara_dir,
 )
@@ -71,7 +71,12 @@ def test_persistent_subdirs(tmp_path):
 def test_component_status_all_missing_when_absent(tmp_path):
     settings = _settings(tmp_path, persistent_dir=tmp_path / "vindex")
     status = component_status(settings)
-    assert status == {"yara": "missing", "sigma": "missing", "iocs": "missing"}
+    assert status == {
+        "yara": "missing",
+        "sigma": "missing",
+        "iocs": "missing",
+        "internal": "missing",
+    }
 
 
 def test_component_status_missing_when_no_content(tmp_path):
@@ -92,9 +97,17 @@ def test_component_status_ok_when_fresh(tmp_path, monkeypatch):
     (sigma_dir(settings) / "test.yml").write_text("title: x\n")
     ioc_dir(settings).mkdir(parents=True, exist_ok=True)
     (ioc_dir(settings) / "feed.csv").write_text("a;b\n", encoding="utf-8")
+    internal = root / "internal"
+    internal.mkdir(parents=True, exist_ok=True)
+    (internal / "rule.yar").write_text("rule y { condition: true }\n")
 
     status = component_status(settings)
-    assert status == {"yara": "ok", "sigma": "ok", "iocs": "ok"}
+    assert status == {
+        "yara": "ok",
+        "sigma": "ok",
+        "iocs": "ok",
+        "internal": "ok",
+    }
 
 
 def test_component_status_stale_when_marker_old(tmp_path):
@@ -111,6 +124,7 @@ def test_component_status_stale_when_marker_old(tmp_path):
     assert status["yara"] == "stale"
     assert status["sigma"] == "missing"  # no sigma content
     assert status["iocs"] == "missing"
+    assert status["internal"] == "missing"
 
 
 def test_installed_at_roundtrip(tmp_path):
@@ -138,12 +152,14 @@ def test_install_persistent_base_and_feeds(tmp_path, monkeypatch):
     settings = _settings(tmp_path, persistent_dir=tmp_path / "vindex")
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_yara", _fake_yara)
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_sigma", _fake_sigma)
-    monkeypatch.setattr("vindex.ioc.feeds.update_feed", _fake_update_feed)
+    monkeypatch.setattr("vindex.updater.update_feed", _fake_update_feed)
 
     results = install_persistent(settings, only="all")
 
-    # Feeds list is empty, so only yara + sigma are installed.
-    assert len(results) == 2
+    # Feeds list is empty and standard sources are disabled, so only
+    # yara + sigma + the bundled internal rules are installed.
+    names = [r.name for r in results]
+    assert names == ["yara-base", "sigma-base", "internal"]
     yara_result = results[0]
     sigma_result = results[1]
     assert yara_result.ok
@@ -152,6 +168,13 @@ def test_install_persistent_base_and_feeds(tmp_path, monkeypatch):
     assert sigma_result.path == sigma_dir(settings)
     assert (yara_dir(settings) / "test.yar").exists()
     assert (sigma_dir(settings) / "test.yml").exists()
+
+    # Internal bundle is copied into the persistent root.
+    internal = persistent_root(settings) / "internal"
+    assert internal.is_dir()
+    assert any(internal.rglob("*.yar"))
+    assert results[2].ok
+    assert results[2].count > 0
 
     # Marker written only on full success.
     stamp = installed_at(persistent_root(settings))
@@ -165,14 +188,14 @@ def test_install_persistent_feeds_only(tmp_path, monkeypatch):
     settings.update.feeds = ["feodo"]
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_yara", _fake_yara)
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_sigma", _fake_sigma)
-    monkeypatch.setattr("vindex.persistent.update_feed", _fake_update_feed)
+    monkeypatch.setattr("vindex.updater.update_feed", _fake_update_feed)
 
     results = install_persistent(settings, only="feeds")
 
-    assert len(results) == 1
-    assert results[0].ok
     assert results[0].name == "feodo"
+    assert results[0].ok
     assert (ioc_dir(settings) / "feodo.csv").exists()
+    assert any(r.name == "internal" and r.ok for r in results)
     assert installed_at(persistent_root(settings)) is not None
 
 
@@ -187,9 +210,10 @@ def test_install_persistent_failure_leaves_no_marker(tmp_path, monkeypatch):
 
     results = install_persistent(settings, only="base")
 
-    assert len(results) == 2
-    assert not results[0].ok
-    assert results[1].ok
+    by_name = {r.name: r for r in results}
+    assert not by_name["yara-base"].ok
+    assert by_name["sigma-base"].ok
+    assert by_name["internal"].ok
     assert installed_at(persistent_root(settings)) is None
 
 
@@ -215,6 +239,7 @@ def test_scan_persistent_uses_local_paths_when_data_missing(tmp_path, monkeypatc
         return []
 
     monkeypatch.setattr(_cli, "install_persistent", _fake_install)
+    monkeypatch.setattr(_cli, "_interactive_terminal", lambda: False)
 
     result = CliRunner().invoke(
         app, ["scan", "--persistent", "--dry-run", "--files", str(target)]
@@ -223,8 +248,80 @@ def test_scan_persistent_uses_local_paths_when_data_missing(tmp_path, monkeypatc
     assert not called["flag"], "install_persistent must not be invoked by scan"
     assert result.exit_code == 0, result.output
     assert "Datipersistentinondisponibili" in output
-    assert "update--persistent" in output
+    assert "vindexupdate" in output
     assert "Modalitàpersistente" in output
+
+
+def test_scan_persistent_prompts_and_installs_when_confirmed(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    import vindex.cli as _cli
+    from vindex.cli import app
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    calls = []
+
+    def _fake_install(settings, only="all", auth_key=None):
+        calls.append(only)
+        root = persistent_root(settings)
+        (root / "rules" / "yara").mkdir(parents=True, exist_ok=True)
+        (root / "rules" / "yara" / "test.yar").write_text("rule x { condition: true }\n")
+        (root / "rules" / "sigma").mkdir(parents=True, exist_ok=True)
+        (root / "rules" / "sigma" / "test.yml").write_text("title: x\n")
+        (root / "iocs").mkdir(parents=True, exist_ok=True)
+        (root / "iocs" / "feed.csv").write_text("a;b\n", encoding="utf-8")
+        (root / "internal").mkdir(parents=True, exist_ok=True)
+        (root / "internal" / "rule.yar").write_text("rule y { condition: true }\n")
+        mark_installed(root)
+        return []
+
+    monkeypatch.setattr(_cli, "install_persistent", _fake_install)
+    monkeypatch.setattr(_cli, "_interactive_terminal", lambda: True)
+    monkeypatch.setattr(_cli.typer, "confirm", lambda *a, **k: True)
+
+    target = tmp_path / "data.txt"
+    target.write_text("hello\n")
+
+    result = CliRunner().invoke(
+        app, ["scan", "--persistent", "--dry-run", "--files", str(target)]
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == ["all"]
+    assert "Download delle regole" in result.output
+
+
+def test_scan_persistent_prompt_declined_keeps_local_paths(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    import vindex.cli as _cli
+    from vindex.cli import app
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    called = {"n": 0}
+
+    def _fake_install(settings, only="all", auth_key=None):
+        called["n"] += 1
+        return []
+
+    monkeypatch.setattr(_cli, "install_persistent", _fake_install)
+    monkeypatch.setattr(_cli, "_interactive_terminal", lambda: True)
+    monkeypatch.setattr(_cli.typer, "confirm", lambda *a, **k: False)
+
+    target = tmp_path / "data.txt"
+    target.write_text("hello\n")
+
+    result = CliRunner().invoke(
+        app, ["scan", "--persistent", "--dry-run", "--files", str(target)]
+    )
+    assert result.exit_code == 0, result.output
+    assert called["n"] == 0
+    assert "Dati persistenti non disponibili" in result.output
 
 
 def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
@@ -264,6 +361,46 @@ def test_persistent_flag_defaults_to_true():
     from vindex.cli import app
 
     command = typer.main.get_command(app).commands["scan"]
+    for param in command.params:
+        if param.name == "persistent":
+            assert param.default is True
+            return
+    raise AssertionError("option persistent not found")
+
+
+def test_install_internal_copies_bundle(tmp_path):
+    settings = _settings(tmp_path, persistent_dir=tmp_path / "vindex")
+    result = install_internal(settings)
+    assert result.ok
+    internal = persistent_root(settings) / "internal"
+    assert internal.is_dir()
+    assert any(internal.rglob("*.yar"))
+    assert result.count > 0
+    # Marker is only written by full installs, not by internal copy alone.
+    assert installed_at(persistent_root(settings)) is None
+
+
+def test_remap_internal_paths(tmp_path):
+    from vindex.config import INTERNAL_RULES_ROOT
+
+    settings = _settings(tmp_path, persistent_dir=tmp_path / "vindex")
+    # Without the persistent internal dir, paths are left untouched.
+    package_yara = str(INTERNAL_RULES_ROOT / "yara")
+    assert remap_internal_paths([package_yara], settings) == [package_yara]
+
+    install_internal(settings)
+    remapped = remap_internal_paths(
+        [package_yara, "rules/internal/joomla", "rules/external/yara"], settings
+    )
+    assert remapped[0].endswith("/internal/yara")
+    assert remapped[1].endswith("/internal/joomla")
+    assert remapped[2] == "rules/external/yara"
+
+
+def test_update_persistent_flag_defaults_to_true():
+    from vindex.cli import app
+
+    command = typer.main.get_command(app).commands["update"]
     for param in command.params:
         if param.name == "persistent":
             assert param.default is True

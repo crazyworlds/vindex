@@ -18,27 +18,30 @@ from rich.console import Console
 from vindex import display_version
 from vindex.branding import print_banner
 from vindex.checkpoint.store import CheckpointStore
-from vindex.config import OutputHandlerConfig, _INTERNAL_RULES_ROOT, load_config
+from vindex.config import _INTERNAL_RULES_ROOT, OutputHandlerConfig, load_config
 from vindex.core.cleaner import Cleaner
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
 from vindex.ioc.feeds import FEEDS
 from vindex.models import RuleMatch, ScanResult
+from vindex.persistent import (
+    component_status,
+    extra_dir,
+    install_persistent,
+    internal_dir,
+    ioc_dir,
+    persistent_root,
+    remap_internal_paths,
+    sigma_dir,
+    yara_dir,
+)
 from vindex.rules import create_yara_engine
 from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
 from vindex.scenarios import ScenarioLoader, validate_query
 from vindex.updater import UpdateRunner
-from vindex.persistent import (
-    component_status,
-    ioc_dir,
-    install_persistent,
-    persistent_root,
-    sigma_dir,
-    yara_dir,
-)
 
 # Cap the rendered width so help text and panels wrap at a readable column
 # instead of stretching across ultra-wide TTYs.
@@ -322,6 +325,15 @@ def upgrade(
     )
 
 
+def _interactive_terminal() -> bool:
+    """True when stdin/stdout are attached to a real terminal."""
+
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except Exception:
+        return False
+
+
 @app.command(help="Scan database, files, and/or logs against configured rules and IOCs.")
 def scan(
     # --- General -----------------------------------------------------------
@@ -340,9 +352,9 @@ def scan(
         typer.Option(
             "--persistent/--no-persistent",
             help="Usa configurazione globale in ~/.config/vindex e definizioni "
-            "(regole/IOC) in ~/.local/vindex. Se i dati mancano o sono obsoleti "
-            "vengono scaricati automaticamente in ~/.local/vindex prima della "
-            "scansione. Attivo per default; passa --no-persistent per disabilitare.",
+            "(regole/IOC) in ~/.local/vindex. Se mancano o sono obsolete, al "
+            "primo avvio chiede di scaricarle (installazione completa e "
+            "persistente). Attivo per default; passa --no-persistent per disabilitare.",
             rich_help_panel="Generale",
         ),
     ] = True,
@@ -583,27 +595,77 @@ def scan(
         # Modalità persistente: conf globale in ~/.config/vindex e definizioni
         # (regole/IOC) in ~/.local/vindex. Attiva per default.
         # I persistent dirs vengono aggiunti in testa ai path locali esistenti
-        # (rules/external/...) senza mai sovrascriverli: lo scaricamento delle
-        # definizioni è un'azione esplicita (`vindex update --persistent`),
-        # non un effetto collaterale della scansione.
+        # (rules/external/...) senza mai sovrascriverli. Se le definizioni
+        # mancano o sono obsolete, su terminale interattivo viene chiesto di
+        # scaricarle prima della scansione; altrimenti si prosegue con un
+        # avviso e i percorsi locali.
         if persistent:
+            root = persistent_root(settings)
             status = component_status(settings)
             not_ok = {k: v for k, v in status.items() if v != "ok"}
+            if not_ok and _interactive_terminal():
+                parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
+                if typer.confirm(
+                    f"Dati persistenti non disponibili: {parts}. "
+                    f"Scaricarli ora in {root} (installazione completa)?",
+                    default=True,
+                ):
+                    console.print("[bold]Download delle regole in corso...[/]")
+                    results = install_persistent(settings, only="all")
+                    for result in results:
+                        if result.ok:
+                            console.print(
+                                f"[green]OK[/] {result.name} ({result.count})"
+                            )
+                        else:
+                            console.print(
+                                f"[red]ERR[/] {result.name}: {result.error}"
+                            )
+                    status = component_status(settings)
+                    not_ok = {k: v for k, v in status.items() if v != "ok"}
+                    if not_ok:
+                        parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
+                        console.print(
+                            f"[yellow]Ancora non disponibili dopo il download: {parts}[/yellow]"
+                        )
             if not_ok:
                 parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
                 console.print(
                     f"[yellow]Dati persistenti non disponibili: {parts}.[/yellow] "
                     f"Uso i percorsi locali (rules/external/). Esegui "
-                    f"`vindex update --persistent` per scaricare le definizioni "
-                    f"in ~/.local/vindex."
+                    f"`vindex update` per scaricare le definizioni "
+                    f"in {root}."
                 )
-            root = persistent_root(settings)
             if yara_dir(settings).exists():
                 settings.rules.yara_dirs = [str(yara_dir(settings)), *settings.rules.yara_dirs]
+            extra_yara = extra_dir(settings) / "yara"
+            if extra_yara.exists():
+                settings.rules.yara_dirs = [str(extra_yara), *settings.rules.yara_dirs]
             if sigma_dir(settings).exists():
                 settings.rules.sigma_dirs = [str(sigma_dir(settings)), *settings.rules.sigma_dirs]
+            extra_sigma = extra_dir(settings) / "sigma"
+            if extra_sigma.exists():
+                settings.rules.sigma_dirs = [str(extra_sigma), *settings.rules.sigma_dirs]
             if ioc_dir(settings).exists():
                 settings.iocs.dirs = [str(ioc_dir(settings)), *settings.iocs.dirs]
+            if internal_dir(settings).is_dir():
+                # Point every path that falls back to the package-bundled
+                # internal rules at the persistent copy instead, so the tool
+                # works even if the package (or the source repo) disappears.
+                settings.rules.yara_dirs = remap_internal_paths(settings.rules.yara_dirs, settings)
+                settings.rules.yara_db_dirs = remap_internal_paths(
+                    settings.rules.yara_db_dirs, settings
+                )
+                settings.rules.sigma_dirs = remap_internal_paths(
+                    settings.rules.sigma_dirs, settings
+                )
+                settings.rules.python_dirs = remap_internal_paths(
+                    settings.rules.python_dirs, settings
+                )
+                settings.scenarios.dirs = remap_internal_paths(settings.scenarios.dirs, settings)
+                settings.logs.sigma_dirs = remap_internal_paths(
+                    settings.logs.sigma_dirs, settings
+                )
             console.print(f"[dim]Modalità persistente: {root}[/dim]")
         if ai_report is not None:
             settings.pseudonymization.enabled = ai_report
@@ -1646,12 +1708,19 @@ def update(
     persistent: Annotated[
         bool,
         typer.Option(
-            "--persistent",
-            help="Installa regole e IOC nella directory persistente (~/.local/vindex) invece che nelle directory relative.",
+            "--persistent/--no-persistent",
+            help="Installa regole e IOC nella directory persistente (~/.local/vindex) "
+            "invece che nelle directory del repository (rules/external). "
+            "Attivo per default; usa --no-persistent per il comportamento legacy.",
         ),
-    ] = False,
+    ] = True,
 ) -> None:
     """Update base rule sets (YARA/Sigma), extra repositories and IOC feeds in one run.
+
+    Installs into the persistent directory (~/.local/vindex) by default so a
+    scan works from any directory and survives removal of the git checkout.
+    Use --no-persistent for the legacy behavior (targeting the ``rules/external``
+    directories of the current repository).
 
     Use ``--only`` to limit the scope:
     - base: official YARA and Sigma rule sets

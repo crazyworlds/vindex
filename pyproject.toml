@@ -74,6 +74,10 @@ exclude = ["tests*", "docs*"]
 [tool.setuptools.package-data]
 vindex = ["py.typed", "data/rules/internal/**/*"]
 
+[tool.setuptools.exclude-package-data]
+# Never ship bytecode caches inside the wheel/sdist.
+vindex = ["**/__pycache__/**", "*.pyc", "*.pyo"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

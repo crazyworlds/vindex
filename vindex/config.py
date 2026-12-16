@@ -15,6 +15,8 @@ _ENV_PATTERN = re.compile(r"\$\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # Root directory of internal rule packs bundled with the package.
 _INTERNAL_RULES_ROOT = Path(__file__).resolve().parent / "data" / "rules" / "internal"
+# Public alias used by the persistent installer/remapper.
+INTERNAL_RULES_ROOT = _INTERNAL_RULES_ROOT
 
 
 def interpolate_env(value: Any) -> Any:
