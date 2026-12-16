@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import re
 import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Annotated
@@ -232,6 +233,7 @@ def upgrade(
     """
 
     from vindex.upgrade import (
+        _externally_managed,
         _in_venv,
         find_venv_python,
         plan_upgrade,
@@ -242,9 +244,41 @@ def upgrade(
     python_to_use = python
     if python_to_use is None and not no_venv and not _in_venv():
         detected = find_venv_python()
+        if not detected:
+            # Editable installs keep their venv next to the project source,
+            # so also look in the directory where the vindex package itself
+            # lives (cwd may be an unrelated checkout).
+            try:
+                import vindex as _vindex_pkg
+
+                _vindex_dir = Path(_vindex_pkg.__file__).resolve().parent.parent
+                detected = find_venv_python(_vindex_dir)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+        if not detected and _externally_managed():
+            # No venv found and system Python is externally managed (PEP 668):
+            # create a project venv under the persistent install dir so the
+            # upgrade can proceed without --break-system-packages.
+            try:
+                import vindex as _vindex_pkg
+
+                _vindex_dir = Path(_vindex_pkg.__file__).resolve().parent.parent
+                detected = find_venv_python(_vindex_dir) or str(
+                    Path.home() / ".local" / "vindex" / ".venv" / "bin" / "python"
+                )
+                _venv_dir = Path(detected).resolve().parent.parent
+                if not _venv_dir.exists():
+                    console.print(
+                        f"Creating project venv at [dim]{_venv_dir}[/] ..."
+                    )
+                    subprocess.run(
+                        [sys.executable, "-m", "venv", str(_venv_dir)], check=True
+                    )
+                console.print(f"Using project venv: [dim]{detected}[/]")
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"[red]Cannot auto-create venv: {exc}[/red]")
         if detected:
             python_to_use = detected
-            console.print(f"Using project venv: [dim]{detected}[/]")
             if source is None:
                 project = venv_project(detected)
                 if project is not None:
