@@ -29,6 +29,14 @@ from vindex.rules.python_engine import PythonEngine
 from vindex.rules.sigma_engine import SigmaEngine
 from vindex.scenarios import ScenarioLoader, validate_query
 from vindex.updater import UpdateRunner
+from vindex.persistent import (
+    component_status,
+    ioc_dir,
+    install_persistent,
+    persistent_root,
+    sigma_dir,
+    yara_dir,
+)
 
 # Cap the rendered width so help text and panels wrap at a readable column
 # instead of stretching across ultra-wide TTYs.
@@ -292,6 +300,16 @@ def scan(
             rich_help_panel="Generale",
         ),
     ] = None,
+    persistent: Annotated[
+        bool,
+        typer.Option(
+            "--persistent",
+            help="Modalità persistente: configurazione globale in ~/.config/vindex "
+            "e definizioni (regole/IOC) in ~/.local/vindex. Blocca la scansione "
+            "se i dati mancano o sono obsoleti; propone `vindex update --persistent`.",
+            rich_help_panel="Generale",
+        ),
+    ] = False,
     modules: Annotated[
         str | None,
         typer.Option(
@@ -526,6 +544,26 @@ def scan(
 
     async def _scan() -> None:
         settings = load_config(config)
+        # Modalità persistente: conf globale in ~/.config/vindex e definizioni
+        # (regole/IOC) in ~/.local/vindex. La scansione è bloccata se i dati
+        # persistenti mancano o sono obsoleti; si propone `vindex update
+        # --persistent`.
+        if persistent:
+            status = component_status(settings)
+            not_ok = {k: v for k, v in status.items() if v != "ok"}
+            if not_ok:
+                parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
+                console.print(
+                    f"[red]Dati persistenti non disponibili: {parts}.[/red] "
+                    f"Esegui `vindex update --persistent` per scaricare le ultime "
+                    f"definizioni, poi rilancia la scansione."
+                )
+                raise typer.Exit(code=1)
+            root = persistent_root(settings)
+            settings.rules.yara_dirs = [str(yara_dir(settings)), *settings.rules.yara_dirs]
+            settings.rules.sigma_dirs = [str(sigma_dir(settings)), *settings.rules.sigma_dirs]
+            settings.iocs.dirs = [str(ioc_dir(settings)), *settings.iocs.dirs]
+            console.print(f"[dim]Modalità persistente: {root}[/dim]")
         if ai_report is not None:
             settings.pseudonymization.enabled = ai_report
         if ai_suffix:
@@ -1528,6 +1566,13 @@ def update(
             hidden=True,
         ),
     ] = False,
+    persistent: Annotated[
+        bool,
+        typer.Option(
+            "--persistent",
+            help="Installa regole e IOC nella directory persistente (~/.local/vindex) invece che nelle directory relative.",
+        ),
+    ] = False,
 ) -> None:
     """Update base rule sets (YARA/Sigma), extra repositories and IOC feeds in one run.
 
@@ -1565,6 +1610,23 @@ def update(
         only = "feeds"
     if dest is not None:
         console.print("[yellow]--dest is deprecated; use config file update.ioc_dir[/yellow]")
+
+    if persistent:
+        try:
+            settings = load_config(config)
+        except (OSError, ValueError, VindexError) as exc:
+            console.print(f"[red]Error: {exc}[/red]")
+            raise typer.Exit(code=1) from None
+        results = install_persistent(settings, only=only, auth_key=abusech_key)
+        console.print(f"[bold]Installazione persistente[/bold] -> {persistent_root(settings)}")
+        for result in results:
+            if result.ok:
+                console.print(
+                    f"[green]OK[/green] {result.name}: {result.path} ({result.count})"
+                )
+            else:
+                console.print(f"[red]ERR[/red] {result.name}: {result.error}")
+        raise typer.Exit(code=0 if all(r.ok for r in results) else 1)
 
     _perform_update(config, only, abusech_key, list_sources, dry_run, output_format)
 

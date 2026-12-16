@@ -446,6 +446,14 @@ class UpdateConfig(BaseModel):
     sigma_dest: str = "rules/external/sigma"
     extra_rules_dir: str = "rules/external/extra"
     ioc_dir: str = "rules/external/iocs"
+    # Persistent install directory for rules and IOCs (``~/.local/vindex`` by
+    # default). ``vindex update --persistent`` installs the official YARA/Sigma
+    # rule sets and the IOC feeds here so that ``vindex scan`` picks them up
+    # without re-downloading on every run.
+    persistent_dir: str = "~/.local/vindex"
+    # Propose a re-download at scan startup when the persistent install is
+    # older than this many days (default: one week).
+    freshness_days: int = 7
     feeds: list[str] = Field(
         default_factory=lambda: [
             "tweetfeed",
@@ -505,12 +513,20 @@ class VindexSettings(BaseSettings):
 def load_config(path: str | Path | None = None) -> VindexSettings:
     """Load configuration from an optional YAML file, merged over defaults/env.
 
+    When no path is given, Vindex looks for the global config file at
+    ``~/.config/vindex/config.yaml``; when it is absent, built-in defaults are
+    used.
+
     ``${ENV:VAR}`` placeholders in the YAML file are resolved from the
     environment before validation.
     """
 
     if path is None:
-        return VindexSettings()
+        global_file = Path("~/.config/vindex/config.yaml").expanduser()
+        if global_file.exists():
+            path = global_file
+        else:
+            return VindexSettings()
 
     config_path = Path(path).expanduser()
     if not config_path.exists():
