@@ -590,6 +590,15 @@ def scan(
             rich_help_panel="Timeline & custody",
         ),
     ] = None,
+    plaso: Annotated[
+        str | None,
+        typer.Option(
+            "--plaso",
+            help="Also export the timeline in plaso log2timeline (L2T) CSV "
+            "format. Give a path, or 'auto' for <output_dir>/scan_<ts>_plaso.csv.",
+            rich_help_panel="Timeline & custody",
+        ),
+    ] = None,
     no_manifest: Annotated[
         bool,
         typer.Option(
@@ -877,6 +886,9 @@ def scan(
             settings.timeline.path = "" if timeline.lower() == "auto" else timeline
         if timeline_scope is not None:
             settings.timeline.scope = timeline_scope
+        if plaso is not None:
+            settings.plaso.enabled = True
+            settings.plaso.path = "" if plaso.lower() == "auto" else plaso
         if no_manifest:
             settings.custody.manifest = False
         if db_uri:

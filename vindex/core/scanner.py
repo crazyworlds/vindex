@@ -256,6 +256,8 @@ class Scanner:
         self._run_results: list[ScanResult] = []
         self._external_stats: list[dict[str, Any]] = []
         self._timeline_output: Path | None = None
+        self._timeline_report: Path | None = None
+        self._plaso_output: Path | None = None
         self._timeline_rows = 0
         self.progress = ScanProgress(enabled=False)
         # Modules run concurrently; handlers are shared, so writes are
@@ -1725,11 +1727,60 @@ class Scanner:
         self._timeline_rows = count
         log(f"timeline: {count:,} row(s) → {target}")
 
+        # Human-readable DFIR report next to the timeline CSV, so a timeline
+        # extraction is directly usable as a report without opening it in Timesketch.
+        report_path = target.parent / f"{target.stem}_report.html"
+        meta: dict[str, Any] = {
+            "run_id": self.run_stamp,
+            "scope": self.settings.timeline.scope,
+            "source_csv": str(target),
+        }
+        since = self.settings.evtx.since
+        until = self.settings.evtx.until
+        if since:
+            meta["since"] = since
+        if until:
+            meta["until"] = until
+        try:
+            from vindex.output.timeline_report import write_timeline_report
+
+            written = write_timeline_report(target, report_path, meta=meta)
+            self._timeline_report = report_path
+            self.output_files.append(("timeline-report", str(report_path)))
+            log(f"timeline report: {written:,} row(s) → {report_path}")
+        except Exception as exc:  # pragma: no cover - a report error must not fail the scan
+            log(f"timeline report error: {exc}")
+
+        # Plaso (log2timeline) L2T CSV export of the same timeline, so the
+        # extraction can be ingested by plaso without installing plaso itself.
+        if self.settings.plaso.enabled:
+            plaso_path = self._plaso_target()
+            plaso_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                from vindex.output.plaso import write_plaso_csv
+
+                written = write_plaso_csv(
+                    target,
+                    plaso_path,
+                    only_findings=self.settings.timeline.scope == "matches",
+                )
+                self._plaso_output = plaso_path
+                self.output_files.append(("plaso", str(plaso_path)))
+                log(f"plaso timeline: {written:,} row(s) → {plaso_path}")
+            except Exception as exc:  # pragma: no cover - an export error must not fail the scan
+                log(f"plaso export error: {exc}")
+
     def _timeline_target(self) -> Path:
         if self.settings.timeline.path:
             return Path(self.settings.timeline.path).expanduser()
         output_dir = Path(self.settings.output.output_dir).expanduser()
         return output_dir / f"scan_{self.run_stamp}_timeline.csv"
+
+    def _plaso_target(self) -> Path:
+        if self.settings.plaso.path:
+            return Path(self.settings.plaso.path).expanduser()
+        output_dir = Path(self.settings.output.output_dir).expanduser()
+        return output_dir / f"scan_{self.run_stamp}_plaso.csv"
 
     def _write_custody(self) -> None:
         """Write the manifest and run record for this run."""

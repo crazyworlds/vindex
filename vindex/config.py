@@ -314,6 +314,19 @@ class TimelineConfig(BaseModel):
     work_dir: str = ""
 
 
+class PlasoConfig(BaseModel):
+    """Export of the timeline in the log2timeline (L2T) CSV format.
+
+    Plaso/log2timeline can ingest this CSV directly, so the timeline extraction
+    is usable as a plaso timeline without installing plaso itself. Off by
+    default.
+    """
+
+    enabled: bool = False
+    # Output CSV path; empty means ``<output_dir>/scan_<ts>_plaso.csv``.
+    path: str = ""
+
+
 class RansomwareConfig(BaseModel):
     """Directory trees inspected for ransom notes and encrypted-file suffixes."""
 
@@ -730,6 +743,7 @@ class VindexSettings(BaseSettings):
     evtx: EvtxConfig = Field(default_factory=EvtxConfig)
     custody: CustodyConfig = Field(default_factory=CustodyConfig)
     timeline: TimelineConfig = Field(default_factory=TimelineConfig)
+    plaso: PlasoConfig = Field(default_factory=PlasoConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     suppress: list[SuppressionRule] = Field(default_factory=list)
     exports: ExportsConfig = Field(default_factory=ExportsConfig)
