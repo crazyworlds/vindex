@@ -2,13 +2,13 @@
 
 The per-row engines cannot join tables: a rule sees one row of one table. Many
 post-exploitation questions need a join instead — "which administrator account
-was created in the last 30 days?", "which Joomla users are in the Super Users
-group?", "which employee has the SuperAdmin profile?".
+was created in the last 30 days?", "which users belong to a privileged group?",
+"which account has a recent login or elevated role?".
 
 A scenario is a YAML file (or an inline entry in the configuration) with one
 read-only query per database dialect and a mapping from table aliases to table
 name suffixes. The runner resolves the aliases against the tables it discovered
-(so ``users`` matches ``wp_users`` or ``salsta_users``), substitutes quoted
+(so ``users`` matches ``app_users`` or ``site_users``), substitutes quoted
 identifiers, enforces a single SELECT, and emits one finding per returned row.
 """
 
@@ -116,8 +116,8 @@ def resolve_tables(
         elif not candidates:
             missing.append(suffix)
         else:
-            # Prefer the shortest match: ``salsta_users`` beats
-            # ``salsta_action_logs_users``. Only report ambiguity when two
+            # Prefer the shortest match: ``site_users`` beats
+            # ``site_action_logs_users``. Only report ambiguity when two
             # candidates are equally specific.
             candidates.sort(key=lambda name: (len(name), name.lower()))
             if len(candidates[0]) < len(candidates[1]):

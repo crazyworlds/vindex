@@ -371,7 +371,8 @@ _JS_MARKER = re.compile(
 _EXTERNAL_URL = re.compile(r"https?://[^\s'\"]{4,}", _FLAGS)
 _DATA_URI_NON_SCRIPT = re.compile(r"data:(?:image|font|audio|video)/[\w.+-]+;base64,?\s*$", _FLAGS)
 _INSTITUTIONAL_HOST = re.compile(
-    r"https?://[\w.-]*\.(?:gov|gov\.[a-z]{2}|regione\.[a-z]{2,}|istruzione\.it|edu|mil)\b",
+    r"https?://[\w.-]*\.(?:gov|gov\.[a-z]{2}|edu|edu\.[a-z]{2}|ac\.[a-z]{2}|mil|"
+    r"mil\.[a-z]{2}|gob\.[a-z]{2}|go\.[a-z]{2})\b",
     _FLAGS,
 )
 _IMAGE_MAGIC = (b"\x89PNG", b"GIF8", b"\xff\xd8\xff", b"RIFF", b"BM", b"\x00\x00\x01\x00")
@@ -608,8 +609,8 @@ def _scan_text(column: str, text: str, findings: list[dict[str, Any]]) -> None:
                 _decoded_finding(column, "base64_php_code", "base64", "LOW", decoded)
             )
         elif _SERIALIZED.search(decoded):
-            # Oggetto/array serializzato PHP senza funzioni di esecuzione:
-            # è configurazione CMS legittima (es. ChronoForms extras), non codice malevolo.
+            # PHP serialized object/array without execution primitives:
+            # legitimate CMS configuration, not malicious code.
             findings.append(
                 _decoded_finding(column, "base64_php_serialized", "serialized", "LOW", decoded)
             )

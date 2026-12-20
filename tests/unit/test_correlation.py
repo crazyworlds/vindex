@@ -9,7 +9,7 @@ from vindex.core.correlation import correlate_db_files
 from vindex.models import RuleMatch, ScanResult
 
 
-def _reference(path: str, table: str = "wp_options") -> ScanResult:
+def _reference(path: str, table: str = "app_options") -> ScanResult:
     match = RuleMatch(
         rule_id="python:db:upload_and_references",
         rule_type="PYTHON",

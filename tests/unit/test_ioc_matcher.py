@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from vindex.ioc.loader import IOCLoader
+from vindex.ioc.loader import (
+    IOCLoader,
+    WhitelistLoader,
+    load_configured_whitelist,
+)
 from vindex.ioc.matcher import IOCMatcher
 from vindex.ioc.models import IOCEntry, IOCType
 
@@ -31,6 +35,29 @@ def test_domain_substring_match():
     assert len(matches) == 1
     assert matches[0].severity == "CRITICAL"
     assert matches[0].matched_data == {"note": "beacon to evil-c2.com now"}
+
+
+def test_match_carries_ioc_feed_metadata():
+    matcher = IOCMatcher(
+        [
+            IOCEntry(
+                type=IOCType.DOMAIN,
+                value="evil.example",
+                source="feed:threatfox",
+                tags=["c2"],
+                severity="HIGH",
+                meta={"port": 443, "status": "online"},
+            )
+        ]
+    )
+    matches = matcher.match_row({"content": "beacon evil.example"}, ["content"])
+    assert len(matches) == 1
+    meta = matches[0].meta
+    assert meta["ioc_type"] == "domain"
+    assert meta["ioc_value"] == "evil.example"
+    assert meta["matched_column"] == "content"
+    assert meta["ioc_meta"] == {"port": 443, "status": "online"}
+    assert meta["ioc_tags"] == ["c2"]
 
 
 def test_regex_ioc():
@@ -66,6 +93,87 @@ def test_large_cells_are_truncated():
         max_cell_length=10,
     )
     assert matcher.match_row({"note": "x" * 50 + "evil.com"}, ["note"]) == []
+
+
+def test_allowlist_suppresses_exact_and_substring_iocs():
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="10.0.0.5", source="feed"),
+        IOCEntry(type=IOCType.DOMAIN, value="evil.example", source="feed"),
+        IOCEntry(type=IOCType.DOMAIN, value="c2.bad.example", source="feed"),
+    ]
+    allowlist = [
+        IOCEntry(type=IOCType.IPV4, value="10.0.0.5", source="whitelist"),
+        IOCEntry(type=IOCType.DOMAIN, value="bad.example", source="whitelist"),
+    ]
+    matcher = IOCMatcher(iocs, allowlist=allowlist)
+    note = "from 10.0.0.5 to evil.example and c2.bad.example"
+    matches = matcher.match_row({"note": note}, ["note"])
+    assert {m.rule_name for m in matches} == {"evil.example"}
+
+
+def test_allowlist_cidr_suppresses_ip_ioc():
+    matcher = IOCMatcher(
+        [IOCEntry(type=IOCType.IPV4, value="10.1.2.3", source="feed")],
+        allowlist=[IOCEntry(type=IOCType.CIDR, value="10.0.0.0/8", source="whitelist")],
+    )
+    assert matcher.match_row({"note": "host 10.1.2.3"}, ["note"]) == []
+
+
+def test_allowlist_regex_and_hashes_suppress():
+    digest = "a" * 64
+    matcher = IOCMatcher(
+        [
+            IOCEntry(type=IOCType.HASH_SHA256, value=digest, source="feed"),
+            IOCEntry(type=IOCType.REGEX, value=r"AKIA[0-9A-Z]{16}", source="feed"),
+        ],
+        allowlist=[
+            IOCEntry(type=IOCType.HASH_SHA256, value=digest, source="whitelist"),
+            IOCEntry(type=IOCType.REGEX, value=r"AKIAIOSFODNN7EXAMPLE", source="whitelist"),
+        ],
+    )
+    assert (
+        matcher.match_row({"h": digest, "k": "AKIAIOSFODNN7EXAMPLE"}, ["h", "k"])
+        == []
+    )
+
+
+def test_whitelist_loader_plain_text_and_inline(tmp_path: Path):
+    plain = tmp_path / "whitelist.txt"
+    plain.write_text(
+        "# known-good infrastructure\n"
+        "10.0.0.0/8\n"
+        "corp.example\n"
+        "domain:portal.example\n"
+        "hash_sha256:" + "b" * 64 + "\n",
+        encoding="utf-8",
+    )
+    entries = WhitelistLoader.load_file(plain)
+    by_type = {(e.type, e.value) for e in entries}
+    assert (IOCType.CIDR, "10.0.0.0/8") in by_type
+    assert (IOCType.DOMAIN, "corp.example") in by_type
+    assert (IOCType.DOMAIN, "portal.example") in by_type
+    assert (IOCType.HASH_SHA256, "b" * 64) in by_type
+    assert all(e.severity == "INFO" and "whitelist" in e.tags for e in entries)
+
+
+def test_whitelist_loader_csv_and_configured(tmp_path: Path):
+    csv_file = tmp_path / "allow.csv"
+    csv_file.write_text(
+        "type,value,source,tags,severity,meta_json\n"
+        'ipv4,192.168.1.10,manual,corp,MEDIUM,"{}"\n',
+        encoding="utf-8",
+    )
+
+    class Cfg:
+        whitelist = ["10.0.0.5", "domain:corp.example"]
+        whitelist_files = [str(csv_file)]
+        whitelist_dirs = []
+
+    entries = load_configured_whitelist(Cfg())
+    by_type = {(e.type, e.value) for e in entries}
+    assert (IOCType.IPV4, "192.168.1.10") in by_type
+    assert (IOCType.IPV4, "10.0.0.5") in by_type
+    assert (IOCType.DOMAIN, "corp.example") in by_type
 
 
 def test_regex_and_substring_coexist():

@@ -9,6 +9,7 @@ DB/log modules.
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 
 import pytest
@@ -92,6 +93,48 @@ def test_close_is_idempotent(tmp_path):
     scanner = FileScanner(_settings(tmp_path, workers=2), [], None)
     scanner.close()
     scanner.close()
+
+
+def test_file_scanner_reports_unreadable_subdirectory(tmp_path, monkeypatch):
+    _write_files(tmp_path, 2)
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    real_scandir = os.scandir
+
+    def _scandir(path):
+        if os.fspath(path) == str(bad):
+            raise OSError(5, "Input/output error", str(bad))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    scanner = FileScanner(_settings(tmp_path, workers=2), [], None)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    assert result.rows_scanned == 2
+    assert any("Input/output error" in error for error in result.errors)
+
+
+def test_file_scanner_reports_unexpected_per_file_exception(tmp_path, monkeypatch):
+    _write_files(tmp_path, 2)
+    scanner = FileScanner(_settings(tmp_path, workers=2), [], None)
+    original = scanner._match_file
+    failed = {"once": False}
+
+    def _flaky(path, data):
+        if not failed["once"]:
+            failed["once"] = True
+            raise RuntimeError("boom")
+        return original(path, data)
+
+    monkeypatch.setattr(scanner, "_match_file", _flaky)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    assert result.rows_scanned == 2
+    assert any("RuntimeError: boom" in error for error in result.errors)
 
 
 def test_subdirectories_are_enumerated(tmp_path):
@@ -328,7 +371,91 @@ def test_is_vendor_file_recognizes_dependency_dirs():
     assert _is_vendor_file(Path("/var/www/html/vendor/symfony/foo.php"))
     assert _is_vendor_file(Path("/var/www/html/node_modules/pkg/index.js"))
     assert not _is_vendor_file(Path("/var/www/html/custom/config.php"))
-    assert not _is_vendor_file(Path("/var/www/html/wp-content/plugins/foo.php"))
+    assert not _is_vendor_file(Path("/var/www/html/app-content/plugins/foo.php"))
+
+
+def test_is_log_file_recognizes_log_files():
+    from pathlib import Path
+
+    from vindex.core.file_scanner import _is_log_file
+
+    assert _is_log_file(Path("/var/log/httpd/access_log"))
+    assert _is_log_file(Path("/var/log/httpd/ssl_request_log-20260614"))
+    assert _is_log_file(Path("/var/log/nginx/error.log"))
+    assert _is_log_file(Path("/var/log/app.log"))
+    assert _is_log_file(Path("/var/log/syslog"))
+    assert not _is_log_file(Path("/var/www/html/index.php"))
+    assert not _is_log_file(Path("/var/www/html/app/config.php"))
+    assert not _is_log_file(Path("/tmp/data.bin"))
+
+
+def test_yara_gated_families_are_skipped_on_log_files(tmp_path):
+    """YARA rules from gated families (capabilities/malware) must not fire on
+    log files (false positives such as ``$f2`` in capabilities.yar on
+    ``ssl_request_log``), while other YARA rules still run."""
+
+    class _Hit:
+        tags: list[str] = []
+        strings: list[object] = []
+
+    class _GatedRule:
+        """Simulates a rule under rules/external/yara/capabilities/capabilities.yar."""
+
+        def __init__(self, name: str):
+            self.rule_name = name
+
+        def match(self, data, externals=None, fast=False, timeout=0):
+            hit = _Hit()
+            hit.rule = self.rule_name
+            return [hit]
+
+        def source_for(self, hit):
+            return "rules/external/yara/capabilities/capabilities.yar"
+
+        def rule_id_for(self, hit):
+            return "yara:rules/external/yara/capabilities/capabilities.yar"
+
+    class _NonGatedRule:
+        """Simulates a YARA rule that is NOT in a gated family (e.g. webshell)."""
+
+        def __init__(self, name: str):
+            self.rule_name = name
+
+        def match(self, data, externals=None, fast=False, timeout=0):
+            hit = _Hit()
+            hit.rule = self.rule_name
+            return [hit]
+
+        def source_for(self, hit):
+            return "rules/external/yara/webshells/webshell.yar"
+
+        def rule_id_for(self, hit):
+            return "yara:rules/external/yara/webshells/webshell.yar"
+
+    from pathlib import Path
+
+    scanner = FileScanner(
+        _settings(tmp_path, workers=1),
+        [_GatedRule("GenericCapability"), _NonGatedRule("WebShellDetector")],
+        None,
+    )
+    try:
+        log = Path("/raid1/VMDK/test/log/httpd/ssl_request_log-20260614")
+        data = b"GET /index.html HTTP/1.1" * 10
+        # Gated family: skipped on log files.
+        gated = scanner._match_yara(log, data, "h")
+        assert all(m.rule_name != "GenericCapability" for m in gated)
+        # Non-gated family: still runs on log files.
+        assert any(m.rule_name == "WebShellDetector" for m in gated)
+        # A plain .log file is treated the same way.
+        gated2 = scanner._match_yara(Path("/var/log/app.log"), data, "h")
+        assert all(m.rule_name != "GenericCapability" for m in gated2)
+        assert any(m.rule_name == "WebShellDetector" for m in gated2)
+        # But a non-log text file is scanned by both rules.
+        both = scanner._match_yara(Path("readme.txt"), data, "h")
+        assert {m.rule_name for m in both} == {"GenericCapability", "WebShellDetector"}
+    finally:
+        scanner.close()
 
 
 def test_domain_ioc_skipped_on_ddns_blocklist_files(tmp_path):

@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 # Canonical PEP 440 version, also used by package metadata in pyproject.toml.
-__version__ = "0.1.0rc11"
+__version__ = "0.2.0.dev001"
 
 
 def display_version() -> str:

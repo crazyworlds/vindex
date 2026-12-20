@@ -1,0 +1,492 @@
+"""Ransomware recognition and IOC extraction, without family-specific rules.
+
+Recognition uses only traits that ransomware families share:
+
+* **ransom notes** – small text files whose content carries a Tor/onion
+  address, a cryptocurrency wallet, a contact e-mail, a long hex identifier and
+  the vocabulary of extortion ("decrypt", "restore", "victim id", ...). A note
+  is scored, not matched by name; the filename is only one weak signal;
+* **encrypted-file suffixes** – the same ``.<word>_<hex id>`` tail (for example
+  ``.locked_a1b2c3d4e5f6``) appended to many files in the tree.
+
+When a note is recognized, its identifiers are extracted: onion domains and
+URLs, e-mail contacts, wallet addresses, session/tox-style IDs, the victim ID
+printed after an "ID" label, and the encrypted-file suffixes it mentions. They
+are written as IOCs in the vindex IOC CSV format, so later scans can match them
+on disk, logs and event records. Attribution hints (names that repeat inside
+the note) are listed for the analyst but never treated as facts.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from vindex.core.anomalies import write_iocs
+from vindex.core.custody import EvidenceManifest, hash_file
+from vindex.models import RuleMatch
+
+_TEXT_SUFFIXES = {".txt", ".html", ".htm", ".hta", ".rtf", ".md", ".log", ".url", ""}
+_ONION = re.compile(r"\b((?:https?://)?([a-z2-7]{16,56})\.onion)(/[^\s\"'<>]*)?", re.I)
+_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]{2,64}@[A-Za-z0-9.-]{2,255}\.[a-z]{2,24}\b")
+_BTC = re.compile(r"\b(bc1[a-z0-9]{25,87}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b")
+_XMR = re.compile(r"\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b")
+_HEX_ID = re.compile(r"\b[0-9A-Fa-f]{60,}\b")
+_SUFFIX = re.compile(r"\.([a-z0-9]{2,12})_([0-9a-f]{6,})$", re.I)
+_VICTIM_LABEL = re.compile(r"(victim|your|client|personal|user)\s*id", re.I)
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{4,64}")
+_WORDS = re.compile(
+    r"\b(decrypt\w*|encrypt\w*|restore|recover\w*|bitcoin|monero|wallet|ransom\w*|"
+    r"victim|stolen|leak\w*|tor browser|darknet|negotiat\w*|payment)\b",
+    re.I,
+)
+_STOP = frozenset(
+    "about after again against also another because before being below between both "
+    "cannot could during each either every files from have here into just like last "
+    "more most must only other over same should some such than that their them then "
+    "there these they this those through time under until very were what when where "
+    "which while will with within without your yours data system would service".split()
+)
+NOTE_SCORE = 5
+
+
+@dataclass
+class NoteHit:
+    path: str
+    sha256: str | None
+    size: int
+    score: int
+    markers: list[str]
+    mtime: str = ""
+
+
+@dataclass
+class RansomwareReport:
+    recognized: bool
+    notes: list[NoteHit] = field(default_factory=list)
+    suffixes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    identifiers: dict[str, list[str]] = field(default_factory=dict)
+    victim_ids: list[str] = field(default_factory=list)
+    name_hints: list[str] = field(default_factory=list)
+    iocs: list[dict[str, str]] = field(default_factory=list)
+    files_seen: int = 0
+
+
+def _mtime_iso(path: Path) -> str:
+    try:
+        stamp = path.stat().st_mtime
+    except OSError:
+        return ""
+    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
+
+
+def _parse_stamp(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _read_text(path: Path, limit: int) -> str | None:
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(limit)
+    except OSError:
+        return None
+    if b"\x00" in raw[:4096]:
+        return None  # binary: not a note
+    return raw.decode("utf-8", errors="replace")
+
+
+def score_note(text: str) -> tuple[int, list[str], dict[str, list[str]]]:
+    """Score a text as a ransom note. Returns (score, markers, identifiers)."""
+
+    markers: list[str] = []
+    score = 0
+    ids: dict[str, list[str]] = {
+        "onion": sorted({m.group(2).lower() + ".onion" for m in _ONION.finditer(text)}),
+        "onion_url": sorted(
+            {m.group(1).lower() + (m.group(3) or "") for m in _ONION.finditer(text)}
+        ),
+        "email": sorted({m.group(0) for m in _EMAIL.finditer(text)}),
+        "wallet": sorted(
+            {m.group(0) for m in _BTC.finditer(text)} | {m.group(0) for m in _XMR.finditer(text)}
+        ),
+        "hex_id": sorted({m.group(0) for m in _HEX_ID.finditer(text)}),
+        "suffix": sorted(
+            {m.group(0) for m in re.finditer(r"\.[a-z0-9]{2,12}_[0-9a-f]{6,}", text, re.I)}
+        ),
+    }
+    if ids["onion"]:
+        score += 3
+        markers.append("onion address")
+    if ids["wallet"]:
+        score += 2
+        markers.append("cryptocurrency wallet")
+    if ids["email"]:
+        score += 1
+        markers.append("contact e-mail")
+    if ids["hex_id"]:
+        score += 1
+        markers.append("long hex identifier")
+    words = {m.group(1).lower() for m in _WORDS.finditer(text)}
+    if words:
+        bonus = min(len(words), 4)
+        score += bonus
+        markers.append(f"extortion vocabulary ({', '.join(sorted(words)[:6])})")
+    return score, markers, ids
+
+
+def victim_ids(text: str) -> list[str]:
+    """Identifier printed after a 'victim/your ID' label (the next short token)."""
+
+    lines = text.splitlines()
+    found: list[str] = []
+    for index, line in enumerate(lines):
+        if not _VICTIM_LABEL.search(line):
+            continue
+        for follow in lines[index : index + 5]:
+            candidate = None
+            for token in _TOKEN.findall(follow):
+                if token.lower() in {"victim", "your", "client", "personal", "user", "id"}:
+                    continue
+                if token.isalpha() and token.lower() in _STOP:
+                    continue
+                if re.fullmatch(r"[A-Za-z]+", token) and len(token) < 6:
+                    continue
+                candidate = token
+                break
+            if candidate:
+                if candidate not in found:
+                    found.append(candidate)
+                # Only the first token after the label is the identifier.
+                break
+    return found
+
+
+def name_hints(text: str, limit: int = 5) -> list[str]:
+    """Capitalized words repeated in the note: candidates for a family name.
+
+    Only hints for the analyst: a repeated word is not attribution.
+    """
+
+    counts = Counter(
+        token
+        for token in re.findall(r"\b[A-Z][A-Za-z0-9]{3,20}\b", text)
+        if token.lower() not in _STOP
+    )
+    return [word for word, n in counts.most_common() if n >= 2][:limit]
+
+
+def _walk(roots: list[Path]):
+    """Yield (path, sibling names) for every file; siblings are the names in its folder."""
+    for root in roots:
+        for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+            siblings = frozenset(filenames)
+            for name in filenames:
+                yield Path(dirpath) / name, siblings
+
+
+# Tails that normally follow a file in ordinary use (backups, copies), not encryption.
+_BENIGN_TAILS = frozenset(
+    ".bak .old .tmp .orig .copy .save .swp .part .crdownload .zip .gz .7z .rar .tar "
+    ".1 .2 .3".split()
+)
+
+
+def _sibling_tail(name: str, siblings: frozenset[str]) -> str | None:
+    """Tail appended to an existing sibling: ``report.docx.XYZ`` next to ``report.docx``.
+
+    Generic: no list of families. It only needs a file whose name is a copy of a sibling
+    with one extra extension, which is what most encryptors leave behind.
+    """
+
+    tail = Path(name).suffix.lower()
+    if not tail or tail in _BENIGN_TAILS:
+        return None
+    stem = name[: -len(tail)]
+    if "." not in stem or stem not in siblings:
+        return None
+    return tail
+
+
+def analyze(
+    roots: list[Path], *, note_limit: int = 256 * 1024, suffix_min: int = 3, digest=None
+) -> RansomwareReport:
+    """Scan directory trees for ransom notes and encrypted-file suffixes.
+
+    ``digest`` is an optional ``path -> sha256`` callable used to record the hash
+    of each note read (chain of custody).
+    """
+
+    report = RansomwareReport(recognized=False)
+    suffix_counts: dict[str, dict[str, Any]] = {}
+    collected: dict[str, list[str]] = {}
+    for path, siblings in _walk(roots):
+        report.files_seen += 1
+        match = _SUFFIX.search(path.name)
+        key = match.group(0).lower() if match else None
+        basis = "pattern"
+        if key is None:
+            key = _sibling_tail(path.name, siblings)
+            basis = "sibling"
+        if key:
+            entry = suffix_counts.setdefault(
+                key,
+                {"count": 0, "examples": [], "basis": basis, "first_seen": "", "last_seen": ""},
+            )
+            entry["count"] += 1
+            if len(entry["examples"]) < 5:
+                entry["examples"].append(str(path))
+            stamp = _mtime_iso(path)
+            if stamp:
+                if not entry["first_seen"] or stamp < entry["first_seen"]:
+                    entry["first_seen"] = stamp
+                if stamp > entry["last_seen"]:
+                    entry["last_seen"] = stamp
+        if path.suffix.lower() not in _TEXT_SUFFIXES:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        size = stat.st_size
+        if size == 0 or size > note_limit:
+            continue
+        text = _read_text(path, note_limit)
+        if not text:
+            continue
+        score, markers, ids = score_note(text)
+        if score < NOTE_SCORE:
+            continue
+        report.notes.append(
+            NoteHit(
+                path=str(path),
+                sha256=digest(path) if digest else None,
+                size=size,
+                score=score,
+                markers=markers,
+                mtime=_mtime_iso(path),
+            )
+        )
+        for kind, values in ids.items():
+            collected.setdefault(kind, [])
+            collected[kind].extend(v for v in values if v not in collected[kind])
+        for victim in victim_ids(text):
+            if victim not in report.victim_ids:
+                report.victim_ids.append(victim)
+        for hint in name_hints(text):
+            if hint not in report.name_hints:
+                report.name_hints.append(hint)
+
+    report.suffixes = {
+        key: value for key, value in suffix_counts.items() if value["count"] >= suffix_min
+    }
+    report.identifiers = {k: sorted(set(v)) for k, v in collected.items() if v}
+    report.recognized = bool(report.notes) or bool(report.suffixes)
+    if report.recognized:
+        report.iocs = _iocs(report)
+    return report
+
+
+def _iocs(report: RansomwareReport) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+
+    def add(
+        kind: str,
+        value: str,
+        source: str,
+        tags: str,
+        meta: dict[str, Any] | None = None,
+        severity: str = "HIGH",
+    ) -> None:
+        rows.append(
+            {
+                "type": kind,
+                "value": value,
+                "source": source,
+                "tags": tags,
+                "severity": severity,
+                "meta_json": "" if meta is None else str(meta),
+            }
+        )
+
+    for host in report.identifiers.get("onion", []):
+        add("domain", host, "ransomware:note", "ransomware,onion")
+    for url in report.identifiers.get("onion_url", []):
+        add("url", url, "ransomware:note", "ransomware,onion")
+    for mail in report.identifiers.get("email", []):
+        add("email", mail, "ransomware:note", "ransomware,contact")
+    for suffix in report.suffixes:
+        add(
+            "filename",
+            suffix,
+            "ransomware:suffix",
+            "ransomware,encrypted-suffix",
+            {
+                "files": report.suffixes[suffix]["count"],
+                "basis": report.suffixes[suffix]["basis"],
+            },
+            # A sibling-derived tail can also be a backup or copy suffix: lower severity.
+            severity="HIGH" if report.suffixes[suffix]["basis"] == "pattern" else "MEDIUM",
+        )
+    for note in report.notes:
+        add("filename", Path(note.path).name, "ransomware:note-name", "ransomware,note")
+    return rows
+
+
+def to_findings(report: RansomwareReport, source: str) -> list[RuleMatch]:
+    """Findings for notes and encrypted suffixes, so they appear in the scan reports."""
+
+    findings: list[RuleMatch] = []
+    now = datetime.now(UTC)
+    for note in report.notes:
+        findings.append(
+            RuleMatch(
+                rule_id=f"ransomware:note:{note.sha256 or Path(note.path).name}",
+                rule_type="RANSOMWARE",
+                rule_name="Ransom note recognized",
+                severity="HIGH",
+                tags=["ransomware", "note"],
+                meta={
+                    "path": note.path,
+                    "sha256": note.sha256 or "",
+                    "size": note.size,
+                    "score": note.score,
+                    "markers": note.markers,
+                    "mtime": note.mtime,
+                    "victim_ids": report.victim_ids,
+                    # Repeated words in the note: candidates, not attribution.
+                    "name_hints": report.name_hints,
+                },
+                matched_data={"path": note.path},
+                table=source,
+                origin="ransomware",
+                timestamp=_parse_stamp(note.mtime) or now,
+            )
+        )
+    for suffix, info in report.suffixes.items():
+        findings.append(
+            RuleMatch(
+                rule_id=f"ransomware:suffix:{suffix}",
+                rule_type="RANSOMWARE",
+                rule_name="Encrypted file suffix",
+                severity="HIGH" if info.get("basis") == "pattern" else "MEDIUM",
+                tags=["ransomware", "suffix"],
+                meta={
+                    "suffix": suffix,
+                    "files": info.get("count", 0),
+                    "basis": info.get("basis", ""),
+                    "examples": info.get("examples", []),
+                    "first_seen": info.get("first_seen", ""),
+                    "last_seen": info.get("last_seen", ""),
+                },
+                matched_data={"suffix": suffix},
+                table=source,
+                origin="ransomware",
+                timestamp=_parse_stamp(info.get("first_seen")) or now,
+            )
+        )
+    return findings
+
+
+def timeline_rows(report: RansomwareReport, source: str) -> list[dict[str, str]]:
+    """Timeline rows for ransom notes and encrypted suffixes.
+
+    The time of a note is its file modification time: the note itself carries no
+    timestamp, so this is the closest available event time on the evidence.
+    """
+
+    from vindex.core.timeline import build_row
+
+    rows: list[dict[str, str]] = []
+    for note in report.notes:
+        summary = (
+            f"Ransom note score={note.score}; sha256={note.sha256 or '?'}; "
+            f"markers={'; '.join(note.markers)}"
+        )
+        if report.victim_ids:
+            summary += f"; victim_ids={', '.join(report.victim_ids)}"
+        if report.name_hints:
+            summary += f"; name_hints={', '.join(report.name_hints)}"
+        rows.append(
+            build_row(
+                event_time=_parse_stamp(note.mtime),
+                channel="ransomware",
+                event_id="ransom_note",
+                provider="vindex:ransomware",
+                origin="ransomware:note",
+                source_file=note.path,
+                summary=summary,
+            )
+        )
+    for suffix, info in report.suffixes.items():
+        examples = info.get("examples") or []
+        summary = (
+            f"Encrypted-file suffix {suffix}: {info.get('count', 0)} file(s); "
+            f"basis={info.get('basis', '')}"
+        )
+        rows.append(
+            build_row(
+                event_time=_parse_stamp(info.get("first_seen")),
+                channel="ransomware",
+                event_id=suffix,
+                provider="vindex:ransomware",
+                origin="ransomware:suffix",
+                source_file=str(examples[0]) if examples else "",
+                summary=summary,
+            )
+        )
+    return rows
+
+
+def run(
+    roots: list[Path],
+    out_dir: Path,
+    stamp: str,
+    custody: EvidenceManifest | None = None,
+) -> dict[str, Any]:
+    """Analyze directory trees and write the report, IOC CSV and custody entries."""
+
+    def digest(path: Path) -> str | None:
+        # Only notes that score as ransom notes are hashed: they are the analysed items.
+        value = hash_file(path)
+        if custody is not None:
+            custody.add_file(path, module="ransomware", digest=value)
+        return value
+
+    report = analyze(roots, digest=digest)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ioc_path = out_dir / f"scan_{stamp}_ransomware_iocs.csv"
+    report_path = out_dir / f"scan_{stamp}_ransomware.json"
+    write_iocs(report.iocs, ioc_path)
+    payload = {
+        "recognized": report.recognized,
+        "files_seen": report.files_seen,
+        "notes": [note.__dict__ for note in report.notes],
+        "encrypted_suffixes": report.suffixes,
+        "identifiers": report.identifiers,
+        "victim_ids": report.victim_ids,
+        "name_hints": report.name_hints,
+        "ioc_rows": len(report.iocs),
+        "note": "name_hints are repeated words in the note, not attribution.",
+    }
+    report_path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8"
+    )
+    return {
+        "report": report_path,
+        "iocs": ioc_path,
+        "recognized": report.recognized,
+        "notes": len(report.notes),
+        "suffixes": len(report.suffixes),
+        "result": report,
+    }

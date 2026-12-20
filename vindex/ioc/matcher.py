@@ -120,13 +120,27 @@ class _IPv4Ranges:
 
 
 class IOCMatcher:
-    """Matches IOCs against row text columns."""
+    """Matches IOCs against row text columns.
+
+    ``allowlist`` holds reverse IOCs (whitelist): a matched indicator whose
+    value matches an allowlist entry is dropped before being reported. The
+    allowlist uses the same matching rules as the normal indicators, so an IP
+    or CIDR allowlist covers individual IP IOCs and a domain allowlist covers
+    its subdomains.
+    """
 
     def __init__(
-        self, iocs: list[IOCEntry], max_cell_length: int = DEFAULT_MAX_CELL_LENGTH
+        self,
+        iocs: list[IOCEntry],
+        max_cell_length: int = DEFAULT_MAX_CELL_LENGTH,
+        allowlist: list[IOCEntry] | None = None,
     ) -> None:
         self.iocs = list(iocs)
+        self.allowlist = list(allowlist or [])
         self.max_cell_length = max_cell_length
+        # Built after the normal indexes are initialized; the inner matcher has
+        # no allowlist of its own, so there is no recursion.
+        self._allowlist_matcher: IOCMatcher | None = None
         self._exact: dict[str, list[IOCEntry]] = {}
         self._ip_exact: dict[str, list[IOCEntry]] = {}
         self._substring: list[IOCEntry] = []
@@ -138,6 +152,10 @@ class IOCMatcher:
         self._c_automaton: Any = None
         self._min_substring = 0
         self._build()
+        if self.allowlist:
+            self._allowlist_matcher = IOCMatcher(
+                self.allowlist, max_cell_length=max_cell_length
+            )
 
     # -- construction -------------------------------------------------------
 
@@ -252,11 +270,34 @@ class IOCMatcher:
                 matches.append(self._make_match(ioc, column, text, row))
 
         for ioc, pattern in self._regex_iocs:
-            if (ioc.type, ioc.value) not in seen and pattern.search(text) is not None:
-                seen.add((ioc.type, ioc.value))
-                matches.append(self._make_match(ioc, column, text, row))
+            if (ioc.type, ioc.value) in seen:
+                continue
+            found = pattern.search(text)
+            if found is None:
+                continue
+            seen.add((ioc.type, ioc.value))
+            # For regex IOCs check the allowlist against the matched text (the
+            # rule value is the pattern, not the concrete indicator).
+            if (
+                self._allowlist_matcher is not None
+                and self._allowlist_matcher.match_row(
+                    {"value": found.group(0)}, ["value"]
+                )
+            ):
+                continue
+            matches.append(self._make_match(ioc, column, text, row))
+
+        if self._allowlist_matcher is not None:
+            matches = [match for match in matches if not self._is_allowlisted(match.rule_name)]
 
         return matches
+
+    def _is_allowlisted(self, value: str) -> bool:
+        """Whether an indicator value matches a reverse IOC (allowlist)."""
+
+        if self._allowlist_matcher is None:
+            return False
+        return bool(self._allowlist_matcher.match_row({"value": value}, ["value"]))
 
     def _ip_hits(self, text: str) -> list[IOCEntry]:
         hits: list[IOCEntry] = []
@@ -294,13 +335,22 @@ class IOCMatcher:
     def _make_match(
         ioc: IOCEntry, column: str, text: str, row: dict[str, Any]
     ) -> RuleMatch:
+        meta: dict[str, Any] = {
+            "source": ioc.source,
+            "ioc_type": ioc.type,
+            "ioc_value": ioc.value,
+            "ioc_tags": list(ioc.tags),
+            "matched_column": column,
+        }
+        if ioc.meta:
+            meta["ioc_meta"] = dict(ioc.meta)
         return RuleMatch(
             rule_id=f"ioc:{ioc.type}:{ioc.value}",
             rule_type="IOC",
             rule_name=ioc.value,
             severity=ioc.severity,
             tags=list(ioc.tags),
-            meta={"source": ioc.source, "ioc_type": ioc.type},
+            meta=meta,
             matched_data={column: text},
             row_pk=row.get("id"),
             table="",

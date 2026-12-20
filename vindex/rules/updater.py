@@ -22,6 +22,10 @@ class RuleUpdater:
     DEFAULT_SIGMA_URL = (
         "https://github.com/SigmaHQ/sigma/archive/refs/heads/master.zip"
     )
+    DEFAULT_HAYABUSA_URL = (
+        "https://github.com/Yamato-Security/hayabusa-rules/"
+        "archive/refs/heads/main.zip"
+    )
 
     def __init__(self, cache_dir: str = "~/.cache/vindex/rules-updates") -> None:
         self.cache_dir = Path(cache_dir).expanduser()
@@ -121,6 +125,28 @@ class RuleUpdater:
                     shutil.move(str(item), str(target))
                 shutil.rmtree(repo_root, ignore_errors=True)
 
+            self._flatten(staging)
+            _replace_directory(staging, dest)
+        return dest
+
+    def update_hayabusa(
+        self,
+        source_url: str | None = None,
+        dest_dir: str | Path = "rules/external/hayabusa",
+    ) -> Path:
+        """Download Hayabusa rules into ``dest_dir``.
+
+        The repository layout (``sigma/``, ``hayabusa/`` and ``config/``) is
+        preserved because the EVTX loader uses the curated Sigma trees and the
+        rule exclusion lists from ``config/``.
+        """
+
+        url = source_url or self.DEFAULT_HAYABUSA_URL
+        dest = Path(dest_dir).expanduser()
+        with tempfile.TemporaryDirectory(prefix="vindex-hayabusa-") as tmp:
+            staging = Path(tmp) / "hayabusa"
+            staging.mkdir()
+            self.download_archive(url, staging)
             self._flatten(staging)
             _replace_directory(staging, dest)
         return dest

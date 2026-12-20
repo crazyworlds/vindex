@@ -5,30 +5,81 @@ from __future__ import annotations
 import fnmatch
 import glob
 import os
-from collections.abc import Iterator
+import stat
+from collections.abc import Callable, Iterator
 from pathlib import Path
+
+PathErrorHandler = Callable[[OSError], None]
+
+
+def _report_error(on_error: PathErrorHandler | None, exc: OSError) -> None:
+    if on_error is not None:
+        on_error(exc)
+
+
+def _static_glob_prefix(pattern: str) -> str:
+    """Directory part of ``pattern`` before the first glob wildcard."""
+
+    indexes = [pattern.find(char) for char in "*?[" if char in pattern]
+    if not indexes:
+        return ""
+    head = pattern[: min(indexes)]
+    if os.sep not in head:
+        return "."
+    base = head.rsplit(os.sep, 1)[0]
+    return base or os.sep
 
 
 def expand_paths(
     patterns: list[str],
     exclude: list[str] | tuple[str, ...] = (),
     follow_symlinks: bool = False,
+    on_error: PathErrorHandler | None = None,
 ) -> Iterator[Path]:
     """Yield regular files from paths, directories and shell-style globs.
 
     Exclude patterns are matched against the absolute path and the file name,
     so ``**/node_modules/**`` and ``*.min.js`` both work. Symlinked directories
     are only descended when ``follow_symlinks`` is true.
+
+    Filesystem errors (a directory on a failing disk, an unreadable
+    subdirectory, a path that vanished, ...) are passed to ``on_error`` so
+    callers can report them instead of silently scanning fewer files. Enumeration
+    continues with the remaining paths.
     """
 
     seen: set[str] = set()
     for pattern in patterns:
         raw = os.path.expanduser(pattern)
-        matches = glob.glob(raw, recursive=True) if glob.has_magic(raw) else [raw]
+        if glob.has_magic(raw):
+            matches = glob.glob(raw, recursive=True)
+            if not matches:
+                # glob silently swallows OSError while expanding wildcards;
+                # probe the static base directory so an unreadable filesystem
+                # is reported instead of looking like an empty match.
+                base = _static_glob_prefix(raw)
+                if base:
+                    try:
+                        with os.scandir(base) as entries:
+                            next(entries, None)
+                    except OSError as exc:
+                        _report_error(on_error, exc)
+        else:
+            matches = [raw]
         for match in matches:
             path = Path(match)
-            if path.is_dir():
-                for root, dirs, files in os.walk(path, followlinks=follow_symlinks):
+            try:
+                mode = path.stat().st_mode
+            except OSError as exc:
+                _report_error(on_error, exc)
+                continue
+            if stat.S_ISDIR(mode):
+                def _walk_error(exc: OSError) -> None:
+                    _report_error(on_error, exc)
+
+                for root, dirs, files in os.walk(
+                    path, followlinks=follow_symlinks, onerror=_walk_error
+                ):
                     if not follow_symlinks:
                         dirs[:] = [
                             d
@@ -46,7 +97,7 @@ def expand_paths(
                             continue
                         if _emit(candidate, seen):
                             yield candidate
-            elif path.is_file():
+            elif stat.S_ISREG(mode):
                 if _excluded(path, exclude):
                     continue
                 if _emit(path, seen):

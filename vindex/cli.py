@@ -28,12 +28,14 @@ from vindex.models import RuleMatch, ScanResult
 from vindex.persistent import (
     component_status,
     extra_dir,
+    hayabusa_dir,
     install_persistent,
     internal_dir,
     ioc_dir,
     persistent_root,
     remap_internal_paths,
     sigma_dir,
+    whitelist_dir,
     yara_dir,
 )
 from vindex.rules import create_yara_engine
@@ -362,8 +364,32 @@ def scan(
         str | None,
         typer.Option(
             "--modules",
-            help="Comma-separated modules to run: sql, files, logs. Defaults to what the "
-            "config enables; CLI targets (--files/--logs/--db-uri) auto-enable their module.",
+            help="Comma-separated modules to run: sql, files, logs, evtx. Defaults to what the "
+            "config enables; CLI targets (--files/--logs/--evtx/--db-uri) "
+            "auto-enable their module.",
+            rich_help_panel="Generale",
+        ),
+    ] = None,
+    internal: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--internal",
+            "--internal-network",
+            help="Internal/NAT CIDR treated as local by Sigma local-IP filters and "
+            "export anomaly analysis (repeatable or comma-separated, e.g. "
+            "--internal 193.94.10.0/24). Overrides network.internal from config.",
+            rich_help_panel="Generale",
+        ),
+    ] = None,
+    auto: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--auto",
+            help="File or directory to auto-classify and scan (repeatable): EVTX "
+            "files, log files and other files are routed to the evtx, logs and "
+            "files modules respectively. Databases are not auto-detected (use "
+            "--db-uri).",
+            callback=_consume_help_value,
             rich_help_panel="Generale",
         ),
     ] = None,
@@ -468,7 +494,7 @@ def scan(
         str | None,
         typer.Option(
             "--logs-format",
-            help="Log format: auto, apache, json, syslog, kv, raw.",
+            help="Log format: auto, apache, nginx, json, syslog, kv, raw, csv.",
             rich_help_panel="Log",
         ),
     ] = None,
@@ -480,6 +506,97 @@ def scan(
             rich_help_panel="Log",
         ),
     ] = None,
+    # --- EVTX --------------------------------------------------------------
+    evtx: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--evtx",
+            help="Windows Event Log file (.evtx), directory or glob to scan (repeatable). "
+            "Replaces the configured evtx paths and auto-enables the evtx module.",
+            callback=_consume_help_value,
+            rich_help_panel="EVTX",
+        ),
+    ] = None,
+    evtx_exclude: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--evtx-exclude",
+            help="Exclude patterns for EVTX files (repeatable).",
+            rich_help_panel="EVTX",
+        ),
+    ] = None,
+    since: Annotated[
+        str | None,
+        typer.Option(
+            "--since",
+            help="Keep only events at or after this ISO-8601 time (naive = UTC). "
+            "Off by default.",
+            rich_help_panel="EVTX",
+        ),
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option(
+            "--until",
+            help="Keep only events at or before this ISO-8601 time (naive = UTC). "
+            "Off by default.",
+            rich_help_panel="EVTX",
+        ),
+    ] = None,
+    ransomware: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--ransomware",
+            help="Directory tree to inspect for ransom notes and encrypted-file "
+            "suffixes (repeatable). Notes are hashed; identifiers become IOCs.",
+            rich_help_panel="Ransomware",
+        ),
+    ] = None,
+    exports: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--exports",
+            help="Network/auth export (CSV or key=value, an extract of logs; repeatable "
+            "or a directory). Anomalies and IOCs are reported as informational context.",
+            rich_help_panel="Exports",
+        ),
+    ] = None,
+    external_events: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--external-events",
+            help="Event export from another tool (Wazuh/Elastic CSV, Hayabusa-style "
+            "timeline; repeatable). Events also present in EVTX are discarded, the "
+            "others are findings.",
+            rich_help_panel="EVTX",
+        ),
+    ] = None,
+    timeline: Annotated[
+        str | None,
+        typer.Option(
+            "--timeline",
+            help="Export a DFIR timeline CSV (Timesketch-compatible). Give a path, or "
+            "'auto' for <output_dir>/scan_<ts>_timeline.csv.",
+            rich_help_panel="Timeline & custody",
+        ),
+    ] = None,
+    timeline_scope: Annotated[
+        str | None,
+        typer.Option(
+            "--timeline-scope",
+            help="'all' exports every record in the time window; 'matches' only "
+            "records with a finding.",
+            rich_help_panel="Timeline & custody",
+        ),
+    ] = None,
+    no_manifest: Annotated[
+        bool,
+        typer.Option(
+            "--no-manifest",
+            help="Do not write the chain-of-custody manifest and run record.",
+            rich_help_panel="Timeline & custody",
+        ),
+    ] = False,
     # --- Common scan behaviour ---------------------------------------------
     batch_size: Annotated[
         int | None,
@@ -578,14 +695,17 @@ def scan(
 ) -> None:
     """Scan database, files, and/or logs against configured rules and IOCs.
 
-    At least one module (sql, files, logs) must be enabled. When you point
-    ``--db-uri``/``--files``/``--logs`` at a target without a config file,
-    Vindex enables only that module and skips the others (a quick, targeted scan).
+    At least one module (sql, files, logs, evtx) must be enabled. When you point
+    ``--db-uri``/``--files``/``--logs``/``--evtx``/``--auto`` at a target without
+    a config file, Vindex enables only the relevant module(s) and skips the
+    others (a quick, targeted scan). ``--auto PATH`` classifies directory
+    contents (EVTX, logs, files); databases still need ``--db-uri``.
 
     Examples:
 
       vindex scan --db-uri sqlite:///target.db
       vindex scan --files /var/www --dry-run
+      vindex scan --auto /evidence
       vindex scan --modules files,logs --logs /var/log/nginx/*.log --verbose
       vindex scan --output html:results/scan.html --yara-engine yara-x
     """
@@ -638,16 +758,38 @@ def scan(
                 )
             if yara_dir(settings).exists():
                 settings.rules.yara_dirs = [str(yara_dir(settings)), *settings.rules.yara_dirs]
+                if settings.evtx.yara_dirs:
+                    settings.evtx.yara_dirs = [
+                        str(yara_dir(settings)),
+                        *settings.evtx.yara_dirs,
+                    ]
             extra_yara = extra_dir(settings) / "yara"
             if extra_yara.exists():
                 settings.rules.yara_dirs = [str(extra_yara), *settings.rules.yara_dirs]
+                if settings.evtx.yara_dirs:
+                    settings.evtx.yara_dirs = [str(extra_yara), *settings.evtx.yara_dirs]
             if sigma_dir(settings).exists():
                 settings.rules.sigma_dirs = [str(sigma_dir(settings)), *settings.rules.sigma_dirs]
+                settings.logs.sigma_dirs = [
+                    str(sigma_dir(settings)),
+                    *settings.logs.sigma_dirs,
+                ]
             extra_sigma = extra_dir(settings) / "sigma"
             if extra_sigma.exists():
                 settings.rules.sigma_dirs = [str(extra_sigma), *settings.rules.sigma_dirs]
+                settings.logs.sigma_dirs = [str(extra_sigma), *settings.logs.sigma_dirs]
+            if hayabusa_dir(settings).exists():
+                settings.evtx.hayabusa_dirs = [
+                    str(hayabusa_dir(settings)),
+                    *settings.evtx.hayabusa_dirs,
+                ]
             if ioc_dir(settings).exists():
                 settings.iocs.dirs = [str(ioc_dir(settings)), *settings.iocs.dirs]
+            if whitelist_dir(settings).exists():
+                settings.iocs.whitelist_dirs = [
+                    str(whitelist_dir(settings)),
+                    *settings.iocs.whitelist_dirs,
+                ]
             if internal_dir(settings).is_dir():
                 # Point every path that falls back to the package-bundled
                 # internal rules at the persistent copy instead, so the tool
@@ -666,6 +808,12 @@ def scan(
                 settings.logs.sigma_dirs = remap_internal_paths(
                     settings.logs.sigma_dirs, settings
                 )
+                settings.evtx.extra_sigma_dirs = remap_internal_paths(
+                    settings.evtx.extra_sigma_dirs, settings
+                )
+                settings.evtx.yara_dirs = remap_internal_paths(
+                    settings.evtx.yara_dirs, settings
+                )
             console.print(f"[dim]Modalità persistente: {root}[/dim]")
         if ai_report is not None:
             settings.pseudonymization.enabled = ai_report
@@ -675,6 +823,11 @@ def scan(
             settings.scan.modules = [
                 module.strip() for module in modules.split(",") if module.strip()
             ]
+        if internal is not None:
+            networks: list[str] = []
+            for value in internal:
+                networks.extend(part.strip() for part in value.split(",") if part.strip())
+            settings.network.internal = networks
         # Files: replace paths (like --db-uri), auto-enable module
         if files is not None:
             settings.files.paths = list(files)
@@ -701,10 +854,103 @@ def scan(
             settings.logs.format = logs_format
         if logs_sigma_dirs is not None:
             settings.logs.sigma_dirs = list(logs_sigma_dirs)
+        # EVTX: replace paths (like --logs), auto-enable module
+        if evtx is not None:
+            settings.evtx.paths = list(evtx)
+            if evtx and "evtx" not in settings.scan.modules:
+                settings.scan.modules.append("evtx")
+        if evtx_exclude is not None:
+            settings.evtx.exclude = list(evtx_exclude)
+        if since is not None:
+            settings.evtx.since = since
+        if until is not None:
+            settings.evtx.until = until
+        if external_events:
+            settings.evtx.external_events = list(external_events)
+        if exports:
+            settings.exports.paths = list(exports)
+        if ransomware:
+            settings.ransomware.paths = list(ransomware)
+        if timeline is not None:
+            settings.timeline.enabled = True
+            settings.timeline.path = "" if timeline.lower() == "auto" else timeline
+        if timeline_scope is not None:
+            settings.timeline.scope = timeline_scope
+        if no_manifest:
+            settings.custody.manifest = False
         if db_uri:
             settings.database.uri = db_uri
             if "sql" not in settings.scan.modules:
                 settings.scan.modules.append("sql")
+        # Auto mode: classify a directory/file set into evtx, logs and files.
+        # Databases are never auto-detected (a URI carries engine/credentials).
+        if auto:
+            from vindex.core.autodetect import detect_targets
+
+            detection = detect_targets(
+                list(auto),
+                exclude=[
+                    *settings.files.exclude,
+                    *settings.logs.exclude,
+                    *settings.evtx.exclude,
+                ],
+            )
+            explicit_modules = (
+                [m.strip() for m in modules.split(",") if m.strip()] if modules else None
+            )
+            allowed = (
+                set(explicit_modules)
+                if explicit_modules is not None
+                else {"files", "logs", "evtx"}
+            )
+            if detection.total == 0:
+                message = (
+                    "Auto-detect found no files under: "
+                    + ", ".join(str(target) for target in auto)
+                )
+                if detection.errors:
+                    message += (
+                        " (path errors: " + "; ".join(detection.errors[:10]) + ")"
+                    )
+                raise VindexError(message)
+            routing = [
+                ("files", detection.files, settings.files.paths),
+                ("logs", detection.logs, settings.logs.paths),
+                ("evtx", detection.evtx, settings.evtx.paths),
+            ]
+            assigned = False
+            for module, detected, target_paths in routing:
+                if module not in allowed or not detected:
+                    continue
+                assigned = True
+                target_paths.extend(str(path) for path in detected)
+                if module not in settings.scan.modules:
+                    settings.scan.modules.append(module)
+            console.print(
+                f"[bold]Auto-detect[/bold]: {len(detection.evtx)} evtx · "
+                f"{len(detection.logs)} log(s) · {len(detection.files)} other file(s)"
+            )
+            if detection.errors:
+                console.print(
+                    f"[red]Auto-detect: {len(detection.errors)} path error(s)[/red]"
+                )
+                for error in detection.errors[:20]:
+                    console.print(f"  - {error}")
+            if verbose or dry_run:
+                for module, detected, _target_paths in routing:
+                    if module not in allowed or not detected:
+                        continue
+                    shown = detected[:20]
+                    console.print(f"  {module}: {len(detected)} file(s)")
+                    for path in shown:
+                        console.print(f"    {path}")
+                    if len(detected) > len(shown):
+                        console.print(f"    … +{len(detected) - len(shown)} more")
+            if not assigned:
+                raise VindexError(
+                    "Auto-detect found files but none belong to the selected "
+                    f"module(s): {', '.join(sorted(allowed))}"
+                )
         # Quick scans: when the user targets files and/or logs on the CLI
         # without a database, drop the default `sql` module (there is nothing
         # to connect to). A configured database keeps the sql module enabled.
@@ -712,7 +958,11 @@ def scan(
         if (
             "sql" in settings.scan.modules
             and not database_configured
-            and ("files" in settings.scan.modules or "logs" in settings.scan.modules)
+            and (
+                "files" in settings.scan.modules
+                or "logs" in settings.scan.modules
+                or "evtx" in settings.scan.modules
+            )
         ):
             settings.scan.modules = [m for m in settings.scan.modules if m != "sql"]
         if tables:
@@ -786,6 +1036,13 @@ def scan(
                 console.print(f"  files: {', '.join(settings.files.paths) or '(no paths)'}")
             if "logs" in settings.scan.modules:
                 console.print(f"  logs: {', '.join(settings.logs.paths) or '(no paths)'}")
+            if "evtx" in settings.scan.modules:
+                console.print(f"  evtx: {', '.join(settings.evtx.paths) or '(no paths)'}")
+            internal_networks = list(
+                dict.fromkeys([*settings.network.internal, *settings.exports.internal])
+            )
+            if internal_networks:
+                console.print(f"  internal networks: {', '.join(internal_networks)}")
             await scanner.close()
             return
 
@@ -809,7 +1066,7 @@ def scan(
                 )
 
         severity: dict[str, int] = {}
-        sources = {"database": 0, "files": 0, "logs": 0, "scenarios": 0}
+        sources = {"database": 0, "files": 0, "logs": 0, "evtx": 0, "scenarios": 0, "external": 0}
         db_tables = 0
         db_with_findings: list[ScanResult] = []
         for result in results:
@@ -818,8 +1075,12 @@ def scan(
                 sources["files"] += len(result.matches)
             elif table == "logs":
                 sources["logs"] += len(result.matches)
+            elif table == "evtx":
+                sources["evtx"] += len(result.matches)
             elif table.startswith("scenario:"):
                 sources["scenarios"] += len(result.matches)
+            elif table.startswith("external:"):
+                sources["external"] += len(result.matches)
             else:
                 if table:
                     db_tables += 1
@@ -846,7 +1107,9 @@ def scan(
         console.print(
             f"[bold]By source:[/bold] database {sources['database']:,}"
             f" · files {sources['files']:,} · logs {sources['logs']:,}"
+            + (f" · evtx {sources['evtx']:,}" if sources["evtx"] else "")
             + (f" · scenarios {sources['scenarios']:,}" if sources["scenarios"] else "")
+            + (f" · external {sources['external']:,}" if sources["external"] else "")
         )
 
         # Only tables with findings, highest first: the full table list is long
@@ -1015,7 +1278,7 @@ def init_config(
 MINIMAL_CONFIG = """
 # Vindex minimal configuration — uncomment and adjust as needed
 scan:
-  modules: ["sql"]          # sql, files, logs
+  modules: ["sql"]          # sql, files, logs, evtx
   # tables: ["*"]
   # batch_size: 10000
 
@@ -1048,6 +1311,7 @@ iocs:
 update:
   sigma_dest: "rules/external/sigma"
   yara_dest: "rules/external/yara"
+  hayabusa_dest: "rules/external/hayabusa"
   extra_rules_dir: "rules/external/extra"
   ioc_dir: "rules/external/iocs"
   feeds:
@@ -1482,6 +1746,7 @@ def _perform_update(
                 "base": {
                     "sigma_dest": update_config.sigma_dest,
                     "yara_dest": update_config.yara_dest,
+                    "hayabusa_dest": update_config.hayabusa_dest,
                 },
                 "extra_rules_dir": update_config.extra_rules_dir,
                 "ioc_dir": update_config.ioc_dir,
@@ -1491,7 +1756,8 @@ def _perform_update(
         else:
             console.print(
                 f"[bold]base[/bold] sigma={update_config.sigma_dest} "
-                f"yara={update_config.yara_dest}"
+                f"yara={update_config.yara_dest} "
+                f"hayabusa={update_config.hayabusa_dest}"
             )
             console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
             console.print(f"[bold]IOC dir[/bold] {update_config.ioc_dir}")
@@ -1546,7 +1812,7 @@ def _perform_update(
         else:
             console.print(f"[bold]Dry run:[/bold] would update '{only}'")
             base = "yes" if only in ("all", "base", "emergency") else "no"
-            console.print(f"  Base rules (YARA/Sigma): {base}")
+            console.print(f"  Base rules (YARA/Sigma/Hayabusa): {base}")
             sources = "yes" if only in ("all", "sources", "emergency") else "no"
             console.print(f"  Extra sources: {sources}")
             feeds = "yes" if only in ("all", "feeds", "emergency") else "no"

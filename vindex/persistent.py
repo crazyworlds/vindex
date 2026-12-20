@@ -24,8 +24,10 @@ MARKER_FILE = ".vindex-installed"
 # Sub-directories created under the persistent root.
 PERSISTENT_YARA = "rules/yara"
 PERSISTENT_SIGMA = "rules/sigma"
+PERSISTENT_HAYABUSA = "rules/hayabusa"
 PERSISTENT_EXTRA = "rules/extra"
 PERSISTENT_IOCS = "iocs"
+PERSISTENT_WHITELIST = "whitelist"
 PERSISTENT_INTERNAL = "internal"
 
 YARA_SUFFIXES = (".yar", ".yara")
@@ -45,8 +47,18 @@ def sigma_dir(settings: VindexSettings) -> Path:
     return persistent_root(settings) / PERSISTENT_SIGMA
 
 
+def hayabusa_dir(settings: VindexSettings) -> Path:
+    return persistent_root(settings) / PERSISTENT_HAYABUSA
+
+
 def ioc_dir(settings: VindexSettings) -> Path:
     return persistent_root(settings) / PERSISTENT_IOCS
+
+
+def whitelist_dir(settings: VindexSettings) -> Path:
+    """User-maintained reverse IOCs (allowlist), never downloaded."""
+
+    return persistent_root(settings) / PERSISTENT_WHITELIST
 
 
 def extra_dir(settings: VindexSettings) -> Path:
@@ -178,6 +190,10 @@ def component_status(settings: VindexSettings) -> dict[str, str]:
             _has_files(sigma_dir(settings), SIGMA_SUFFIXES),
             sigma_dir(settings).exists(),
         ),
+        "hayabusa": status(
+            _has_files(hayabusa_dir(settings), SIGMA_SUFFIXES),
+            hayabusa_dir(settings).exists(),
+        ),
         "iocs": status(_has_iocs(ioc_dir(settings)), ioc_dir(settings).exists()),
         # The internal bundle is copied from the package on every install; it
         # is never "stale", it is either present or missing.
@@ -209,11 +225,15 @@ def install_persistent(
     persistent_settings = settings.model_copy(deep=True)
     persistent_settings.update.yara_dest = str(yara_dir(settings))
     persistent_settings.update.sigma_dest = str(sigma_dir(settings))
+    persistent_settings.update.hayabusa_dest = str(hayabusa_dir(settings))
     persistent_settings.update.extra_rules_dir = str(extra_dir(settings))
     persistent_settings.update.ioc_dir = str(ioc_dir(settings))
 
     results = UpdateRunner(persistent_settings).run(only=only, auth_key=auth_key)
     results.append(install_internal(settings))
+    # Keep the local reverse-IOC directory available; its content is
+    # user-maintained and is never touched by updates.
+    whitelist_dir(settings).mkdir(parents=True, exist_ok=True)
 
     # Mark the install only when every requested component succeeded, so a
     # partial failure keeps proposing a re-download at the next startup.

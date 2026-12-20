@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from vindex.config import VindexSettings
+from vindex.core.custody import EvidenceManifest
 from vindex.core.paths import expand_paths
 from vindex.exceptions import VindexError
 from vindex.ioc.matcher import IOCMatcher
@@ -56,9 +57,17 @@ _YARA_EXTENSION_GATE: dict[str, frozenset[str]] = {
 # (CIDR netblocks, dynamic-DNS domains, ...) frequently appear as incidental
 # strings in vendored libraries, language packs and Composer metadata, so
 # matches there are treated as false positives. This is application-agnostic:
-# WordPress, Drupal, Joomla and custom PHP projects all vendor dependencies
-# under these segments.
+# PHP, JavaScript and custom applications commonly vendor dependencies under
+# these segments.
 _VENDOR_PATH_SEGMENTS = ("/vendor/", "/node_modules/", "/libraries/vendor/")
+# YARA rule families that are too generic on log files (access/error/SSL
+# request logs). They match incidental strings in plain-text logs and produce
+# false positives (e.g. capabilities.yar ``$f2`` on ``ssl_request_log``).
+# Downloaded rules are not modified; this gate is applied in vindex code so it
+# survives rule-set updates. Other YARA rules (e.g. webshell detectors) still
+# run on log files.
+_LOG_GATED_YARA_DIRS = ("/capabilities/", "/malware/")
+_LOG_GATED_RULE_NAMES: set[str] = set()
 # Files read ahead of the matching stage; bounds resident memory (~64 MB).
 _READ_AHEAD = 64
 _PRINTABLE_RE_4 = re.compile(rb"[\x09\x0a\x0d\x20-\x7e]{4,}")
@@ -110,6 +119,20 @@ def _is_vendor_file(path: Path) -> bool:
     """
     lowered = path.as_posix().lower()
     return any(segment in lowered for segment in _VENDOR_PATH_SEGMENTS)
+
+
+def _is_log_file(path: Path) -> bool:
+    """True when ``path`` is a log file (access/error/SSL request log).
+
+    Log files are plain text; generic YARA malware/capability rules match
+    incidental strings in them. Only specific rule families are gated on log
+    files (see ``_LOG_GATED_YARA_DIRS``), so other YARA rules still run.
+    """
+    lowered = path.as_posix().lower()
+    if path.suffix.lower() == ".log":
+        return True
+    log_segments = ("/log/", "/logs/", "/logging/")
+    return any(segment in lowered for segment in log_segments)
 
 
 def _is_webshell_rule(rule_name: str, source: str) -> bool:
@@ -168,10 +191,12 @@ class FileScanner:
         settings: VindexSettings,
         yara_rules: list[YaraCompiledRule],
         ioc_matcher: IOCMatcher | None,
+        custody: EvidenceManifest | None = None,
     ) -> None:
         self.settings = settings
         self.yara_rules = yara_rules
         self.ioc_matcher = ioc_matcher
+        self.custody = custody
         self.config = settings.files
         self._active_hash_types: set[str] = (
             {
@@ -246,17 +271,23 @@ class FileScanner:
             )
 
         started = time.perf_counter()
+        enum_errors: list[str] = []
         paths = list(
             expand_paths(
                 self.config.paths,
                 exclude=self.config.exclude,
                 follow_symlinks=self.config.follow_symlinks,
+                on_error=lambda exc: enum_errors.append(str(exc)),
             )
         )
+        if self.custody is not None:
+            for path in paths:
+                self.custody.add_file(path, module="files")
         self.stats["enumerate"] = time.perf_counter() - started
         workers = max(1, self.settings.scan.effective_max_workers)
 
         result = ScanResult(table="files", schema=None, rows_scanned=len(paths))
+        result.errors.extend(enum_errors)
         if not paths:
             return result
 
@@ -265,12 +296,15 @@ class FileScanner:
 
         async def _process_one(path: Path) -> Any:
             async with window:
-                t0 = time.perf_counter()
-                stage = await self._call(self._prepare, path)
-                self.stats["read"] += time.perf_counter() - t0
-                if stage[1]:
-                    self.stats["bytes"] += len(stage[1])
-                return await self._match_stage(stage)
+                try:
+                    t0 = time.perf_counter()
+                    stage = await self._call(self._prepare, path)
+                    self.stats["read"] += time.perf_counter() - t0
+                    if stage[1]:
+                        self.stats["bytes"] += len(stage[1])
+                    return await self._match_stage(stage)
+                except Exception as exc:
+                    return ErrorMatch(f"{path}: {type(exc).__name__}: {exc}")
 
         pending_chunk: list[Any] = []
         tasks = [asyncio.create_task(_process_one(path)) for path in paths]
@@ -384,6 +418,14 @@ class FileScanner:
                     or any(marker in source for marker in _BINARY_ONLY_YARA_DIRS)
                 ):
                     continue
+                # Log gate: generic malware/capability families match incidental
+                # strings in plain-text logs; skip those specific rules on log
+                # files. Other YARA rules (e.g. webshell detectors) still run.
+                if not executable and _is_log_file(path) and (
+                    rule_name in _LOG_GATED_RULE_NAMES
+                    or any(marker in source for marker in _LOG_GATED_YARA_DIRS)
+                ):
+                    continue
                 # Extension gate: some YARA families only make sense on specific
                 # file types. Firing them on other extensions is a false
                 # positive (e.g. PoetRat_Python on a .js library, header_evasion
@@ -465,9 +507,6 @@ class FileScanner:
                 seen.add(match.rule_id)
                 self._tag(match, path, sha256, "hash")
                 matches.append(match)
-
-        if not self.config.ioc_matching:
-            return matches
 
         # IOC matches on vendored/third-party files are incidental strings
         # (CIDR netblocks in Composer metadata, dynamic-DNS domains in language

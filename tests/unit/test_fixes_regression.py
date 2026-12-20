@@ -47,19 +47,19 @@ def test_discover_tables_expands_glob_patterns(tmp_path: Path) -> None:
     async def _run() -> None:
         db_path = tmp_path / "glob.db"
         with sqlite3.connect(db_path) as raw:
-            raw.execute("CREATE TABLE wp_posts (id INTEGER PRIMARY KEY, body TEXT)")
-            raw.execute("CREATE TABLE wp_users (id INTEGER PRIMARY KEY, name TEXT)")
+            raw.execute("CREATE TABLE app_posts (id INTEGER PRIMARY KEY, body TEXT)")
+            raw.execute("CREATE TABLE app_users (id INTEGER PRIMARY KEY, name TEXT)")
             raw.execute("CREATE TABLE other_table (id INTEGER PRIMARY KEY, val TEXT)")
 
         settings = VindexSettings(
             database=DatabaseConfig(type="sqlite", database=str(db_path)),
-            scan=ScanConfig(tables=["wp_*"], exclude_tables=["wp_users"], modules=["sql"]),
+            scan=ScanConfig(tables=["app_*"], exclude_tables=["app_users"], modules=["sql"]),
         )
         scanner = Scanner(settings, use_cache=False)
         await scanner.connect()
         try:
             specs = await scanner.discover_tables()
-            assert [s.name for s in specs] == ["wp_posts"]
+            assert [s.name for s in specs] == ["app_posts"]
         finally:
             await scanner.close()
 
@@ -76,7 +76,7 @@ def test_html_handler_batch_trim_keeps_highest_severity(tmp_path: Path) -> None:
                 rule_type="SIGMA_MEMORY",
                 rule_name=f"rule-{sev}",
                 severity=sev,
-                table="wp_options",
+                table="app_options",
                 row_pk=i + 1,
             )
         )
@@ -175,7 +175,7 @@ def test_file_scanner_lazy_hash_on_match_without_hash_iocs(tmp_path: Path) -> No
 def _sigma_match(
     rule_name: str,
     rule_id: str = "sigma:rules/external/sigma/category/database/db_anomalous_query.yml",
-    table: str = "salsta_content",
+    table: str = "site_content",
     row_index: int = 0,
     rule_type: str = "SIGMA_MEMORY",
 ) -> RuleMatch:
@@ -191,28 +191,28 @@ def _sigma_match(
 
 def test_cms_sql_injection_suppressed_on_chronoforms_html() -> None:
     """Joomla ChronoForms HTML content -> suppressed."""
-    match = _sigma_match("Suspicious SQL Query", table="salsta_chronoengine_chronoforms")
+    match = _sigma_match("Suspicious SQL Query", table="site_chronoengine_chronoforms")
     rows = [{"id": 42, "content": "<div class='form'>Select group</div>"}]
     assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_cms_sql_injection_suppressed_on_content_json() -> None:
     """Joomla content JSON attribs -> suppressed."""
-    match = _sigma_match("Suspicious SQL Query", table="salsta_content")
+    match = _sigma_match("Suspicious SQL Query", table="site_content")
     rows = [{"id": 130, "attribs": '{"show_title":"","link_titles":""}'}]
     assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_cms_sql_injection_suppressed_on_overrider_html() -> None:
     """Joomla overrider HTML content -> suppressed."""
-    match = _sigma_match("Suspicious SQL Query", table="salsta_overrider")
+    match = _sigma_match("Suspicious SQL Query", table="site_overrider")
     rows = [{"id": 7, "content": "<p>Article body text</p>"}]
     assert _is_sigma_sql_keyword_fp(match, rows) is True
 
 
 def test_cms_sql_injection_suppressed_on_ucm_history_json() -> None:
     """Joomla UCM history JSON version_data -> suppressed."""
-    match = _sigma_match("Suspicious SQL Query", table="salsta_ucm_history")
+    match = _sigma_match("Suspicious SQL Query", table="site_ucm_history")
     rows = [{"version_id": 418, "version_data": '{"id":130,"title":"article"}'}]
     assert _is_sigma_sql_keyword_fp(match, rows) is True
 
@@ -226,7 +226,7 @@ def test_row_without_sql_keyword_not_suppressed() -> None:
 
 def test_cms_sql_injection_not_suppressed_on_cms_table_plain_text() -> None:
     """CMS table but plain-text value (no HTML/JSON) -> not suppressed."""
-    match = _sigma_match("Suspicious SQL Query", table="salsta_content")
+    match = _sigma_match("Suspicious SQL Query", table="site_content")
     rows = [{"id": 130, "title": "SELECT * FROM users"}]
     assert _is_sigma_sql_keyword_fp(match, rows) is False
 
@@ -242,7 +242,7 @@ def test_log_file_table_not_suppressed() -> None:
     """Log-file table (file path) -> not suppressed."""
     match = _sigma_match(
         "Suspicious SQL Query",
-        table="/raid1/VMDK/test/log/httpd/access_log",
+        table="/var/log/httpd/access_log",
     )
     rows = [{"id": 1, "uri": "/wp-admin/"}]
     assert _is_sigma_sql_keyword_fp(match, rows) is False
@@ -260,7 +260,7 @@ def test_db_anomalous_query_by_rule_id_suppressed() -> None:
     match = _sigma_match(
         "Some other name",
         rule_id="sigma:rules/external/sigma/category/database/db_anomalous_query.yml",
-        table="salsta_content",
+        table="site_content",
     )
     rows = [{"id": 1, "content": "<p>html</p>"}]
     assert _is_sigma_sql_keyword_fp(match, rows) is True
@@ -271,7 +271,7 @@ def test_suspicious_sql_by_rule_id_suppressed() -> None:
     match = _sigma_match(
         "Some other name",
         rule_id="sigma:rules/external/sigma/category/database/suspicious_sql.yml",
-        table="salsta_overrider",
+        table="site_overrider",
     )
     rows = [{"id": 1, "content": "<p>html</p>"}]
     assert _is_sigma_sql_keyword_fp(match, rows) is True
@@ -279,13 +279,13 @@ def test_suspicious_sql_by_rule_id_suppressed() -> None:
 
 def test_empty_rows_not_suppressed() -> None:
     """No rows -> not suppressed (avoid index error)."""
-    match = _sigma_match("Suspicious SQL Query", table="salsta_content")
+    match = _sigma_match("Suspicious SQL Query", table="site_content")
     assert _is_sigma_sql_keyword_fp(match, []) is False
 
 
 def test_row_index_out_of_range_not_suppressed() -> None:
     """row_index out of range -> not suppressed."""
-    match = _sigma_match("Suspicious SQL Query", table="salsta_content", row_index=5)
+    match = _sigma_match("Suspicious SQL Query", table="site_content", row_index=5)
     rows = [{"id": 1}]
     assert _is_sigma_sql_keyword_fp(match, rows) is False
 

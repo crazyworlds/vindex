@@ -19,7 +19,7 @@ python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 
-pip install .                  # everything: SQLite, YARA, Sigma, MySQL, PostgreSQL, STIX2
+pip install .                  # everything: SQLite, YARA, Sigma, EVTX (python-evtx), MySQL, PostgreSQL, STIX2
 # pip install -e ".[dev]"      # development (editable + pytest + ruff + mypy)
 ```
 
@@ -132,9 +132,9 @@ Configure them under `update.persistent_dir` and `update.freshness_days` (see
 ## Quick scans (no config file needed)
 
 For a fast look you can scan a single target straight from the command line.
-`--db-uri`, `--files` and `--logs` each enable their module automatically and do
-not require a configuration file (the defaults under `rules/` are used, so run
-`vindex update` first).
+`--db-uri`, `--files`, `--logs` and `--evtx` each enable their module
+automatically and do not require a configuration file (the defaults under
+`rules/` are used, so run `vindex update` first).
 
 ```bash
 # Database — pick the URI scheme for your engine
@@ -150,7 +150,31 @@ vindex scan --files /srv/site1 --files /srv/site2 \
 # Logs — access/error logs; format auto-detected (override with --logs-format)
 vindex scan --logs /var/log/httpd
 vindex scan --logs "/var/log/nginx/access.log" --logs-format apache
+
+# EVTX — Windows Event Logs (Sigma Windows rules + IOCs)
+vindex scan --evtx "/evidence/*.evtx"
+
+# Auto — classify a directory and route each file to the right module
+vindex scan --auto /evidence
+vindex scan --auto /evidence --dry-run     # preview the classification
+vindex scan --auto /evidence --modules logs  # restrict routing to one module
 ```
+
+`--auto PATH` (repeatable, accepts files, directories or globs) inspects each
+file once and assigns it to a single module:
+
+- **evtx** — `.evtx` extension or the `ElfFile\0` header magic (renamed event
+  logs are recognised);
+- **logs** — known log names (`*.log`, rotated `access.log.1`, `*.log.gz`,
+  `syslog`, `auth.log`, `*.audit`, ...), CSV/TSV exports (`*.csv`, `*.tsv`,
+  also `.gz`), or structured content (Apache/combined, syslog, JSON lines,
+  `key=value`);
+- **files** — everything else (YARA, hashes, IOC matching).
+
+The matching modules are enabled automatically (unless `--modules` restricts
+them) and configured excludes (`files.exclude`, `logs.exclude`,
+`evtx.exclude`) are honoured. Databases are never auto-detected — a connection
+URI carries engine and credentials, so keep passing `--db-uri` explicitly.
 
 Combine modules in one run with repeated flags, e.g.
 `vindex scan --db-uri "sqlite:///target.db" --files /var/www/html --logs /var/log/httpd`.
@@ -239,9 +263,9 @@ Add them next to the downloaded rule sets:
 
 ```yaml
 rules:
-  sigma_dirs: ["rules/external/sigma", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
+  sigma_dirs: ["rules/external/sigma", "rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
   sigma_mode: memory
-  python_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
+  python_dirs: ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
 ```
 
 Use `sigma_mode: memory` when a pack rule cannot be translated to SQL; the
@@ -252,8 +276,8 @@ See `rules/internal/README.md` for the rule catalog and false-positive guidance.
 
 Scenarios are read-only SQL joins executed after the table scan. The bundled
 ones list every administrator account (with its creation date, no time window)
-for WordPress, Joomla, Magento 2,
-PrestaShop, Moodle and Drupal 7/8+:
+for WordPress, Joomla, Magento 2, PrestaShop, Moodle and Drupal 7/8+, plus a
+generic MySQL trigger check:
 
 ```bash
 vindex scenarios --config config.yaml        # list active scenarios
@@ -261,21 +285,26 @@ vindex scenarios --config config.yaml --check  # validate SQL
 ```
 
 Custom scenarios go in a directory listed under `scenarios.dirs` or inline in
-the configuration. See `docs/configuration.md` for the full shape.
+the configuration. See `docs/configuration.md` for the full shape and
+`docs/rules.md` for the query contract.
 
-## Scan files and logs
+## Scan files, logs and EVTX
 
-Modules are independent; a database is not required for files or logs:
+Modules are independent; a database is not required for files, logs or EVTX:
 
 ```bash
 vindex scan --config config.yaml --modules files --files /var/www
 vindex scan --config config.yaml --modules logs --logs "/var/log/nginx/*.log*"
-vindex scan --config config.yaml --modules sql,files,logs
+vindex scan --config config.yaml --modules evtx --evtx "/evidence/*.evtx"
+vindex scan --config config.yaml --modules sql,files,logs,evtx
+vindex scan --config config.yaml --auto /evidence
+# Treat a client's public NAT range as internal without editing the config
+vindex scan --config config.yaml --evtx "/evidence/*.evtx" --internal 193.94.10.0/24
 ```
 
 ```yaml
 scan:
-  modules: ["sql", "files", "logs"]
+  modules: ["sql", "files", "logs", "evtx"]
 
 files:
   paths: ["/var/www"]
@@ -286,17 +315,38 @@ logs:
   paths: ["/var/log/nginx/*.log*"]
   format: auto
   sigma_dirs: ["rules/internal/web-logs"]
+
+evtx:
+  paths: ["/evidence/*.evtx"]
+  extra_sigma_dirs: []       # added to rules.sigma_dirs for EVTX
+  yara_dirs: ["rules/internal/yara", "rules/external/yara", "rules/external/extra/yara"]
 ```
 
 File scanning applies YARA rules, file hashes (sha256/sha1/md5), filename IOCs
 and text IOCs. Log scanning parses Apache/Nginx combined, JSON, syslog,
-`key=value` and raw lines, evaluates the Sigma rules in `logs.sigma_dirs`
-(default `rules/internal/web-logs`) and matches IOCs on every line. Field rules
+`key=value`, raw lines and CSV (`.csv`/`.tsv`, also `.gz`; configurable
+delimiter, quote/escape chars, header or explicit columns, encoding,
+JSON-cell flattening, explicit header→field mapping and custom aliases), evaluates
+the Sigma rules in `logs.sigma_dirs` (default `rules/internal/web-logs`) and
+matches IOCs on every line. Field rules
 are gated on the fields present in the line, and keyword/negation rules run only
 for their Sigma `logsource`; with `scan.use_processes: true` files are spread
 across worker processes. Findings carry the
 file path and line number in `meta` and `matched_data`; the `files`/`logs`
 module summaries report files or lines scanned.
+
+EVTX scanning parses `.evtx` records with `python-evtx`, flattens each record
+to Sigma fields (`EventID`, `Channel`, `Computer`, `EventData`/`UserData`
+values) and evaluates the Windows Sigma rules from the shared
+`rules.sigma_dirs` (filtered by `service`/`channel` and category; additional
+EVTX-only directories can be listed in `evtx.extra_sigma_dirs`), YARA rules on
+the record XML (log-oriented `LOG_*`/`EVTX_*` rules from `rules.yara_dirs` are
+applied automatically via `evtx.auto_log_yara`, enabled by default; list extra
+directories in `evtx.yara_dirs`) and IOCs. Findings carry the file
+path and `record_number` in `meta`/`matched_data`; the `evtx` module summary
+reports files and records scanned. With `scan.use_processes: true`, files are
+processed by worker processes and large EVTX files are split by 64 KB chunks,
+so one large log also parallelizes across workers.
 
 ### Performance
 

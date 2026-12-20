@@ -16,7 +16,7 @@ from vindex.db.base import RowBatch  # noqa: F401  (re-exported for type hints)
 from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
-from vindex.rules.yara_prune import drop_noise_rules
+from vindex.rules.yara_prune import drop_noise_rules, prune_fingerprint
 
 # Result of a pruning pass, per source file: ``None`` means the file is used
 # unchanged, otherwise it is the path of the pruned copy.
@@ -466,6 +466,7 @@ def _yara_cache_paths(
 ) -> tuple[Path, Path]:
     hasher = hashlib.sha256()
     hasher.update(str(getattr(yara_module, "__version__", "")).encode())
+    hasher.update(b":" + prune_fingerprint().encode("ascii"))
     for path in sorted(paths):
         hasher.update(path.encode("utf-8", errors="ignore"))
         try:

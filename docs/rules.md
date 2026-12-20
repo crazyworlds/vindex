@@ -30,29 +30,19 @@ optionally, in `rules.yara_db_dirs` for database cells. By default the whole
 Rules are compiled with `yara-python` and scanned against BINARY, TEXT, and
 JSON columns.
 
-Measured on the reference Joomla database (25,766 rows):
+Applying the full file-oriented YARA set to every database cell is the
+expensive option. Two optimisations make it affordable: matching runs in worker
+threads so it does not block the event loop, and identical cell values are
+matched once per compiled set (text columns often repeat values). Every
+affected row is still reported.
 
-| Rules applied to DB cells | Findings beyond curated packs | Duration |
-| --- | --- | --- |
-| Full set (1,425 files), threads + content cache | 0 | ~1m02s |
-| Full set, single-threaded (before those optimisations) | 0 | 12m13s |
-| `signature-base/yara/webshells` | 0 | ~9s |
-| None (curated packs only) | — | ~8s |
-
-Two optimisations make the full set affordable: matching runs in worker threads
-so it does not block the event loop, and identical cell values are matched once
-per compiled set (CMS tables repeat values heavily; the reference DB has 89%
-duplicate cells). Every affected row is still reported.
-
-These numbers are specific to a Joomla schema: file-oriented rules expect whole
-files (PE/ELF headers, script structure), and standard CMS tables store text
-fragments. A custom application that stores whole scripts, serialized objects or
-binary blobs in its tables can behave differently.
-
-The full set is therefore the default (`yara_db_full: true`), because a custom
-application may store content the curated packs do not know. Database and file
-modules run concurrently, so the DB stage overlaps the file stage instead of
-adding to it. For large schemas, switch to the cheap subset:
+File-oriented rules expect whole files (PE/ELF headers, script structure),
+while database tables typically store text fragments. A custom application that
+stores whole scripts, serialized objects or binary blobs in its tables can
+behave differently, which is why the full set is the default
+(`yara_db_full: true`) and the subset is configurable per target. Database and
+file modules run concurrently, so the DB stage overlaps the file stage instead
+of adding to it. For large schemas, switch to the cheap subset:
 
 ```yaml
 rules:
@@ -64,9 +54,9 @@ or list explicit directories in `rules.yara_db_dirs`. Measure with
 `time vindex scan` and choose per target.
 
 Our own YARA rules live in `rules/internal/yara/` and are loaded before the
-external sets (for example `php_obfuscated_loader.yar`, which catches the
-`eval(strrev(htmlspecialchars_decode(gzinflate(base64_decode(...)))))` chain
-seen in the reference dump and missed by signature-base).
+external sets (for example `php_obfuscated_loader.yar`, which detects staged
+`eval(strrev(htmlspecialchars_decode(gzinflate(base64_decode(...)))))` chains
+that generic webshell signatures can miss).
 
 All rule files are bundled into a single compiled set, so each scanned file is
 evaluated in one YARA pass. Companion files listed in `rules.yara_exclude`
@@ -82,9 +72,15 @@ Two noise filters run automatically:
 - **Non-detection helpers** are removed from the compiled set: rules whose
   condition is a bare keyword (`powershell`, `php_uname`, `html_upload`) or a
   scoring fragment (`with_urls`, `without_attachments`, `without_images`,
-  `network_smtp_raw`), plus regex helpers such as `Big_Numbers*`. They are
-  building blocks for other rules, so as standalone rules they only produce
-  false positives. The removal is done in `vindex/rules/yara_prune.py`.
+  `network_smtp_raw`), plus regex helpers such as `Big_Numbers*`. Raw document
+  heuristics that fire on ordinary files are removed as well: PDF structural
+  rules (`multiple_filtering`, `suspicious_launch_action`), `rar_with_js`
+  (``Rar!`` plus any ``.js`` substring), and bare x86 shellcode opcodes
+  (`maldoc_indirect_function_call_3`, `maldoc_getEIP_method_1`) that match
+  compressed stream bytes. They are building blocks or noise rules, so as
+  standalone rules they only produce false positives. The removal is done in
+  `vindex/rules/yara_prune.py`, and its fingerprint is part of the compiled
+  bundle cache key so cache entries are rebuilt when the list changes.
 - **Executable-only families** (`packers/`, `crypto/`, `antidebug_antivm/`) are
   evaluated only on ELF/PE files and known executable extensions. Packer and
   crypto-constant signatures produce structural matches on JPEG, ZIP and
@@ -170,11 +166,21 @@ Rule selection avoids evaluating thousands of irrelevant predicates per line:
   `Image` or `CommandLine`, Windows process rules are skipped without being
   executed. The gate is derived from the predicate itself: it is enabled only
   when the predicate is false on a row with no fields.
+- Every rule checks its Sigma `logsource` when the parsed format is a concrete
+  one (Apache/Nginx, audit, syslog, firewall, database, ...). Field-based rules
+  on generic JSON/KV/raw rows rely on the field gate because those formats do
+  not identify a vendor; CSV/Zeek rows additionally validate `service` against
+  `Channel` and require category fields (for example Sysmon `wmi_event` needs a
+  consumer/filter field). This stops proxy, Zeek, Azure or Windows rules from
+  firing on unrelated audit, web or firewall rows that happen to share field
+  names such as `name`, `user_agent` or `status`.
 - Keyword and negation-only rules run only for their Sigma `logsource`: web
   rules for Apache/Nginx/JSON/raw logs, Linux rules for syslog, and curated
-  rules without a `logsource` everywhere. This also prevents a proxy rule such
-  as "empty user agent" from firing on VMware logs that have no user agent at
-  all.
+  rules without a `logsource` everywhere. Proxy rules (`category: proxy`) run
+  on Squid/HAProxy and generic JSON/KV/raw logs, not on Apache/Nginx access
+  logs. Kernel dmesg timestamps (`[    0.145167]`) are not parsed as Xorg logs,
+  so negation rules such as "public RDP listener" no longer fire on kernel
+  boot messages.
 - A missing field is never treated as an empty string. `field: null` and
   `field|exists: false` remain the ways to match absence; `field: ''` matches
   only a present, empty value.
@@ -245,6 +251,19 @@ Domain indicators require a token boundary: `evil.com` matches inside
 `cdn.evil.com` and `evil.com/path`, but a short entry such as `u.gy` no longer
 matches `xu.gya` or random identifiers.
 
+### Reverse IOCs (allowlist)
+
+`iocs.whitelist`, `iocs.whitelist_files` and `iocs.whitelist_dirs` define
+reverse IOCs: indicators that must **never** be reported as IOC findings. They
+use the same types and matching semantics as normal IOCs, so an allowlisted
+domain also covers its subdomains, a CIDR allowlist covers every IP inside it
+and a whitelisted regex suppresses matching indicator values. Files may be CSV
+in the IOC schema, MISP/STIX, or plain text with one indicator per line
+(optional `type:value` prefix, `#` comments); inline values follow the same
+syntax (`10.0.0.5`, `domain:corp.example`, `hash_sha256:...`). The allowlist is
+applied across all modules, EVTX included, and `~/.local/vindex/whitelist` is
+loaded automatically in persistent mode.
+
 In the `files` module the matching scope depends on the file type:
 
 | File type | Hashes | Filename IOCs | Domain/URL/content IOCs |
@@ -294,9 +313,10 @@ scenarios:
           AND u.user_registered >= DATE_SUB(NOW(), INTERVAL 30 DAY)
 ```
 
-`tables` maps each `{alias}` placeholder to a suffix. On discovery, `users`
-matches `wp_users`, `jos_users` or `salsta_users`; the shortest match wins and
-equally specific candidates are reported as ambiguous instead of guessed. The
+`tables` maps each `{alias}` placeholder to a table-name suffix. On discovery,
+`users` matches any table ending in `users` (for example `app_users`); the
+shortest match wins and equally specific candidates are reported as ambiguous
+instead of guessed. The
 query may be `query` (all dialects) or `mysql`/`postgresql`/`sqlite`.
 Only one `SELECT`/`WITH` statement is accepted; comments, semicolons and
 write/DDL/file keywords (`INTO`, `LOAD_FILE`, `COPY`, `SET`, …) are rejected,
@@ -317,6 +337,7 @@ Bundled scenarios in `rules/internal/scenarios/`:
 | Joomla Super User with personal or disposable mailbox | `*_users` + `*_user_usergroup_map` |
 | Joomla administrator accounts created in the same minute | `*_users` + `*_user_usergroup_map` |
 | Joomla Super User that never logged in | `*_users` + `*_user_usergroup_map` |
+| Suspicious MySQL triggers touching auth or config tables | `TRIGGERS` |
 
 Use `vindex scenarios --check` to validate custom queries before a scan.
 
@@ -338,7 +359,7 @@ in the `sql` module:
 ## Bundled post-exploitation packs
 
 `rules/internal/` contains curated rules for database contents: Joomla/JCE
-(CVE-2026-48907), WordPress options and content, Drupal body fields, and generic
+(CVE-2026-48907), WordPress options and content, Drupal body fields, plus generic
 web shell, obfuscated JavaScript, SQL injection, reverse shell and credential
 detection. Add the pack directories to `rules.sigma_dirs` and
 `rules.python_dirs`; see `rules/internal/README.md` for the catalog and interpretation

@@ -108,6 +108,12 @@ def test_standard_sources_include_new_feeds():
             assert source.parser in _PARSERS, source.name
 
 
+def test_evtx_yara_is_disabled_by_default():
+    from vindex.config import EvtxConfig
+
+    assert EvtxConfig().yara_dirs == []
+
+
 def test_yara_db_full_reuses_file_rule_dirs():
     from vindex.config import RulesConfig
 
@@ -145,8 +151,8 @@ def test_effective_max_workers_explicit_wins(monkeypatch):
     assert ScanConfig(max_workers=0).effective_max_workers == 1
 
 
-def test_default_db_rule_dirs_include_internal_cms_packs():
-    """Internal CMS Sigma/Python packs must run on database rows by default."""
+def test_default_db_rule_dirs_include_internal_packs():
+    """Internal Sigma/Python packs must run on database rows by default."""
 
     from vindex.config import _INTERNAL_RULES_ROOT, VindexSettings
 
@@ -156,7 +162,7 @@ def test_default_db_rule_dirs_include_internal_cms_packs():
         expected = str(_INTERNAL_RULES_ROOT / subdir)
         assert expected in rules.sigma_dirs, f"{expected} not in sigma_dirs"
         assert expected in rules.python_dirs, f"{expected} not in python_dirs"
-    # Internal CMS pack paths are absolute and under the package data root.
+    # Internal pack paths are absolute and under the package data root.
     internal_subdirs = (
         "db", "generic", "joomla", "wordpress", "drupal",
         "magento", "moodle", "phpmyadmin", "prestashop",

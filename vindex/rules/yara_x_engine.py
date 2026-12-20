@@ -26,7 +26,7 @@ from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
 from vindex.rules.yara_engine import detect_filetype  # noqa: F401  (re-exported)
-from vindex.rules.yara_prune import drop_noise_rules
+from vindex.rules.yara_prune import drop_noise_rules, prune_fingerprint
 
 # Result of a pruning pass, per source file: ``None`` means the file is used
 # unchanged, otherwise it is the path of the pruned copy.
@@ -104,7 +104,13 @@ class YaraXHit:
         self.namespace = str(rule.namespace)
         # yara-python exposes matched strings as objects with ``identifier``;
         # the consumers only read the identifier, so plain strings are enough.
-        self.strings = [pattern.identifier for pattern in rule.patterns]
+        # YARA-X lists every pattern declared by a matching rule, so keep only
+        # the ones that actually produced a match.
+        self.strings = [
+            pattern.identifier
+            for pattern in rule.patterns
+            if not hasattr(pattern, "matches") or pattern.matches
+        ]
 
 
 class YaraXCompiledRule(CompiledRule):
@@ -567,6 +573,7 @@ class YaraXEngine(AbstractRuleEngine):
 def _yara_x_cache_paths(paths: list[str], cache_dir: str | Path) -> tuple[Path, Path]:
     hasher = hashlib.sha256()
     hasher.update(_yara_x_version().encode())
+    hasher.update(b":" + prune_fingerprint().encode("ascii"))
     for path in sorted(paths):
         hasher.update(path.encode("utf-8", errors="ignore"))
         try:

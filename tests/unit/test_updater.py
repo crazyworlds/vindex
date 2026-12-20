@@ -52,6 +52,59 @@ def test_sigma_archive_installs_only_rules(tmp_path):
     assert not (installed / "README.md").exists()
 
 
+def test_hayabusa_archive_keeps_repo_layout(tmp_path):
+    from vindex.rules.updater import RuleUpdater
+
+    archive = tmp_path / "hayabusa.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("hayabusa-rules-main/sigma/builtin/rule.yml", "title: s\n")
+        handle.writestr("hayabusa-rules-main/hayabusa/builtin/rule.yml", "title: h\n")
+        handle.writestr("hayabusa-rules-main/config/exclude_rules.txt", "# ids\n")
+    dest = tmp_path / "rules" / "hayabusa"
+
+    RuleUpdater(cache_dir=str(tmp_path / "cache")).update_hayabusa(
+        source_url=archive.as_uri(), dest_dir=dest
+    )
+
+    assert (dest / "sigma" / "builtin" / "rule.yml").exists()
+    assert (dest / "hayabusa" / "builtin" / "rule.yml").exists()
+    assert (dest / "config" / "exclude_rules.txt").exists()
+
+
+def test_base_update_includes_hayabusa(tmp_path, monkeypatch):
+    settings = VindexSettings.model_validate(
+        {
+            "update": {
+                "feeds": [],
+                "standard_sources": False,
+                "yara_dest": str(tmp_path / "yara"),
+                "sigma_dest": str(tmp_path / "sigma"),
+                "hayabusa_dest": str(tmp_path / "hayabusa"),
+            }
+        }
+    )
+
+    def _fake(self, source_url=None, dest_dir=None):
+        dest = Path(dest_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "rule.yml").write_text("title: x\n", encoding="utf-8")
+        return dest
+
+    monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_yara", _fake)
+    monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_sigma", _fake)
+    monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_hayabusa", _fake)
+
+    results = UpdateRunner(settings).run(only="base")
+
+    assert [result.name for result in results] == [
+        "yara-base",
+        "sigma-base",
+        "hayabusa-base",
+    ]
+    assert all(result.ok for result in results)
+    assert results[2].path == tmp_path / "hayabusa"
+
+
 def test_sigma_single_file_source(tmp_path):
     rule = tmp_path / "custom.yml"
     rule.write_text("title: single\n", encoding="utf-8")

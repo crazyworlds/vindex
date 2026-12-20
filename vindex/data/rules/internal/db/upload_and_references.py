@@ -30,7 +30,7 @@ UPLOAD_EXT_CONFIG = re.compile(
 )
 # Script paths in upload / media / cache directories.
 SCRIPT_IN_UPLOAD_DIR = re.compile(
-    r"(?:images|userupload|uploads?|media|tmp|cache|files|attachments)"
+    r"(?:images|[\w-]*uploads?|media|tmp|cache|files|attachments)"
     r"/[\w./%+-]{0,200}\." + EXEC_EXT + r"\b",
     re.IGNORECASE,
 )

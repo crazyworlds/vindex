@@ -35,11 +35,13 @@ scan:
   exclude_tables: ["tmp_*"]
   batch_size: 10000
   max_workers: null         # auto: min(8, cpu_count); set an int to override
-  use_processes: true       # worker processes for CPU-heavy log Sigma matching
+  use_processes: true       # worker processes for CPU-heavy log/EVTX Sigma matching
   resume: false
   scan_id: null
   yara_max_blob_size: 67108864
   yara_chunk_size: 1048576
+  aggregate_repeats: true
+  aggregate_repeat_threshold: 5
 
 rules:
   yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
@@ -56,6 +58,28 @@ iocs:
   misp_files: ["rules/external/iocs/misp_export.json"]
   stix_files: ["rules/external/iocs/stix_bundle.json"]
   csv_files: ["rules/external/iocs/hashes.csv", "rules/external/iocs/ips.csv"]
+  # Reverse IOCs (allowlist): indicators never reported as IOC findings.
+  whitelist: ["10.0.0.5", "domain:corp.example"]   # inline, optional type: prefix
+  whitelist_files: []   # CSV (IOC schema), MISP/STIX or plain text (one per line)
+  whitelist_dirs: []    # ~/.local/vindex/whitelist is included automatically
+
+network:
+  # Client networking context: corporate/NAT/egress ranges that are not RFC1918.
+  # Sigma filter selections that exclude local IP ranges (CIDR or textual
+  # prefixes such as "CLIENT: 10.") also exclude these ranges, and export
+  # anomaly analysis treats them as internal networks.
+  internal: []          # e.g. ["203.0.113.0/24"]
+
+suppress:
+  # Generic finding suppression (client allowlist/tuning). All configured
+  # selectors must match; matching findings are omitted from every output.
+  # Selectors: rule (glob on rule name/id), origin (db|files|logs|evtx|...),
+  # field, and a value predicate equals/contains/glob/regex/cidr.
+  # A value predicate requires field; field alone requires rule or origin.
+  - rule: "*DcSync*"
+    field: SubjectUserName
+    equals: "MSOL_abc123"
+    reason: "Entra Connect service account"
 
 output:
   handlers:
@@ -96,11 +120,13 @@ logging:
 | Section | Purpose |
 |---------|---------|
 | `database` | Connection URI and/or structured settings (SQLite, MySQL, PostgreSQL) |
-| `scan` | Enabled modules (`sql`, `files`, `logs`), table selection, batching, parallelism, YARA limits |
+| `scan` | Enabled modules (`sql`, `files`, `logs`, `evtx`), table selection, batching, parallelism, YARA limits, repeat aggregation |
 | `files` | File paths, excludes, size limit, YARA dirs, IOC/hash matching |
 | `logs` | Log paths, line format, Sigma dirs, line length, IOC matching |
 | `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
 | `iocs` | IOC sources: directories, MISP, STIX2, CSV |
+| `network` | Client internal/NAT CIDRs used by Sigma local-IP filters and export analysis |
+| `suppress` | Generic client allowlist/tuning rules applied to findings before output |
 | `update` | Base rule URLs, extra Sigma/YARA/IOC sources, IOC feeds |
 | `scenarios` | Read-only SQL hunts for cross-table correlation (bundled + inline) |
 | `output` | Enabled output handlers (jsonl, csv, sarif, console, table, html) |
@@ -183,34 +209,93 @@ shares the worker pool's connection.
 scan:
   modules: ["files"]          # files only, no database needed
   # modules: ["logs"]
-  # modules: ["sql", "files", "logs"]
+  # modules: ["evtx"]
+  # modules: ["sql", "files", "logs", "evtx"]
 
 files:
   paths: ["/var/www", "/opt/app"]
   exclude: ["**/.git/**", "**/node_modules/**"]
   max_file_size: 67108864
   follow_symlinks: false
-  ioc_matching: true
   hash_matching: true
   yara_fast: false            # true = faster, no string offsets in findings
   yara_timeout: 0             # seconds per file, 0 = no limit
 
 logs:
   paths: ["/var/log/nginx/*.log", "/var/log/apache2/*.log*"]
-  format: auto                # auto | apache | nginx | json | syslog | kv | raw
+  format: auto                # auto | apache | nginx | json | syslog | kv | raw | csv | audit | mail | firewall | dhcp | dns | web_error | nginx_error | samba | postgres | mysql | clamav | dpkg | pylog | dnsmasq | haproxy | openvpn | squid | cups_access | cups_error | apt | app | vpcflow | aws_alb | zeek | xorg | alternatives | cisco_asa | pfsense | paloalto
   sigma_dirs: ["rules/internal/web-logs"]
   max_line_length: 65536
-  ioc_matching: true
+  csv_delimiter: auto         # auto | "," | ";" | "\t" | "|"
+  csv_quotechar: '"'
+  csv_escapechar: null
+  csv_skipinitialspace: false
+  csv_has_header: true
+  csv_columns: []             # explicit column names (overrides header/headerless)
+  csv_encoding: utf-8-sig
+  csv_flatten_json: true
+  csv_auto_aliases: true      # built-in leaf/canonical aliases; false = raw fields
+  csv_aliases: {}             # canonical -> source names, e.g. {src_ip: [saddr]}
+  csv_mapping: {}             # header -> canonical field, e.g. {srcip: src_ip}
+
+evtx:
+  paths: ["/evidence/*.evtx"]
+  exclude: []
+  extra_sigma_dirs: []        # added to rules.sigma_dirs for EVTX only
+  hayabusa_dirs: ["rules/external/hayabusa"]  # curated Hayabusa-rules trees
+  yara_dirs: []               # opt-in YARA rules on each record's XML bytes (default off)
+  max_record_length: 65536
 ```
 
 Files are checked with YARA (the `yara-python` dependency is installed by default), sha256/sha1/md5,
-filename and text IOCs. Logs are parsed line by line: Apache/Nginx combined,
-JSON, syslog, `key=value` or raw. The parser exposes common Sigma field aliases
+filename and text IOCs. Logs are parsed line by line: Apache/Nginx combined and
+error logs, JSON/JSONL (nested objects also expose dotted fields such as
+`alert.signature` or `userIdentity.type`), BSD/ISO-8601/RFC 5424 syslog,
+`key=value`, CSV/TSV, Linux audit, SSH/sudo/PAM/cron (structured auth fields),
+Squid, HAProxy, dnsmasq, OpenVPN, Samba, PostgreSQL, MySQL, ClamAV, CUPS, apt/dpkg,
+Xorg, AWS ALB/VPC Flow, Zeek TSV, and firewall logs from iptables/UFW, Cisco ASA,
+pfSense/OPNsense filterlog, Palo Alto PAN-OS and FortiGate/Check Point/Sophos
+key=value syslog. The parser exposes common Sigma field aliases
 (`c-ip`, `cs-method`, `cs-uri-stem`, `sc-status`, `cs-user-agent`) and the
-original line, so keyword and field rules both work. IOC matching runs on every
+original line, so keyword and field rules both work.
+
+CSV logs are parsed automatically from `.csv`/`.tsv` (and `.gz`) files in
+`format: auto`, or forced with `format: csv`. UTF-7 encoded exports (for
+example EvtxECmd files starting with the escaped BOM `+//3//f/9-`) are decoded
+automatically when `csv_encoding` is left at its UTF-8 default, so quoted JSON
+payloads and their EventData fields are recovered. With `csv_auto_aliases:
+true` (default) dotted headers also expose their last segment (e.g.
+`_source.data.win.system.eventID → eventID`), JSON objects inside cells are
+flattened — including EvtxECmd `EventData.Data` name/value arrays — and
+timeline columns such as `Details`/`ExtraFieldInfo` (`Key: Value ¦ ...`) are
+expanded into fields, and common firewall/EDR columns receive canonical aliases
+(`srcip → src_ip`, `dstip → dst_ip`, `dstport → dst_port`, `devname → host`,
+...). The schema is data-driven, not bound to a specific vendor: for different
+layouts configure `csv_delimiter`, `csv_quotechar`, `csv_escapechar`,
+`csv_skipinitialspace`, `csv_encoding`, `csv_has_header` / `csv_columns`,
+`csv_aliases` (canonical → source names) and `csv_mapping` (header → canonical
+field); set `csv_auto_aliases: false` to keep only raw columns plus your
+explicit mappings. IOC matching runs on every
 line and on the parsed `user_agent` field, so IP/CIDR and known malicious
-user-agent indicators are both detected. Use `--files` / `--logs` on the command line to add paths and enable the
+user-agent indicators are both detected. Use `--files` / `--logs` / `--evtx` on the command line to add paths and enable the
 module without editing the configuration.
+
+EVTX records are parsed with `python-evtx` and flattened to Sigma fields
+(`EventID`, `Channel`, `Computer`, `EventData`/`UserData` values). EVTX shares
+`rules.sigma_dirs` with the other modules, selects rules with
+`product: windows` and filters them by `service`/`channel` and category;
+`evtx.extra_sigma_dirs` adds EVTX-only directories (which may also hold
+curated rules without a logsource). `evtx.hayabusa_dirs` loads Hayabusa-rules
+trees (`sigma/` and `hayabusa/` plus `config/`): the curated Hayabusa rules
+take precedence over SigmaHQ duplicates by title and Hayabusa's deprecated,
+unsupported, noisy and excluded rules are skipped. YARA rules on the record XML: log-oriented rules
+(`LOG_*`/`EVTX_*`) from `rules.yara_dirs` are applied automatically
+(`evtx.auto_log_yara`, default true), while `evtx.yara_dirs` adds extra
+directories without loading the binary file corpus; IOC matching is always
+enabled. With
+`use_processes: true`, EVTX files are
+scanned in worker processes and large files are split along their 64 KB chunks,
+so a single multi-hundred-megabyte Security log scales across all workers.
 
 Two filters keep large log sets manageable:
 
@@ -221,8 +306,12 @@ Two filters keep large log sets manageable:
 - **Log-source filtering.** Keyword and negation-only rules can match any text.
   They run only when their Sigma `logsource` matches the parsed format: web
   rules for Apache/Nginx/JSON/raw logs (`product: web`, `service: access-log`,
-  `category: webserver`, `proxy`) and Linux rules for syslog. Rules without a
-  `logsource` (the curated `rules/internal/web-logs` pack) always run.
+  `category: webserver`), proxy rules (`category: proxy`) for Squid/HAProxy and
+  generic JSON/KV/raw logs, and Linux rules for syslog. Field-based rules run
+  through the same compatibility check for concrete formats, while CSV/Zeek
+  rows also validate `service` against `Channel` and category-required fields.
+  Rules without a `logsource` (the curated `rules/internal/web-logs` pack)
+  always run.
 
 With `use_processes: true` the files are scanned by worker processes, which is
 what makes the full SigmaHQ set practical on multi-million-line logs. Keep
@@ -302,6 +391,7 @@ path, four an absolute one.
 update:
   sigma_dest: rules/external/sigma
   yara_dest: rules/external/yara
+  hayabusa_dest: rules/external/hayabusa
   extra_rules_dir: rules/external/extra
   ioc_dir: rules/external/iocs
   feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
@@ -350,7 +440,7 @@ Always check the upstream license before redistributing downloaded rules.
 
 `scenarios` runs read-only SQL hunts after the table scan. Each scenario maps
 `{alias}` placeholders to table-name suffixes, so the same rule works with any
-CMS prefix (`wp_`, `jos_`, `salsta_`, …).
+CMS prefix (`wp_`, `jos_`, `site_`, …).
 
 ```yaml
 scenarios:
@@ -371,6 +461,82 @@ scenarios:
 it per dialect. Only one `SELECT`/`WITH` statement is allowed: comments,
 semicolons and write/DDL/file keywords are rejected. `limit` caps returned rows.
 Use `vindex scenarios --check` to validate the queries.
+
+## Repeat aggregation
+
+Log and EVTX findings that repeat for the same rule, asset and primary subject
+(IP, account, process or path when present) are collapsed into one finding when
+their count reaches `scan.aggregate_repeat_threshold` (default 5):
+
+```yaml
+scan:
+  aggregate_repeats: true
+  aggregate_repeat_threshold: 5
+```
+
+The aggregated finding keeps the original rule metadata and a representative
+event, adds `meta.occurrences`, `meta.first_seen`, `meta.last_seen` and
+`meta.sample_locations` for evidence navigation. Clusters below the threshold
+stay one finding per event. Set `aggregate_repeats: false` to disable.
+
+## Internal networks and finding suppressions
+
+Downloaded rule sets cannot know a client's public NAT ranges, service accounts
+or expected boot processes. Vindex keeps the rules untouched and exposes two
+generic mechanisms instead.
+
+### `network.internal`
+
+List the client ranges that behave like local networks in addition to RFC1918,
+loopback and link-local addresses:
+
+```yaml
+network:
+  internal:
+    - "203.0.113.0/24"
+    - "198.51.100.0/24"
+```
+
+The same list can be passed on the command line with `vindex scan --internal`,
+which overrides the configured `network.internal`:
+
+```bash
+vindex scan --logs /var/log/auth.log --internal 193.94.10.0/24,10.0.0.0/8
+```
+
+Sigma rules that exclude local IPs in `filter*` selections (for example
+`Failed Logon From Public IP`, SMB/RDP logon rules or MSSQL failed-logon
+rules using textual prefixes such as `CLIENT: 10.`) receive these networks in
+the same filter selection, for both memory evaluation and SQL translation.
+Export anomaly analysis uses the same list, merged with the legacy
+`exports.internal` setting.
+
+### `suppress`
+
+Suppression rules are evaluated before findings reach any output handler. Every
+configured selector must match:
+
+* `rule` — case-insensitive glob against the rule name or rule id (`*DcSync*`).
+* `origin` — scan module: `db`, `files`, `logs`, `evtx`, `exports`, ...
+* `field` — field looked up in `matched_data.fields`, `matched_data` and `meta`.
+* value predicate — at least one of `equals`, `contains`, `glob`, `regex`
+  (case-insensitive) or `cidr` (matches any IPv4/IPv6 found in the field).
+  A value predicate requires `field`; `field` alone requires `rule` or `origin`.
+
+```yaml
+suppress:
+  - rule: "*DcSync*"
+    field: SubjectUserName
+    equals: "MSOL_abc123"
+    reason: "Entra Connect service account"
+  - rule: "*Sacrificial Process*"
+    field: Image
+    glob: '*\\System32\\smss.exe'
+    reason: "Windows boot process"
+  - rule: "User Logoff Event"
+    origin: evtx
+    reason: "Informational logoff noise"
+```
 
 ## Pseudonymization for AI analysis
 
