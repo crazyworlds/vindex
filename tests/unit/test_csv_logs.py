@@ -262,6 +262,210 @@ def test_csv_web_row_still_triggers_web_keyword_rules(tmp_path):
     assert [match.rule_name for match in result.matches] == ["web exploit keyword"]
 
 
+def test_csv_firewall_headers_with_spaces_and_variants_are_canonicalized():
+    headers = prepare_csv_headers(
+        ["IP sorgente", "IP destinazione", "Porta di destinazione", "Azione"]
+    )
+    fields = csv_row_fields(
+        headers, ["203.0.113.5", "198.51.100.9", "443", "allow"]
+    )
+    assert fields["src_ip"] == "203.0.113.5"
+    assert fields["dst_ip"] == "198.51.100.9"
+    assert fields["dst_port"] == "443"
+    assert fields["action"] == "allow"
+    assert "src_port" not in fields
+
+    short = csv_row_fields(
+        prepare_csv_headers(["SrcIP", "DstIP", "DstPort", "SrcPort", "Action", "Proto"]),
+        ["203.0.113.5", "198.51.100.9", "443", "54321", "deny", "6"],
+    )
+    assert short["src_ip"] == "203.0.113.5"
+    assert short["dst_ip"] == "198.51.100.9"
+    assert short["dst_port"] == "443"
+    assert short["src_port"] == "54321"
+    assert short["action"] == "deny"
+    assert short["protocol"] == "TCP"
+    assert short["protocol_id"] == "6"
+
+
+def test_csv_generic_firewall_headers_match_sigma_rules(tmp_path):
+    content = (
+        "Source IP,Destination IP,Destination Port,Source Port,Action\n"
+        "203.0.113.5,198.51.100.9,443,54321,allow\n"
+        "203.0.113.6,198.51.100.9,80,54322,deny\n"
+    )
+    rule = {
+        "title": "generic firewall allow",
+        "logsource": {"category": "firewall"},
+        "detection": {
+            "selection": {
+                "src_ip": "203.0.113.5",
+                "dst_ip": "198.51.100.9",
+                "dst_port": "443",
+                "action": "allow",
+            },
+            "condition": "selection",
+        },
+    }
+    result = _scan(tmp_path, content, [rule])
+    assert result.rows_scanned == 2
+    assert [match.rule_name for match in result.matches] == ["generic firewall allow"]
+    match = result.matches[0]
+    fields = match.matched_data["fields"]
+    assert fields["src_ip"] == "203.0.113.5"
+    assert fields["src_port"] == "54321"
+    assert fields["dst_port"] == "443"
+    assert match.meta["log_format"] == "csv"
+
+
+def test_firewall_blocked_isolated_ioc_is_dropped(tmp_path):
+    content = (
+        "srcip,dstip,dstport,action\n"
+        "45.74.3.156,198.51.100.9,443,blocked\n"
+    )
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="45.74.3.156", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert result.matches == []
+
+
+def test_firewall_blocked_inbound_repeated_ioc_is_downgraded(tmp_path):
+    rows = "\n".join(
+        "45.74.3.156,198.51.100.9,443,blocked" for _ in range(15)
+    )
+    content = "srcip,dstip,dstport,action\n" + rows + "\n"
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="45.74.3.156", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert len(result.matches) == 15
+    assert {match.severity for match in result.matches} == {"MEDIUM"}
+    assert all(match.meta["firewall_blocked"] is True for match in result.matches)
+    assert all(match.meta["severity_original"] == "HIGH" for match in result.matches)
+
+
+def test_firewall_inbound_below_15_is_dropped(tmp_path):
+    rows = "\n".join(
+        "45.74.3.156,198.51.100.9,443,blocked" for _ in range(14)
+    )
+    content = "srcip,dstip,dstport,action\n" + rows + "\n"
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="45.74.3.156", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert result.matches == []
+
+
+def test_firewall_inbound_multiple_sources_below_threshold_are_dropped(tmp_path):
+    content = (
+        "srcip,dstip,dstport,action\n"
+        "45.74.3.156,198.51.100.9,443,blocked\n"
+        "45.74.3.157,198.51.100.9,443,blocked\n"
+    )
+    iocs = [
+        IOCEntry(type=IOCType.CIDR, value="45.74.0.0/18", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert result.matches == []
+
+
+def test_firewall_outbound_multiple_destinations_keep_original_severity(tmp_path):
+    content = (
+        "srcip,dstip,dstport,action\n"
+        "10.0.0.5,8.8.8.8,53,blocked\n"
+        "10.0.0.5,1.1.1.1,53,blocked\n"
+    )
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="8.8.8.8", source="test", severity="HIGH"),
+        IOCEntry(type=IOCType.IPV4, value="1.1.1.1", source="test", severity="HIGH"),
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert len(result.matches) == 2
+    assert {match.severity for match in result.matches} == {"HIGH"}
+    assert all(
+        match.meta["firewall_direction"] == "outbound" for match in result.matches
+    )
+    assert all(
+        match.meta["firewall_destination_ioc"] is True for match in result.matches
+    )
+
+
+def test_firewall_outbound_multiple_ports_keep_original_severity(tmp_path):
+    content = (
+        "srcip,dstip,dstport,action\n"
+        "10.0.0.5,8.8.8.8,80,blocked\n"
+        "10.0.0.5,8.8.8.8,443,blocked\n"
+    )
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="8.8.8.8", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert len(result.matches) == 2
+    assert {match.severity for match in result.matches} == {"HIGH"}
+    assert all(
+        match.meta["firewall_direction"] == "outbound" for match in result.matches
+    )
+
+
+def test_firewall_outbound_single_ioc_keeps_original_severity(tmp_path):
+    content = (
+        "srcip,dstip,dstport,action\n"
+        "10.0.0.5,8.8.8.8,443,blocked\n"
+    )
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="8.8.8.8", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert len(result.matches) == 1
+    assert result.matches[0].severity == "HIGH"
+    assert result.matches[0].meta["firewall_internal_source"] is True
+    assert result.matches[0].meta["firewall_destination_ioc"] is True
+    assert result.matches[0].meta["firewall_direction"] == "outbound"
+
+
+def test_firewall_inbound_allowed_below_threshold_is_dropped(tmp_path):
+    content = (
+        "srcip,dstip,dstport,action\n"
+        "45.74.3.156,198.51.100.9,443,allowed\n"
+    )
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="45.74.3.156", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert result.matches == []
+
+
+def test_firewall_inbound_allowed_repeated_keeps_original_severity(tmp_path):
+    rows = "\n".join(
+        "45.74.3.156,198.51.100.9,443,allowed" for _ in range(15)
+    )
+    content = "srcip,dstip,dstport,action\n" + rows + "\n"
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="45.74.3.156", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs)
+    assert len(result.matches) == 15
+    assert {match.severity for match in result.matches} == {"HIGH"}
+    assert all("firewall_blocked" not in match.meta for match in result.matches)
+    assert all(
+        match.meta["firewall_direction"] == "inbound" for match in result.matches
+    )
+
+
+def test_firewall_filter_can_be_disabled(tmp_path):
+    content = (
+        "srcip,dstip,dstport,action\n"
+        "45.74.3.156,198.51.100.9,443,blocked\n"
+    )
+    iocs = [
+        IOCEntry(type=IOCType.IPV4, value="45.74.3.156", source="test", severity="HIGH")
+    ]
+    result = _scan(tmp_path, content, [], iocs=iocs, firewall_filter=False)
+    assert len(result.matches) == 1
+    assert result.matches[0].severity == "HIGH"
+
+
 def test_csv_auto_aliases_can_be_disabled_and_extended():
     headers = prepare_csv_headers(["addr", "dst"])
     row = ["1.2.3.4", "5.6.7.8"]

@@ -1082,3 +1082,35 @@ def test_aggregated_log_sample_renders_sample_lines_not_raw_json(tmp_path):
     html = p.read_text(encoding="utf-8")
     assert "GET /admin HTTP/1.1" in html
     assert "{&quot;log_format&quot;" not in html
+
+
+def test_interactive_ui_controls_and_triage_present(tmp_path):
+    """The report exposes theme toggle, severity bar, collapsible overview
+    sections, sorting/triage filters, CSV export, and print styles."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(_sample())
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert 'id="themeToggle"' in html
+    assert "@media print" in html
+    assert 'class="sev-bar"' in html
+    assert 'class="sev-seg s-crit"' in html
+    assert 'data-collapse="coverageBody"' in html
+    assert 'data-collapse="breakdownBody"' in html
+    assert 'id="sortFilter"' in html
+    assert 'id="triageFilter"' in html
+    assert 'id="toggleExcludeDrawer"' in html
+    assert 'id="excludeDrawer" hidden' in html
+    assert 'id="critHighBtn"' in html
+    assert 'id="pinFilters"' in html
+    assert 'id="resetFilters"' in html
+    assert 'id="exportVisibleCsv"' in html
+    assert 'id="scrollTopBtn"' in html
+    assert "TRIAGE_STATES" in html
+    assert "vindex:triage:" in html
+    assert "searchableText" in html
+    assert "extractTimestampRange" in html
+    assert 'data-ts-start' in html
+    assert 'data-ts-end' in html

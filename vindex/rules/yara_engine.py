@@ -61,8 +61,17 @@ DEFAULT_EXTERNALS: dict[str, object] = {
 
 
 def detect_filetype(data: bytes) -> str:
-    """Best-effort file type name used by THOR/signature-base style rules."""
+    """Best-effort file type name used by THOR/signature-base style rules.
 
+    Accepts bytes-like objects as well (e.g. ``mmap.mmap``): only the leading
+    magic bytes are inspected, so slicing first is cheap.
+    """
+
+    if not isinstance(data, (bytes, bytearray)):
+        try:
+            data = bytes(data[:16])
+        except Exception:
+            return ""
     if data.startswith(b"\x7fELF"):
         return "ELF"
     if data.startswith(b"MZ"):
@@ -139,7 +148,15 @@ class YaraCompiledRule(CompiledRule):
         if timeout:
             kwargs["timeout"] = timeout
         try:
-            return self._compiled.match(data=data, **kwargs)  # type: ignore[attr-defined]
+            try:
+                return self._compiled.match(data=data, **kwargs)  # type: ignore[attr-defined]
+            except TypeError:
+                # Older yara-python builds reject buffer objects such as
+                # mmap.mmap: materialize bytes and retry without changing
+                # which rules run.
+                if isinstance(data, (bytes, bytearray)):
+                    raise
+                return self._compiled.match(data=bytes(data), **kwargs)  # type: ignore[attr-defined]
         except Exception as exc:  # pragma: no cover - yara-specific
             raise RuleError(f"YARA match failed for {self._rule_id}: {exc}") from exc
 

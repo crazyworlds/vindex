@@ -145,6 +145,30 @@ def score_note(text: str) -> tuple[int, list[str], dict[str, list[str]]]:
     return score, markers, ids
 
 
+def is_ransom_note_file(path: Path, *, limit: int = 256 * 1024) -> bool:
+    """Return True when ``path`` is a text file that scores as a ransom note."""
+    if not _is_note_candidate(path):
+        return False
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return False
+    if size == 0 or size > limit:
+        return False
+    text = _read_text(path, limit)
+    if not text:
+        return False
+    score, _markers, _ids = score_note(text)
+    return score >= NOTE_SCORE
+
+
+def is_encrypted_suffix(path: Path) -> bool:
+    """Return True when the file name has a known or generic encrypted tail."""
+    if _SUFFIX.search(path.name):
+        return True
+    return _appended_tail(path.name) is not None
+
+
 def victim_ids(text: str) -> list[str]:
     """Identifier printed after a 'victim/your ID' label (the next short token)."""
 
@@ -198,7 +222,30 @@ def _walk(roots: list[Path]):
 # Tails that normally follow a file in ordinary use (backups, copies), not encryption.
 _BENIGN_TAILS = frozenset(
     ".bak .old .tmp .orig .copy .save .swp .part .crdownload .zip .gz .7z .rar .tar "
-    ".1 .2 .3".split()
+    ".backup .disabled .dist .sample .example .1 .2 .3".split()
+)
+
+# Common final extensions: a file with an unknown extension appended after one
+# of these (``report.pdf.hyflock``) is a classic ransomware rename.
+_KNOWN_EXTENSIONS = frozenset(
+    {
+        ".txt", ".md", ".rst", ".rtf", ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+        ".ppt", ".pptx", ".odt", ".ods", ".odp", ".csv", ".tsv", ".log", ".xml",
+        ".html", ".htm", ".xhtml", ".json", ".jsonl", ".ndjson", ".yaml", ".yml",
+        ".toml", ".ini", ".conf", ".cfg", ".env", ".css", ".scss", ".sass", ".less",
+        ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".php", ".phtml", ".py",
+        ".rb", ".pl", ".pm", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp",
+        ".cs", ".java", ".kt", ".swift", ".sh", ".bat", ".ps1", ".sql", ".db",
+        ".sqlite", ".sqlite3", ".mdb", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+        ".bmp", ".tif", ".tiff", ".svg", ".ico", ".mp3", ".wav", ".ogg", ".flac",
+        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".zip", ".gz", ".bz2",
+        ".xz", ".7z", ".rar", ".tar", ".tgz", ".jar", ".war", ".iso", ".img",
+        ".vhd", ".vmdk", ".e01", ".dd", ".raw", ".bin", ".exe", ".dll", ".so",
+        ".dylib", ".class", ".o", ".obj", ".eml", ".msg", ".mbox", ".pst", ".ost",
+        ".evtx", ".evt", ".mta", ".mem", ".pdb", ".ttf", ".otf", ".woff", ".woff2",
+        ".lnk", ".url", ".reg", ".mui", ".cat", ".sys", ".drv", ".msi", ".cab",
+        ".dwg", ".dxf", ".psd", ".ai", ".indd", ".ics", ".vcf", ".sqlite-journal",
+    }
 )
 
 
@@ -218,6 +265,50 @@ def _sibling_tail(name: str, siblings: frozenset[str]) -> str | None:
     return tail
 
 
+def _appended_tail(name: str) -> str | None:
+    """Custom extension appended after a normal extension: ``report.pdf.hyflock``.
+
+    Unlike :func:`_sibling_tail` this works even when the original file was
+    deleted or moved away. Normal compound names (``archive.tar.gz``,
+    ``jquery.min.js``) are rejected because their final extension is known.
+    """
+
+    tail = Path(name).suffix.lower()
+    if not tail or tail in _BENIGN_TAILS or tail in _KNOWN_EXTENSIONS:
+        return None
+    previous = Path(name[: -len(tail)]).suffix.lower()
+    if not previous:
+        return None
+    if previous in _KNOWN_EXTENSIONS:
+        return tail
+    # Cover uncommon business formats (``drawing.dwg.hyflock``) while avoiding
+    # date/number fragments such as ``report.2026.lock``.
+    if re.fullmatch(r"\.[a-z][a-z0-9]{0,11}", previous):
+        return tail
+    return None
+
+
+def _custom_tail(name: str) -> str | None:
+    """Final extension when it is not a known/benign file type (``a.hyflock``)."""
+    tail = Path(name).suffix.lower()
+    if not tail or tail in _BENIGN_TAILS or tail in _KNOWN_EXTENSIONS:
+        return None
+    return tail
+
+
+def _is_note_candidate(path: Path) -> bool:
+    """Whether the content may be a ransom note.
+
+    Known text types are inspected, and so are files with a custom/unknown
+    extension (ransom notes are sometimes renamed with the ransomware
+    extension). Known binary or ordinary formats are skipped.
+    """
+    suffix = path.suffix.lower()
+    if suffix in _TEXT_SUFFIXES:
+        return True
+    return suffix not in _KNOWN_EXTENSIONS and suffix not in _BENIGN_TAILS
+
+
 def analyze(
     roots: list[Path], *, note_limit: int = 256 * 1024, suffix_min: int = 3, digest=None
 ) -> RansomwareReport:
@@ -229,7 +320,27 @@ def analyze(
 
     report = RansomwareReport(recognized=False)
     suffix_counts: dict[str, dict[str, Any]] = {}
+    bare_counts: dict[str, dict[str, Any]] = {}
+    note_tokens: set[str] = set()
     collected: dict[str, list[str]] = {}
+
+    def record(
+        store: dict[str, dict[str, Any]], key: str, basis: str, path: Path
+    ) -> None:
+        entry = store.setdefault(
+            key,
+            {"count": 0, "examples": [], "basis": basis, "first_seen": "", "last_seen": ""},
+        )
+        entry["count"] += 1
+        if len(entry["examples"]) < 5:
+            entry["examples"].append(str(path))
+        stamp = _mtime_iso(path)
+        if stamp:
+            if not entry["first_seen"] or stamp < entry["first_seen"]:
+                entry["first_seen"] = stamp
+            if stamp > entry["last_seen"]:
+                entry["last_seen"] = stamp
+
     for path, siblings in _walk(roots):
         report.files_seen += 1
         match = _SUFFIX.search(path.name)
@@ -238,21 +349,16 @@ def analyze(
         if key is None:
             key = _sibling_tail(path.name, siblings)
             basis = "sibling"
+        if key is None:
+            key = _appended_tail(path.name)
+            basis = "extension"
         if key:
-            entry = suffix_counts.setdefault(
-                key,
-                {"count": 0, "examples": [], "basis": basis, "first_seen": "", "last_seen": ""},
-            )
-            entry["count"] += 1
-            if len(entry["examples"]) < 5:
-                entry["examples"].append(str(path))
-            stamp = _mtime_iso(path)
-            if stamp:
-                if not entry["first_seen"] or stamp < entry["first_seen"]:
-                    entry["first_seen"] = stamp
-                if stamp > entry["last_seen"]:
-                    entry["last_seen"] = stamp
-        if path.suffix.lower() not in _TEXT_SUFFIXES:
+            record(suffix_counts, key, basis, path)
+        else:
+            custom = _custom_tail(path.name)
+            if custom:
+                record(bare_counts, custom, "note", path)
+        if not _is_note_candidate(path):
             continue
         try:
             stat = path.stat()
@@ -277,6 +383,9 @@ def analyze(
                 mtime=_mtime_iso(path),
             )
         )
+        note_tokens.update(
+            token.lower() for token in re.findall(r"[A-Za-z0-9]{2,32}", text)
+        )
         for kind, values in ids.items():
             collected.setdefault(kind, [])
             collected[kind].extend(v for v in values if v not in collected[kind])
@@ -287,6 +396,10 @@ def analyze(
             if hint not in report.name_hints:
                 report.name_hints.append(hint)
 
+    for tail, entry in bare_counts.items():
+        token = tail.lstrip(".").lower()
+        if token in note_tokens and entry["count"] >= suffix_min:
+            suffix_counts.setdefault(tail, entry)
     report.suffixes = {
         key: value for key, value in suffix_counts.items() if value["count"] >= suffix_min
     }
@@ -295,6 +408,18 @@ def analyze(
     if report.recognized:
         report.iocs = _iocs(report)
     return report
+
+
+def _suffix_severity(report: RansomwareReport, info: dict[str, Any]) -> str:
+    """Encrypted-file findings are HIGH with a note or a known suffix pattern.
+
+    A suffix inferred only from a sibling/extension heuristic without any
+    recognized ransom note stays MEDIUM because it can also be a benign copy
+    or backup convention.
+    """
+    if report.notes or info.get("basis") == "pattern":
+        return "HIGH"
+    return "MEDIUM"
 
 
 def _iocs(report: RansomwareReport) -> list[dict[str, str]]:
@@ -336,7 +461,7 @@ def _iocs(report: RansomwareReport) -> list[dict[str, str]]:
                 "basis": report.suffixes[suffix]["basis"],
             },
             # A sibling-derived tail can also be a backup or copy suffix: lower severity.
-            severity="HIGH" if report.suffixes[suffix]["basis"] == "pattern" else "MEDIUM",
+            severity=_suffix_severity(report, report.suffixes[suffix]),
         )
     for note in report.notes:
         add("filename", Path(note.path).name, "ransomware:note-name", "ransomware,note")
@@ -379,7 +504,7 @@ def to_findings(report: RansomwareReport, source: str) -> list[RuleMatch]:
                 rule_id=f"ransomware:suffix:{suffix}",
                 rule_type="RANSOMWARE",
                 rule_name="Encrypted file suffix",
-                severity="HIGH" if info.get("basis") == "pattern" else "MEDIUM",
+                severity=_suffix_severity(report, info),
                 tags=["ransomware", "suffix"],
                 meta={
                     "suffix": suffix,

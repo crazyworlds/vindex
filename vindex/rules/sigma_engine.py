@@ -11,6 +11,7 @@ The in-memory evaluator implements the commonly used Sigma detection subset:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import ipaddress
@@ -353,6 +354,21 @@ class SigmaEngine(AbstractRuleEngine):
         if not isinstance(compiled, SigmaCompiledRule):
             raise RuleError("SigmaEngine received a non-Sigma compiled rule")
 
+        if compiled.predicate is None:
+            return []
+        # Predicate evaluation is pure CPU work: run it in a thread so the
+        # event loop can keep prefetching the next DB batch and serve the
+        # concurrently running file/log/EVTX modules.
+        return await asyncio.to_thread(
+            self._scan_batch_sync, batch, compiled, prepared_rows
+        )
+
+    def _scan_batch_sync(
+        self,
+        batch: RowBatch,
+        compiled: SigmaCompiledRule,
+        prepared_rows: list[dict[str, Any]] | None = None,
+    ) -> list[RuleMatch]:
         predicate = compiled.predicate
         if predicate is None:
             return []

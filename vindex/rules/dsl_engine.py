@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -126,6 +127,11 @@ class DslEngine(AbstractRuleEngine):
         if not isinstance(compiled, DslCompiledRule):
             raise RuleError("DslEngine received a non-DSL compiled rule")
 
+        return await asyncio.to_thread(self._scan_batch_sync, batch, compiled)
+
+    def _scan_batch_sync(
+        self, batch: RowBatch, compiled: DslCompiledRule
+    ) -> list[RuleMatch]:
         rule: DslCompiledRule = compiled
         matches: list[RuleMatch] = []
         fn = self._OPS[rule.op]

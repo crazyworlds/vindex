@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from bisect import bisect_right
 from typing import Any
 
@@ -108,7 +109,9 @@ class _IPv4Ranges:
             self._max_end.append(running)
 
     def lookup(self, address: ipaddress.IPv4Address) -> list[IOCEntry]:
-        value = int(address)
+        return self.lookup_int(int(address))
+
+    def lookup_int(self, value: int) -> list[IOCEntry]:
         index = bisect_right(self._starts, value) - 1
         hits: list[IOCEntry] = []
         while index >= 0 and self._max_end[index] >= value:
@@ -156,6 +159,34 @@ class IOCMatcher:
             self._allowlist_matcher = IOCMatcher(
                 self.allowlist, max_cell_length=max_cell_length
             )
+
+    # -- serialization ------------------------------------------------------
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Pickle without the optional C automaton (not serializable).
+
+        Worker processes receive the parent's prebuilt matcher instead of
+        reloading and rebuilding every IOC feed. The C automaton is rebuilt
+        from ``_substring`` on unpickling.
+        """
+
+        state = self.__dict__.copy()
+        state["_c_automaton"] = None
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        if self._substring and self._c_automaton is None and self._automaton is None:
+            if _pyahocorasick is not None:
+                words = [ioc.value.lower() for ioc in self._substring]
+                grouped: dict[str, list[int]] = {}
+                for index, word in enumerate(words):
+                    grouped.setdefault(word, []).append(index)
+                automaton = _pyahocorasick.Automaton()
+                for word, indices in grouped.items():
+                    automaton.add_word(word, indices)
+                automaton.make_automaton()
+                self._c_automaton = automaton
 
     # -- construction -------------------------------------------------------
 
@@ -232,11 +263,14 @@ class IOCMatcher:
         matches: list[RuleMatch] = []
         # The same indicator can come from several feeds; report it once per cell.
         seen: set[tuple[str, str]] = set()
+        lowered: str | None = None
 
-        for ioc in self._exact.get(text.lower(), ()) if self._exact else ():
-            if (ioc.type, ioc.value) not in seen:
-                seen.add((ioc.type, ioc.value))
-                matches.append(self._make_match(ioc, column, text, row))
+        if self._exact:
+            lowered = text.lower()
+            for ioc in self._exact.get(lowered, ()):
+                if (ioc.type, ioc.value) not in seen:
+                    seen.add((ioc.type, ioc.value))
+                    matches.append(self._make_match(ioc, column, text, row))
 
         if self._ip_exact or self._v4_ranges is not None or self._v6_networks:
             for ioc in self._ip_hits(text):
@@ -247,7 +281,8 @@ class IOCMatcher:
         if (
             self._c_automaton is not None or self._automaton is not None
         ) and len(text) >= self._min_substring:
-            lowered = text.lower()
+            if lowered is None:
+                lowered = text.lower()
             if self._c_automaton is not None:
                 hits_iter = (
                     (end, index)
@@ -287,7 +322,7 @@ class IOCMatcher:
                 continue
             matches.append(self._make_match(ioc, column, text, row))
 
-        if self._allowlist_matcher is not None:
+        if matches and self._allowlist_matcher is not None:
             matches = [match for match in matches if not self._is_allowlisted(match.rule_name)]
 
         return matches
@@ -304,18 +339,24 @@ class IOCMatcher:
         if not _HAS_DIGIT.search(text):
             return hits
 
-        for token in _IPV4_TOKEN.findall(text):
-            entries = self._ip_exact.get(token)
-            if entries:
-                hits.extend(entries)
-            if self._v4_ranges is not None:
-                try:
-                    address = ipaddress.IPv4Address(token)
-                except ValueError:
-                    continue
-                hits.extend(self._v4_ranges.lookup(address))
+        if "." in text and (self._ip_exact or self._v4_ranges is not None):
+            v4_ranges = self._v4_ranges
+            ip_exact = self._ip_exact
+            inet_pton = socket.inet_pton
+            af_inet = socket.AF_INET
+            from_bytes = int.from_bytes
+            for token in _IPV4_TOKEN.findall(text):
+                entries = ip_exact.get(token)
+                if entries:
+                    hits.extend(entries)
+                if v4_ranges is not None:
+                    try:
+                        packed = inet_pton(af_inet, token)
+                    except OSError:
+                        continue
+                    hits.extend(v4_ranges.lookup_int(from_bytes(packed, "big")))
 
-        if self._v6_networks or self._has_v6_exact:
+        if ":" in text and (self._v6_networks or self._has_v6_exact):
             for token in _IPV6_TOKEN.findall(text):
                 try:
                     address = ipaddress.ip_address(token)

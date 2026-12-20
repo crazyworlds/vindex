@@ -250,7 +250,13 @@ class FileScanner:
 
     # -- scan ---------------------------------------------------------------
 
-    async def scan(self, on_chunk: Any | None = None) -> ScanResult:
+    async def scan(
+        self,
+        on_chunk: Any | None = None,
+        *,
+        paths: list[Path] | None = None,
+        enumerate_seconds: float | None = None,
+    ) -> ScanResult:
         """Scan every configured path with a staged pipeline.
 
         1. enumerate the targets (fast, on the event loop);
@@ -260,6 +266,10 @@ class FileScanner:
            slowest files do not serialize the tail;
         4. hand each completed chunk to ``on_chunk`` so outputs stay live and
            memory does not grow with the size of the scan.
+
+        ``paths`` can be supplied when the caller already enumerated the
+        targets (e.g. to size a progress bar), avoiding a second full walk of
+        the filesystem.
         """
 
         import time
@@ -272,18 +282,23 @@ class FileScanner:
 
         started = time.perf_counter()
         enum_errors: list[str] = []
-        paths = list(
-            expand_paths(
-                self.config.paths,
-                exclude=self.config.exclude,
-                follow_symlinks=self.config.follow_symlinks,
-                on_error=lambda exc: enum_errors.append(str(exc)),
+        if paths is None:
+            paths = list(
+                expand_paths(
+                    self.config.paths,
+                    exclude=self.config.exclude,
+                    follow_symlinks=self.config.follow_symlinks,
+                    on_error=lambda exc: enum_errors.append(str(exc)),
+                )
             )
-        )
+            if enumerate_seconds is None:
+                enumerate_seconds = time.perf_counter() - started
+        else:
+            paths = list(paths)
         if self.custody is not None:
             for path in paths:
                 self.custody.add_file(path, module="files")
-        self.stats["enumerate"] = time.perf_counter() - started
+        self.stats["enumerate"] = enumerate_seconds or 0.0
         workers = max(1, self.settings.scan.effective_max_workers)
 
         result = ScanResult(table="files", schema=None, rows_scanned=len(paths))
@@ -344,7 +359,9 @@ class FileScanner:
             return ErrorMatch(error)
         if data is None:
             return []
-        matches, hash_s, yara_s, ioc_s = await self._call(self._match_file, path, data)
+        matches, hash_s, yara_s, ioc_s = await self._call(
+            self._match_file, path, data
+        )
         self.stats["hash"] += hash_s
         self.stats["yara"] += yara_s
         self.stats["ioc"] += ioc_s
@@ -539,7 +556,7 @@ class FileScanner:
                 return matches
             text = "\n".join(_printable_strings(data))
         else:
-            text = data.decode("utf-8", errors="ignore")
+            text = bytes(data).decode("utf-8", errors="ignore")
 
         if not vendor:
             for chunk in _chunks(text):

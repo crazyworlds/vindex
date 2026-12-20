@@ -650,3 +650,22 @@ def test_select_files_keeps_evtx_only_and_drops_identical_copies(tmp_path):
     assert files == [first, other, unnamed]
     assert duplicates == [(duplicate, first)]
     assert skipped == 3
+
+
+def test_evtx_worker_respects_no_cache(tmp_path, monkeypatch):
+    import vindex.core.evtx_scanner as es
+
+    seen_cache_dirs: list[object] = []
+
+    def fake_compile_yara(settings, yara_engine, cache_dir=None):
+        seen_cache_dirs.append(cache_dir)
+        return []
+
+    monkeypatch.setattr(es, "compile_evtx_yara_rules", fake_compile_yara)
+    settings = _settings(tmp_path)
+    payload = settings.model_dump(mode="json")
+
+    es._init_evtx_worker(payload, compiled_payload=None, use_cache=False)
+    es._init_evtx_worker(payload, compiled_payload=None, use_cache=True)
+
+    assert seen_cache_dirs == [None, settings.rules.cache_dir]

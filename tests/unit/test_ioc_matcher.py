@@ -233,6 +233,18 @@ def test_ipv4_is_found_inside_text():
     assert matcher.match_row({"log": "src=1.2.3.45 port=443"}, ["log"]) == []
 
 
+def test_cidr_rejects_leading_zero_and_non_ascii_ipv4_tokens():
+    matcher = IOCMatcher(
+        [
+            IOCEntry(type=IOCType.CIDR, value="192.168.0.0/16", source="s"),
+            IOCEntry(type=IOCType.CIDR, value="8.0.0.0/8", source="s"),
+        ]
+    )
+    assert matcher.match_row({"note": "host 192.168.1.20"}, ["note"])
+    for text in ("192.168.01.1", "010.0.0.1", "١٩٢.168.1.1"):
+        assert matcher.match_row({"note": text}, ["note"]) == []
+
+
 def test_cidr_matches_addresses_inside_text():
     matcher = IOCMatcher([IOCEntry(type=IOCType.CIDR, value="10.0.0.0/8", source="s")])
     assert len(matcher.match_row({"log": "client 10.1.2.3"}, ["log"])) == 1

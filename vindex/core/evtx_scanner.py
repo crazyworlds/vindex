@@ -16,6 +16,7 @@ import asyncio
 import math
 import multiprocessing
 import os
+import pickle
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -45,7 +46,6 @@ from vindex.models import RuleMatch, ScanResult
 from vindex.progress import ScanProgress
 from vindex.rules.registry import discover_rule_files
 from vindex.rules.sigma_engine import SigmaCompiledRule, SigmaEngine
-from vindex.rules.yara_engine import detect_filetype
 from vindex.utils.spawn import safe_worker_spawn
 
 _FIELD_LIMIT = 1000
@@ -139,6 +139,8 @@ def compile_evtx_sigma_rules(
     settings: VindexSettings,
     engine: SigmaEngine,
     *,
+    cache: Any | None = None,
+    config_hash: str = "",
     on_error: Callable[[Any, Exception], None] | None = None,
 ) -> list[SigmaCompiledRule]:
     """Compile the EVTX Sigma rule set from Sigma + EVTX-extra + Hayabusa.
@@ -158,13 +160,26 @@ def compile_evtx_sigma_rules(
     ]
     rules: list[SigmaCompiledRule] = []
     hayabusa_titles: set[str] = set()
+
+    def _compile(path: Any) -> SigmaCompiledRule:
+        if cache is not None and config_hash:
+            cached = cache.get(str(path), config_hash)
+            if isinstance(cached, SigmaCompiledRule):
+                return cached
+        compiled = engine.compile(path)
+        if not isinstance(compiled, SigmaCompiledRule):
+            raise TypeError("EVTX Sigma rule did not compile to SigmaCompiledRule")
+        if cache is not None and config_hash:
+            cache.set(str(path), config_hash, compiled)
+        return compiled
+
     for root in hayabusa_dirs:
         if not root.is_dir():
             continue
         excluded = _hayabusa_excluded_ids(root)
         for path in _hayabusa_rule_paths(root):
             try:
-                compiled = engine.compile(path)
+                compiled = _compile(path)
             except Exception as exc:
                 if on_error is not None:
                     on_error(path, exc)
@@ -186,7 +201,7 @@ def compile_evtx_sigma_rules(
     )
     for path in discover_rule_files(evtx_dirs, (".yml", ".yaml")):
         try:
-            compiled = engine.compile(path)
+            compiled = _compile(path)
         except Exception as exc:
             if on_error is not None:
                 on_error(path, exc)
@@ -568,8 +583,17 @@ def _count_chunks(path: Path) -> int | None:
 _WORKER: EvtxScanner | None = None
 
 
-def _init_evtx_worker(settings_payload: dict) -> None:
-    """Compile EVTX rules and build the IOC matcher once per worker process."""
+def _init_evtx_worker(
+    settings_payload: dict,
+    compiled_payload: bytes | None = None,
+    use_cache: bool = True,
+) -> None:
+    """Compile EVTX rules and build the IOC matcher once per worker process.
+
+    Sigma rules and the IOC matcher are reused from the parent when their
+    serialized form is available; YARA compiled sets are not picklable, so
+    workers load them through the shared disk cache instead.
+    """
 
     global _WORKER
     from vindex.rules import create_yara_engine
@@ -578,12 +602,25 @@ def _init_evtx_worker(settings_payload: dict) -> None:
     engine = SigmaEngine(
         mode="memory", internal_networks=effective_internal_networks(settings)
     )
-    rules = compile_evtx_sigma_rules(settings, engine)
+    rules: list[SigmaCompiledRule] | None = None
+    matcher: IOCMatcher | None = None
+    if compiled_payload is not None:
+        try:
+            rules, matcher = pickle.loads(compiled_payload)
+        except Exception:
+            rules = None
+    if rules is None:
+        rules = compile_evtx_sigma_rules(settings, engine)
+        indicators = load_configured(settings.iocs)
+        whitelist = load_configured_whitelist(settings.iocs)
+        matcher = IOCMatcher(indicators, allowlist=whitelist) if indicators else None
     yara_engine = create_yara_engine(settings)
-    yara_rules = compile_evtx_yara_rules(settings, yara_engine)
-    indicators = load_configured(settings.iocs)
-    whitelist = load_configured_whitelist(settings.iocs)
-    matcher = IOCMatcher(indicators, allowlist=whitelist) if indicators else None
+    # Reuse the disk cache produced by the parent (or a previous run): without
+    # it every worker recompiles the whole YARA corpus from scratch.
+    cache_dir = settings.rules.cache_dir if use_cache else None
+    yara_rules = compile_evtx_yara_rules(
+        settings, yara_engine, cache_dir=cache_dir
+    )
     _WORKER = EvtxScanner(
         settings,
         engine,
@@ -618,12 +655,14 @@ class EvtxScanner:
         progress: ScanProgress | None = None,
         quiet: bool = False,
         custody: EvidenceManifest | None = None,
+        use_cache: bool = True,
     ) -> None:
         self.settings = settings
         self.verbose = verbose
         self.progress = progress
         self.quiet = quiet
         self.custody = custody
+        self._use_cache = use_cache
         self.config = settings.evtx
         self._since = parse_bound(settings.evtx.since, "evtx.since")
         self._until = parse_bound(settings.evtx.until, "evtx.until")
@@ -641,16 +680,30 @@ class EvtxScanner:
         self._always: list[SigmaCompiledRule] = []
         self._by_field: dict[str, list[SigmaCompiledRule]] = {}
         self._rule_service: dict[int, str] = {}
-        self._rule_category: dict[int, str] = {}
+        self._rule_required: dict[int, tuple[str, ...]] = {}
         for rule in sigma_rules:
             logsource = rule.logsource or {}
-            self._rule_service[id(rule)] = str(logsource.get("service") or "").lower()
-            self._rule_category[id(rule)] = str(logsource.get("category") or "").lower()
+            service = str(logsource.get("service") or "").lower()
+            category = str(logsource.get("category") or "").lower()
+            self._rule_service[id(rule)] = service
+            self._rule_required[id(rule)] = tuple(
+                _CATEGORY_REQUIRED_FIELDS.get(category) or ()
+            )
             if not rule.gate_enabled:
                 self._always.append(rule)
                 continue
             for field in rule.gate_fields:
                 self._by_field.setdefault(field.lower(), []).append(rule)
+        # Service/channel filtering only depends on the channel, so cache the
+        # candidate lists per channel; category field checks still run per
+        # record because they depend on the record's fields.
+        self._channel_index: dict[
+            str,
+            tuple[
+                tuple[SigmaCompiledRule, ...],
+                dict[str, tuple[SigmaCompiledRule, ...]],
+            ],
+        ] = {}
 
     async def scan(self) -> list[ScanResult]:
         if not self.config.paths:
@@ -852,6 +905,11 @@ class EvtxScanner:
             ),
         )
         payload = self.settings.model_dump(mode="json")
+        compiled_payload: bytes | None = None
+        try:
+            compiled_payload = pickle.dumps((self.sigma_rules, self.ioc_matcher))
+        except Exception:
+            compiled_payload = None
         context = multiprocessing.get_context("spawn")
         loop = asyncio.get_running_loop()
         if self.progress is not None:
@@ -865,7 +923,7 @@ class EvtxScanner:
             max_workers=workers,
             mp_context=context,
             initializer=_init_evtx_worker,
-            initargs=(payload,),
+            initargs=(payload, compiled_payload, self._use_cache),
         ) as pool:
             with safe_worker_spawn():
                 futures = [
@@ -1087,18 +1145,31 @@ class EvtxScanner:
             write_shard(rows, self._shard_dir)
         return matches, records, error
 
-    def _rule_allowed(self, rule: SigmaCompiledRule, channel: str, fields: dict[str, Any]) -> bool:
-        service = self._rule_service.get(id(rule), "")
-        if service and not _channel_matches_service(service, channel):
-            return False
-        category = self._rule_category.get(id(rule), "")
-        if category:
-            required = _CATEGORY_REQUIRED_FIELDS.get(category)
-            if required:
-                lowered = {key.lower() for key in fields}
-                if not any(field in lowered for field in required):
-                    return False
-        return True
+    def _rules_for_channel(
+        self, channel: str
+    ) -> tuple[
+        tuple[SigmaCompiledRule, ...],
+        dict[str, tuple[SigmaCompiledRule, ...]],
+    ]:
+        """Return always/by-field rules whose service applies to ``channel``."""
+
+        cached = self._channel_index.get(channel)
+        if cached is not None:
+            return cached
+
+        def _service_ok(rule: SigmaCompiledRule) -> bool:
+            service = self._rule_service.get(id(rule), "")
+            return not service or _channel_matches_service(service, channel)
+
+        always = tuple(rule for rule in self._always if _service_ok(rule))
+        by_field: dict[str, tuple[SigmaCompiledRule, ...]] = {}
+        for field, rules in self._by_field.items():
+            allowed = tuple(rule for rule in rules if _service_ok(rule))
+            if allowed:
+                by_field[field] = allowed
+        result = (always, by_field)
+        self._channel_index[channel] = result
+        return result
 
     def _match_sigma(
         self,
@@ -1113,15 +1184,27 @@ class EvtxScanner:
     ) -> list[RuleMatch]:
         candidates: list[SigmaCompiledRule] = []
         seen: set[int] = set()
-        for rule in self._always:
-            if self._rule_allowed(rule, channel, fields):
+        always, by_field = self._rules_for_channel(channel)
+        lowered: set[str] | None = None
+
+        def _category_ok(rule: SigmaCompiledRule) -> bool:
+            nonlocal lowered
+            required = self._rule_required.get(id(rule), ())
+            if not required:
+                return True
+            if lowered is None:
+                lowered = {key.lower() for key in fields}
+            return any(field in lowered for field in required)
+
+        for rule in always:
+            if _category_ok(rule):
                 candidates.append(rule)
                 seen.add(id(rule))
         for field in fields:
-            for rule in self._by_field.get(field.lower(), ()):
+            for rule in by_field.get(field.lower(), ()):
                 if id(rule) in seen:
                     continue
-                if not self._rule_allowed(rule, channel, fields):
+                if not _category_ok(rule):
                     continue
                 seen.add(id(rule))
                 candidates.append(rule)
@@ -1129,11 +1212,13 @@ class EvtxScanner:
             return []
 
         eval_fields = self.sigma_engine.prepare_row(fields)
-        matched_fields = _bounded_fields(fields)
+        matched_fields: dict[str, Any] | None = None
         matches: list[RuleMatch] = []
         for rule in candidates:
             if not self.sigma_engine.evaluate(rule, eval_fields, prepared=True):
                 continue
+            if matched_fields is None:
+                matched_fields = _bounded_fields(fields)
             matches.append(
                 RuleMatch(
                     rule_id=rule.rule_id,
@@ -1176,7 +1261,9 @@ class EvtxScanner:
             "filepath": str(path),
             "filename": f"{path.name}#{record_number}",
             "extension": "evtx",
-            "filetype": detect_filetype(data),
+            # EVTX records are always rendered XML text; magic-byte sniffing
+            # returned "" for every record and only cost time.
+            "filetype": "",
             "owner": "",
         }
         matches: list[RuleMatch] = []

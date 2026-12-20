@@ -173,8 +173,10 @@ file once and assigns it to a single module:
 
 The matching modules are enabled automatically (unless `--modules` restricts
 them) and configured excludes (`files.exclude`, `logs.exclude`,
-`evtx.exclude`) are honoured. Databases are never auto-detected — a connection
-URI carries engine and credentials, so keep passing `--db-uri` explicitly.
+`evtx.exclude`) are honoured. Ransom notes and encrypted-file suffixes found
+in the target trees also enable the ransomware pass on those trees. Databases
+are never auto-detected — a connection URI carries engine and credentials, so
+keep passing `--db-uri` explicitly.
 
 Combine modules in one run with repeated flags, e.g.
 `vindex scan --db-uri "sqlite:///target.db" --files /var/www/html --logs /var/log/httpd`.

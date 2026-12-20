@@ -237,6 +237,11 @@ logs:
   csv_auto_aliases: true      # built-in leaf/canonical aliases; false = raw fields
   csv_aliases: {}             # canonical -> source names, e.g. {src_ip: [saddr]}
   csv_mapping: {}             # header -> canonical field, e.g. {srcip: src_ip}
+  firewall_filter: true       # direction-aware IOC firewall handling (outbound vs inbound)
+  firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
+  firewall_blocked_actions: [blocked, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
+  firewall_repeat_threshold: 5  # generic blocked-IOC repeat threshold
+  firewall_inbound_repeat_threshold: 15  # min inbound external-IOC hits before it is a finding
 
 evtx:
   paths: ["/evidence/*.evtx"]
@@ -270,7 +275,13 @@ flattened — including EvtxECmd `EventData.Data` name/value arrays — and
 timeline columns such as `Details`/`ExtraFieldInfo` (`Key: Value ¦ ...`) are
 expanded into fields, and common firewall/EDR columns receive canonical aliases
 (`srcip → src_ip`, `dstip → dst_ip`, `dstport → dst_port`, `devname → host`,
-...). The schema is data-driven, not bound to a specific vendor: for different
+...). Firewall-style CSV exports with source/destination IPs, destination and
+optional source ports, an action and an optional protocol are normalized to the
+canonical `src_ip`, `dst_ip`, `dst_port`, `src_port`, `action` and `protocol`
+fields even when headers use spaces, camelCase or common synonyms
+(`Source IP`, `SrcIP`, `IP sorgente`, `Porta destinazione`, `Azione`, ...), so
+Sigma firewall rules and `category: firewall` log sources work against them.
+The schema is data-driven, not bound to a specific vendor: for different
 layouts configure `csv_delimiter`, `csv_quotechar`, `csv_escapechar`,
 `csv_skipinitialspace`, `csv_encoding`, `csv_has_header` / `csv_columns`,
 `csv_aliases` (canonical → source names) and `csv_mapping` (header → canonical

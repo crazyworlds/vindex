@@ -387,8 +387,9 @@ def scan(
             "--auto",
             help="File or directory to auto-classify and scan (repeatable): EVTX "
             "files, log files and other files are routed to the evtx, logs and "
-            "files modules respectively. Databases are not auto-detected (use "
-            "--db-uri).",
+            "files modules respectively; ransom notes and encrypted-file suffixes "
+            "enable the ransomware module on their target tree. Databases are not "
+            "auto-detected (use --db-uri).",
             callback=_consume_help_value,
             rich_help_panel="Generale",
         ),
@@ -926,6 +927,14 @@ def scan(
                 target_paths.extend(str(path) for path in detected)
                 if module not in settings.scan.modules:
                     settings.scan.modules.append(module)
+            if detection.ransomware and (explicit_modules is None or "files" in allowed):
+                for root in detection.ransomware:
+                    if root not in settings.ransomware.paths:
+                        settings.ransomware.paths.append(root)
+                console.print(
+                    f"[bold]Auto-detect[/bold]: ransomware indicators found in "
+                    f"{len(detection.ransomware)} tree(s) — ransomware module enabled"
+                )
             console.print(
                 f"[bold]Auto-detect[/bold]: {len(detection.evtx)} evtx · "
                 f"{len(detection.logs)} log(s) · {len(detection.files)} other file(s)"
@@ -1038,6 +1047,10 @@ def scan(
                 console.print(f"  logs: {', '.join(settings.logs.paths) or '(no paths)'}")
             if "evtx" in settings.scan.modules:
                 console.print(f"  evtx: {', '.join(settings.evtx.paths) or '(no paths)'}")
+            if settings.ransomware.paths:
+                console.print(
+                    f"  ransomware: {', '.join(settings.ransomware.paths) or '(no paths)'}"
+                )
             internal_networks = list(
                 dict.fromkeys([*settings.network.internal, *settings.exports.internal])
             )
@@ -1066,7 +1079,15 @@ def scan(
                 )
 
         severity: dict[str, int] = {}
-        sources = {"database": 0, "files": 0, "logs": 0, "evtx": 0, "scenarios": 0, "external": 0}
+        sources = {
+            "database": 0,
+            "files": 0,
+            "logs": 0,
+            "evtx": 0,
+            "ransomware": 0,
+            "scenarios": 0,
+            "external": 0,
+        }
         db_tables = 0
         db_with_findings: list[ScanResult] = []
         for result in results:
@@ -1077,6 +1098,8 @@ def scan(
                 sources["logs"] += len(result.matches)
             elif table == "evtx":
                 sources["evtx"] += len(result.matches)
+            elif table == "ransomware":
+                sources["ransomware"] += len(result.matches)
             elif table.startswith("scenario:"):
                 sources["scenarios"] += len(result.matches)
             elif table.startswith("external:"):
@@ -1108,6 +1131,7 @@ def scan(
             f"[bold]By source:[/bold] database {sources['database']:,}"
             f" · files {sources['files']:,} · logs {sources['logs']:,}"
             + (f" · evtx {sources['evtx']:,}" if sources["evtx"] else "")
+            + (f" · ransomware {sources['ransomware']:,}" if sources["ransomware"] else "")
             + (f" · scenarios {sources['scenarios']:,}" if sources["scenarios"] else "")
             + (f" · external {sources['external']:,}" if sources["external"] else "")
         )

@@ -1541,6 +1541,20 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
         f'<div class="l">{sev.capitalize()}</div></div>'
         for sev in _SEVERITIES
     )
+    sev_total = sum(summary["by_severity"].values()) or 0
+    sev_bar_segments = "".join(
+        f'<button type="button" class="sev-seg s-{_SEV_CLASS[sev]}" '
+        f'data-sev="{sev}" style="width:{(summary["by_severity"][sev] / sev_total * 100):.2f}%" '
+        f'title="{sev}: {_fmt_int(summary["by_severity"][sev])} '
+        f'({(summary["by_severity"][sev] / sev_total * 100):.1f}%)"></button>'
+        for sev in _SEVERITIES
+        if sev_total and summary["by_severity"][sev] > 0
+    )
+    sev_bar_html = (
+        f'<div class="sev-bar" role="group" aria-label="Severity distribution">{sev_bar_segments}</div>'
+        if sev_bar_segments
+        else ""
+    )
     sev_boxes = "".join(
         f'<label><input type="checkbox" class="sevbox" value="{sev}" checked>'
         f'<span class="badge b-{_SEV_CLASS[sev]}">{sev}</span></label>'
@@ -1903,15 +1917,29 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   :root {{
     --bg:#0f1419; --panel:#161c24; --panel-2:#1d2530; --border:#2a3340;
     --text:#e6edf3; --muted:#8b98a5; --accent:#4493f8;
+    --code-fg:#9fe0a0;
     --critical:#b62324; --high:#d1242f; --medium:#d4a72c; --low:#2f81f7; --info:#6e7681;
+    --shadow:0 8px 24px rgba(0,0,0,.25);
     color-scheme:dark;
+  }}
+  :root[data-theme="light"] {{
+    --bg:#f6f8fa; --panel:#ffffff; --panel-2:#f0f3f6; --border:#d0d7de;
+    --text:#1f2328; --muted:#59636e; --accent:#0969da;
+    --code-fg:#116329;
+    --critical:#cf222e; --high:#e16f24; --medium:#bf8700; --low:#0969da; --info:#6e7781;
+    --shadow:0 6px 20px rgba(31,35,40,.08);
+    color-scheme:light;
   }}
   *{{box-sizing:border-box;}}
   body{{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
     background:var(--bg);color:var(--text);font-size:14px;line-height:1.45;}}
-  header.hero{{padding:36px 24px 30px;text-align:center;border-bottom:1px solid var(--border);
-    background:radial-gradient(1200px 220px at 50% -40%,rgba(68,147,248,.35),transparent 70%),
-      linear-gradient(180deg,#141b24 0%,var(--panel) 100%);}}
+  header.hero{{position:relative;padding:32px 24px 26px;text-align:center;border-bottom:1px solid var(--border);
+    background:radial-gradient(1200px 220px at 50% -40%,rgba(68,147,248,.28),transparent 70%),
+      linear-gradient(180deg,var(--panel-2) 0%,var(--panel) 100%);}}
+  .theme-toggle{{position:absolute;top:16px;right:20px;background:var(--panel-2);color:var(--text);
+    border:1px solid var(--border);border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer;
+    display:inline-flex;align-items:center;gap:6px;transition:border-color .15s,color .15s;}}
+  .theme-toggle:hover{{border-color:var(--accent);color:var(--accent);}}
   header.hero a.brand{{display:block;text-decoration:none;transition:transform .15s ease;}}
   header.hero a.brand:hover{{transform:translateY(-2px);}}
   header.hero .brand{{width:64px;height:64px;margin:0 auto 10px;line-height:0;
@@ -1931,10 +1959,26 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .pseudo-icon svg{{width:100%;height:100%;display:block;}}
   main{{padding:20px 28px 80px;max-width:1400px;margin:0 auto;}}
   .report-section{{margin-bottom:22px;}}
+  .section-head{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px;}}
+  .section-head .section-title{{margin:0;}}
+  .collapse-btn{{background:var(--panel-2);color:var(--muted);border:1px solid var(--border);border-radius:6px;
+    padding:3px 10px;font-size:11px;cursor:pointer;transition:border-color .15s,color .15s;}}
+  .collapse-btn:hover{{border-color:var(--accent);color:var(--text);}}
+  .collapsible-body[hidden]{{display:none;}}
   .section-title{{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);
     font-weight:600;margin:0 0 10px;}}
   .cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px;margin:0;}}
-  .card{{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px 16px;}}
+  .card{{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:14px 16px;
+    transition:transform .12s,border-color .15s,box-shadow .15s;}}
+  .card.is-clickable{{cursor:pointer;}}
+  .card.is-clickable:hover{{transform:translateY(-1px);border-color:var(--accent);}}
+  .card.is-active{{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;}}
+  .sev-bar{{display:flex;height:8px;border-radius:999px;overflow:hidden;margin-top:10px;
+    background:var(--panel);border:1px solid var(--border);gap:1px;}}
+  .sev-seg{{border:none;padding:0;margin:0;height:100%;cursor:pointer;transition:opacity .15s,filter .15s;}}
+  .sev-seg:hover{{filter:brightness(1.2);}}
+  .s-crit{{background:var(--critical);}} .s-high{{background:var(--high);}}
+  .s-med{{background:var(--medium);}} .s-low{{background:var(--low);}} .s-info{{background:var(--info);}}
   .card .n{{font-size:26px;font-weight:700;line-height:1;}}
   .card .l{{color:var(--muted);font-size:12px;margin-top:6px;text-transform:uppercase;letter-spacing:.04em;}}
   .card.crit .n{{color:var(--critical);}} .card.high .n{{color:var(--high);}}
@@ -1948,7 +1992,10 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     min-width:0;margin:0;}}
   .origins{{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;}}
   .ocard{{background:var(--bg);border:1px solid var(--border);border-top:3px solid var(--border);
-    border-radius:6px;padding:10px;text-align:center;min-width:0;}}
+    border-radius:6px;padding:10px;text-align:center;min-width:0;cursor:pointer;
+    transition:transform .12s,border-color .15s,box-shadow .15s;}}
+  .ocard:hover{{transform:translateY(-1px);border-color:var(--accent);}}
+  .ocard.is-active{{box-shadow:0 0 0 1px var(--accent) inset;border-color:var(--accent);}}
   .ocard .on{{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;}}
   .ocard .ol{{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:2px;}}
   .ocard .oa{{font-size:11px;color:var(--muted);margin-top:4px;}}
@@ -1989,38 +2036,47 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .impact table.bt tr:last-child td{{border-bottom:none;}}
   .impact table.bt td.n{{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}}
   .toprules{{margin:0;padding-left:20px;font-size:13px;}}
-  .toprules li{{margin:4px 0;display:flex;gap:12px;justify-content:space-between;align-items:flex-start;min-width:0;}}
+  .toprules li{{margin:4px 0;display:flex;gap:12px;justify-content:space-between;align-items:flex-start;min-width:0;
+    cursor:pointer;border-radius:4px;padding:2px 4px;margin-left:-4px;}}
+  .toprules li:hover{{background:var(--panel-2);color:var(--accent);}}
   .toprules .mono{{overflow-wrap:anywhere;word-break:break-word;min-width:0;flex:1;line-height:1.3;}}
   .toprules .trn{{color:var(--muted);font-variant-numeric:tabular-nums;flex:0 0 auto;}}
   .note{{margin-top:10px;color:var(--muted);font-size:12px;}}
   .filters{{position:sticky;top:0;z-index:5;background:var(--panel);border:1px solid var(--border);
-    border-radius:10px;padding:18px 20px;margin-bottom:16px;box-shadow:0 8px 24px rgba(0,0,0,.25);}}
-  .filters-head{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;}}
-  .filters-head-right{{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}}
+    border-radius:10px;padding:12px 16px;margin-bottom:14px;box-shadow:var(--shadow);}}
+  .filters.is-unpinned{{position:static;box-shadow:none;}}
+  .filters-head{{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;}}
+  .filters-head-right{{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}}
   .filters-title{{margin:0;}}
-  .filter-grid{{display:grid;grid-template-columns:minmax(240px,1.5fr) minmax(210px,1fr) minmax(320px,1.8fr);
-    gap:18px;align-items:start;}}
-  .filters .group{{display:flex;flex-direction:column;gap:5px;min-width:0;}}
+  .filter-grid{{display:grid;grid-template-columns:minmax(220px,1.5fr) minmax(190px,1fr) minmax(150px,.8fr) minmax(150px,.8fr);
+    gap:10px 12px;align-items:end;}}
+  .filters .group{{display:flex;flex-direction:column;gap:4px;min-width:0;}}
   .filters label{{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;}}
   .filters input[type=search],.filters select{{background:var(--bg);color:var(--text);border:1px solid var(--border);
-    border-radius:6px;padding:7px 10px;font-size:13px;min-width:0;width:100%;}}
-  .filters select[multiple]{{height:220px;padding:6px;overflow-y:auto;font-size:13px;line-height:1.45;}}
-  .filters select[multiple] option{{padding:5px 8px;border-radius:4px;}}
-  .filter-hint{{color:var(--muted);font-size:11px;line-height:1.35;}}
+    border-radius:6px;padding:6px 10px;font-size:13px;min-width:0;width:100%;}}
+  .exclude-drawer{{margin-top:10px;padding-top:10px;border-top:1px solid var(--border);}}
+  .exclude-drawer[hidden]{{display:none;}}
+  .filters select[multiple]{{height:170px;padding:6px;overflow-y:auto;font-size:13px;line-height:1.45;}}
+  .filters select[multiple] option{{padding:4px 8px;border-radius:4px;}}
+  .filter-hint{{color:var(--muted);font-size:11px;line-height:1.35;margin-top:4px;display:block;}}
   .filters input[type=search]:focus,.filters select:focus{{outline:none;border-color:var(--accent);}}
-  .filter-row{{display:flex;flex-wrap:wrap;gap:16px 22px;align-items:flex-end;margin-top:16px;
-    padding-top:16px;border-top:1px solid var(--border);}}
-  .filter-row .group{{flex:0 0 auto;}}
-  .sev-toggles{{display:flex;gap:10px;flex-wrap:wrap;align-items:center;}}
-  .sev-toggles label{{display:flex;align-items:center;gap:6px;color:var(--text);text-transform:none;letter-spacing:0;font-size:13px;cursor:pointer;}}
-  .btns{{display:flex;gap:8px;}}
+  .filter-row{{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-top:10px;
+    padding-top:10px;border-top:1px solid var(--border);}}
+  .filter-row .group{{flex:0 0 auto;flex-direction:row;align-items:center;gap:8px;}}
+  .sev-toggles{{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}}
+  .sev-toggles label{{display:flex;align-items:center;gap:5px;color:var(--text);text-transform:none;letter-spacing:0;font-size:12.5px;cursor:pointer;}}
+  .btns{{display:flex;gap:6px;flex-wrap:wrap;}}
   .btns button{{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;
-    padding:7px 12px;font-size:13px;cursor:pointer;}}
+    padding:5px 10px;font-size:12px;cursor:pointer;transition:border-color .15s,color .15s,background .15s;}}
   .btns button:hover{{border-color:var(--accent);color:var(--accent);}}
-  .count{{color:var(--muted);font-size:12px;white-space:nowrap;}}
-  @media (max-width:900px){{
+  .btns button.is-active{{background:rgba(68,147,248,.16);border-color:var(--accent);color:var(--accent);}}
+  .count{{color:var(--muted);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums;}}
+  @media (max-width:980px){{
+    .filter-grid{{grid-template-columns:1fr 1fr;}}
+  }}
+  @media (max-width:640px){{
     .filter-grid{{grid-template-columns:1fr;}}
-    .filters select[multiple]{{height:180px;}}
+    .filters select[multiple]{{height:150px;}}
   }}
   .ioc-exclude{{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);
     background:var(--panel-2);border:1px solid var(--border);border-radius:6px;padding:2px 8px;cursor:pointer;}}
@@ -2037,7 +2093,17 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .ioc-panel button:disabled{{opacity:.45;cursor:not-allowed;}}
   .ioc-panel .note{{margin:0;}}
   .finding{{background:var(--panel);border:1px solid var(--border);border-left-width:4px;border-radius:8px;
-    padding:14px 16px;margin-bottom:14px;}}
+    padding:14px 16px;margin-bottom:14px;transition:border-color .15s,opacity .15s;}}
+  .finding:hover{{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));}}
+  .finding[data-triage="reviewed"],.finding[data-triage="fp"]{{opacity:.62;}}
+  .finding[data-triage="flagged"]{{box-shadow:0 0 0 1px rgba(212,167,44,.45) inset;}}
+  .triage-btn{{background:var(--panel-2);color:var(--muted);border:1px solid var(--border);border-radius:999px;
+    padding:2px 9px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;
+    transition:border-color .15s,color .15s,background .15s;}}
+  .triage-btn:hover{{border-color:var(--accent);color:var(--text);}}
+  .triage-btn[data-state="flagged"]{{border-color:var(--medium);color:var(--medium);background:rgba(212,167,44,.12);}}
+  .triage-btn[data-state="reviewed"]{{border-color:#2ea043;color:#3fb950;background:rgba(46,160,67,.12);}}
+  .triage-btn[data-state="fp"]{{border-color:var(--info);color:var(--muted);text-decoration:line-through;}}
   .finding[data-sev=CRITICAL]{{border-left-color:var(--critical);}}
   .finding[data-sev=HIGH]{{border-left-color:var(--high);}}
   .finding[data-sev=MEDIUM]{{border-left-color:var(--medium);}}
@@ -2063,11 +2129,13 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .sample{{margin:0 12px 10px;}}
   .sloc{{color:var(--muted);font-size:11.5px;margin-bottom:3px;overflow-wrap:anywhere;}}
   .sample pre.val{{background:var(--panel);border:1px solid var(--border);border-radius:6px;
-    padding:8px 10px;color:#9fe0a0;max-height:160px;}}
+    padding:8px 10px;color:var(--code-fg);max-height:160px;}}
   .frule{{color:var(--muted);font-size:12px;margin:4px 0;}}
   .ftags{{margin:6px 0;}}
   .tag{{display:inline-block;background:var(--panel-2);border:1px solid var(--border);border-radius:4px;
-    padding:1px 6px;margin:1px 4px 1px 0;font-size:11px;color:var(--muted);}}
+    padding:1px 6px;margin:1px 4px 1px 0;font-size:11px;color:var(--muted);cursor:pointer;
+    transition:border-color .15s,color .15s;}}
+  .tag:hover{{border-color:var(--accent);color:var(--accent);}}
   .badge{{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;color:#fff;}}
   .b-crit{{background:var(--critical);}} .b-high{{background:var(--high);}}
   .b-med{{background:var(--medium);color:#1a1a1a;}} .b-low{{background:var(--low);}} .b-info{{background:var(--info);}}
@@ -2083,7 +2151,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .codewrap{{position:relative;margin:0 12px 12px;}}
   pre.code{{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:10px 12px;
     margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
-    font-size:12.5px;color:#9fe0a0;}}
+    font-size:12.5px;color:var(--code-fg);}}
   .copy{{position:absolute;top:8px;right:8px;background:var(--panel-2);color:var(--text);
     border:1px solid var(--border);border-radius:5px;padding:3px 9px;font-size:11px;cursor:pointer;}}
   .copy:hover{{border-color:var(--accent);color:var(--accent);}}
@@ -2102,10 +2170,23 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   footer.report-footer{{padding:18px 24px 28px;text-align:center;color:var(--muted);font-size:12px;border-top:1px solid var(--border);}}
   footer.report-footer a{{color:var(--accent);text-decoration:none;}}
   footer.report-footer a:hover{{text-decoration:underline;}}
+  .scroll-top{{position:fixed;right:22px;bottom:22px;z-index:20;background:var(--panel);color:var(--text);
+    border:1px solid var(--border);border-radius:999px;padding:8px 14px;font-size:12px;cursor:pointer;
+    box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .18s,border-color .15s;}}
+  .scroll-top.is-visible{{opacity:1;pointer-events:auto;}}
+  .scroll-top:hover{{border-color:var(--accent);color:var(--accent);}}
+  @media print {{
+    :root{{--bg:#ffffff;--panel:#ffffff;--panel-2:#f6f8fa;--border:#d0d7de;--text:#1f2328;--muted:#57606a;--code-fg:#116329;}}
+    body{{background:#fff;color:#1f2328;}}
+    .filters,.ioc-panel,.triage-btn,.copy,.theme-toggle,.collapse-btn,.scroll-top{{display:none !important;}}
+    .finding{{break-inside:avoid;box-shadow:none;opacity:1 !important;}}
+    main{{padding:12px;max-width:none;}}
+  }}
 </style>
 </head>
 <body>
 <header class="hero">
+  <button type="button" class="theme-toggle" id="themeToggle" aria-label="Toggle color theme" title="Switch light/dark theme">Light theme</button>
   <a class="brand" href="{project_url}" rel="noopener noreferrer" title="Vindex — {project_url_display}" aria-label="Vindex project homepage">{ICON_SVG}</a>
   <div class="hero-title">{title_html}</div>
   <div class="hero-sub">{total} finding(s){group_note} &middot; generated {escape(_now())}</div>
@@ -2120,53 +2201,69 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
       <div class="card"><div class="n">{_fmt_int(groups)}</div><div class="l">Grouped entries</div></div>
       {sev_cards}
     </section>
+    {sev_bar_html}
   </section>
 
   <section class="report-section coverage">
-    <h2 class="section-title">Scan coverage &amp; performance</h2>
-    <div class="coverage-grid">
-      {coverage_html}
+    <div class="section-head">
+      <h2 class="section-title">Scan coverage &amp; performance</h2>
+      <button type="button" class="collapse-btn" data-collapse="coverageBody" aria-expanded="true">Collapse</button>
     </div>
-    {time_span_html}
-    {notes_html}
+    <div class="collapsible-body" id="coverageBody">
+      <div class="coverage-grid">
+        {coverage_html}
+      </div>
+      {time_span_html}
+      {notes_html}
+    </div>
   </section>
 
   <section class="report-section">
-    <h2 class="section-title">Breakdown</h2>
-    <div class="impact-top">
-      <div class="impact-col">
-        <h2>Findings by origin</h2>
-        <div class="origins">{origin_cards}</div>
-      </div>
+    <div class="section-head">
+      <h2 class="section-title">Breakdown</h2>
+      <button type="button" class="collapse-btn" data-collapse="breakdownBody" aria-expanded="true">Collapse</button>
     </div>
-    <div class="impact">
-      <div class="impact-col">
-        {type_table}
-        <h2>Top rules</h2>
-        <ol class="toprules">{top_rules}</ol>
+    <div class="collapsible-body" id="breakdownBody">
+      <div class="impact-top">
+        <div class="impact-col">
+          <h2>Findings by origin</h2>
+          <div class="origins">{origin_cards}</div>
+        </div>
       </div>
-      {evtx_col}
-      {anomaly_col}
-      {external_col}
-      {ioc_col}
+      <div class="impact">
+        <div class="impact-col">
+          {type_table}
+          <h2>Top rules</h2>
+          <ol class="toprules">{top_rules}</ol>
+        </div>
+        {evtx_col}
+        {anomaly_col}
+        {external_col}
+        {ioc_col}
+      </div>
     </div>
   </section>
 
-  <section class="filters" aria-label="Filter findings">
+  <section class="filters" id="filtersBar" aria-label="Filter findings">
     <div class="filters-head">
       <h2 class="section-title filters-title">Filter findings</h2>
       <div class="filters-head-right">
         <span class="count" id="count">{total} findings shown</span>
         <div class="btns">
+          <button type="button" id="critHighBtn" title="Show only Critical &amp; High findings">Crit + High</button>
+          <button type="button" id="toggleExcludeDrawer" aria-expanded="false">Exclude rules (<span id="excludeDrawerBadge">0</span>)</button>
           <button type="button" id="openAll">Open all</button>
           <button type="button" id="closeAll">Close all</button>
+          <button type="button" id="exportVisibleCsv" title="Download currently visible findings as CSV">Export CSV</button>
+          <button type="button" id="pinFilters" class="is-active" title="Pin or unpin filter bar while scrolling">Pinned</button>
+          <button type="button" id="resetFilters" title="Reset all active filters">Reset</button>
         </div>
       </div>
     </div>
     <div class="filter-grid">
       <div class="group">
         <label for="textFilter">Search</label>
-        <input type="search" id="textFilter" placeholder="IP, file path, table, rule…" autocomplete="off">
+        <input type="search" id="textFilter" placeholder="IP, file path, table, rule… (press /)" autocomplete="off">
       </div>
       <div class="group">
         <label for="ruleFilter">Rule</label>
@@ -2175,6 +2272,29 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
           {rule_options}
         </select>
       </div>
+      <div class="group">
+        <label for="sortFilter">Sort by</label>
+        <select id="sortFilter">
+          <option value="default">Default (severity)</option>
+          <option value="count-desc">Matches (high &rarr; low)</option>
+          <option value="rule-asc">Rule (A &rarr; Z)</option>
+          <option value="ts-desc">Timestamp (newest)</option>
+          <option value="ts-asc">Timestamp (oldest)</option>
+        </select>
+      </div>
+      <div class="group">
+        <label for="triageFilter">Triage status</label>
+        <select id="triageFilter">
+          <option value="all">All statuses</option>
+          <option value="unreviewed">Unreviewed only</option>
+          <option value="flagged">Flagged only</option>
+          <option value="reviewed">Reviewed only</option>
+          <option value="fp">False positives only</option>
+          <option value="hide-done">Hide reviewed &amp; FP</option>
+        </select>
+      </div>
+    </div>
+    <div class="exclude-drawer" id="excludeDrawer" hidden>
       <div class="group">
         <label for="excludeRules">Exclude rules</label>
         <select id="excludeRules" multiple size="10" title="Click a rule to toggle exclusion (Ctrl/Cmd-click is also supported)">
@@ -2212,6 +2332,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   Generated by <a href="{project_url}" rel="noopener noreferrer">Vindex</a> v{version}
   &middot; <a href="{project_url}" rel="noopener noreferrer">{project_url_display}</a>
 </footer>
+<button type="button" class="scroll-top" id="scrollTopBtn" aria-label="Back to top">&uarr; Top</button>
 <script>
 (function(){{
   "use strict";
@@ -2221,7 +2342,20 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   var hideIocs = document.getElementById('hideIocs');
   var textFilter = document.getElementById('textFilter');
   var ruleFilter = document.getElementById('ruleFilter');
+  var sortFilter = document.getElementById('sortFilter');
+  var triageFilter = document.getElementById('triageFilter');
   var excludeRules = document.getElementById('excludeRules');
+  var excludeDrawer = document.getElementById('excludeDrawer');
+  var toggleExcludeDrawer = document.getElementById('toggleExcludeDrawer');
+  var excludeDrawerBadge = document.getElementById('excludeDrawerBadge');
+  var filtersBar = document.getElementById('filtersBar');
+  var pinFilters = document.getElementById('pinFilters');
+  var critHighBtn = document.getElementById('critHighBtn');
+  var resetFilters = document.getElementById('resetFilters');
+  var exportVisibleCsv = document.getElementById('exportVisibleCsv');
+  var themeToggle = document.getElementById('themeToggle');
+  var scrollTopBtn = document.getElementById('scrollTopBtn');
+  var findingsSec = document.getElementById('findings');
   var count = document.getElementById('count');
   var empty = document.getElementById('empty');
   var iocBoxes = Array.prototype.slice.call(document.querySelectorAll('.iocbox'));
@@ -2229,16 +2363,66 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   var iocRestore = document.getElementById('iocRestore');
   var excluded = {{}};
   var excludedRules = {{}};
-  var storageKey = 'vindex:ioc-exclusions:' +
-    ((window.location && window.location.pathname) ? window.location.pathname : 'report');
-  var ruleStorageKey = 'vindex:rule-exclusions:' +
-    ((window.location && window.location.pathname) ? window.location.pathname : 'report');
+  var triageMap = {{}};
+  var reportPath = (window.location && window.location.pathname) ? window.location.pathname : 'report';
+  var storageKey = 'vindex:ioc-exclusions:' + reportPath;
+  var ruleStorageKey = 'vindex:rule-exclusions:' + reportPath;
+  var triageStorageKey = 'vindex:triage:' + reportPath;
+  var themeStorageKey = 'vindex:theme';
   try {{
     var raw = window.localStorage.getItem(storageKey);
     if (raw) excluded = JSON.parse(raw) || {{}};
     var rawRules = window.localStorage.getItem(ruleStorageKey);
     if (rawRules) excludedRules = JSON.parse(rawRules) || {{}};
-  }} catch (e) {{ excluded = {{}}; excludedRules = {{}}; }}
+    var rawTriage = window.localStorage.getItem(triageStorageKey);
+    if (rawTriage) triageMap = JSON.parse(rawTriage) || {{}};
+  }} catch (e) {{ excluded = {{}}; excludedRules = {{}}; triageMap = {{}}; }}
+
+  function applyTheme(theme){{
+    if (theme === 'light') {{
+      document.documentElement.setAttribute('data-theme', 'light');
+      if (themeToggle) themeToggle.textContent = 'Dark theme';
+    }} else {{
+      document.documentElement.removeAttribute('data-theme');
+      if (themeToggle) themeToggle.textContent = 'Light theme';
+    }}
+  }}
+  try {{
+    applyTheme(window.localStorage.getItem(themeStorageKey) || 'dark');
+  }} catch (e) {{ applyTheme('dark'); }}
+  if (themeToggle) themeToggle.addEventListener('click', function(){{
+    var isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    var next = isLight ? 'dark' : 'light';
+    applyTheme(next);
+    try {{ window.localStorage.setItem(themeStorageKey, next); }} catch (e) {{}}
+  }});
+
+  Array.prototype.forEach.call(document.querySelectorAll('.collapse-btn'), function(btn){{
+    btn.addEventListener('click', function(){{
+      var target = document.getElementById(btn.getAttribute('data-collapse') || '');
+      if (!target) return;
+      var willHide = !target.hidden;
+      target.hidden = willHide;
+      btn.setAttribute('aria-expanded', willHide ? 'false' : 'true');
+      btn.textContent = willHide ? 'Expand' : 'Collapse';
+    }});
+  }});
+
+  if (toggleExcludeDrawer && excludeDrawer) {{
+    toggleExcludeDrawer.addEventListener('click', function(){{
+      var willShow = excludeDrawer.hidden;
+      excludeDrawer.hidden = !willShow;
+      toggleExcludeDrawer.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+      toggleExcludeDrawer.classList.toggle('is-active', willShow);
+    }});
+  }}
+  if (pinFilters && filtersBar) {{
+    pinFilters.addEventListener('click', function(){{
+      var unpinned = filtersBar.classList.toggle('is-unpinned');
+      pinFilters.classList.toggle('is-active', !unpinned);
+      pinFilters.textContent = unpinned ? 'Unpinned' : 'Pinned';
+    }});
+  }}
 
   function iocKey(box){{ return box.getAttribute('data-ioc-key') || ''; }}
   function presentIocKeys(){{
@@ -2294,11 +2478,17 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     var ruleCountEl = document.getElementById('ruleExcludedCount');
     if (countEl) countEl.textContent = String(iocTotal);
     if (ruleCountEl) ruleCountEl.textContent = String(ruleTotal);
+    if (excludeDrawerBadge) excludeDrawerBadge.textContent = String(ruleTotal);
     if (iocCopy) iocCopy.disabled = iocTotal === 0;
     if (iocRestore) iocRestore.disabled = (iocTotal + ruleTotal) === 0;
   }}
   function csvField(value){{
     var s = String(value === undefined || value === null ? '' : value);
+    var first = s.charAt(0);
+    if (first === '=' || first === '+' || first === '-' || first === '@' ||
+        first === '\\t' || first === '\\r') {{
+      s = "'" + s;
+    }}
     if (s.indexOf('"') !== -1 || s.indexOf(',') !== -1 ||
         s.indexOf('\\n') !== -1 || s.indexOf('\\r') !== -1) {{
       return '"' + s.replace(/"/g, '""') + '"';
@@ -2336,24 +2526,159 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
       document.body.removeChild(area);
     }}
   }}
+  var TRIAGE_STATES = ['unreviewed', 'flagged', 'reviewed', 'fp'];
+  var TRIAGE_LABELS = {{
+    unreviewed: 'Unreviewed',
+    flagged: 'Flagged',
+    reviewed: 'Reviewed',
+    fp: 'False positive'
+  }};
+  function findingId(a, idx){{
+    var fmeta = a.querySelector('.fmeta');
+    return idx + '|' + (a.getAttribute('data-origin') || '') + '|' +
+      (a.getAttribute('data-rule') || '') + '|' + (fmeta ? fmeta.textContent.trim() : '');
+  }}
+  function extractTimestampRange(a){{
+    var parts = [];
+    Array.prototype.forEach.call(a.querySelectorAll('.fmeta, .gstat'), function(el){{
+      if (el.textContent) parts.push(el.textContent);
+    }});
+    var src = parts.join(' ');
+    var re = /\\d{{4}}-\\d{{2}}-\\d{{2}}[T ]\\d{{2}}:\\d{{2}}:\\d{{2}}(?:\\.\\d+)?(?:\\s*UTC|[Zz]|[+-]\\d{{2}}:?\\d{{2}})?/g;
+    var times = [];
+    var m;
+    while ((m = re.exec(src)) !== null) {{
+      var raw = m[0].replace(/\\s*UTC$/i, 'Z').replace(' ', 'T');
+      raw = raw.replace(/(\\.\\d{{3}})\\d+/, '$1');
+      var ms = Date.parse(raw);
+      if (!isNaN(ms)) times.push(ms);
+    }}
+    if (!times.length) return ['', ''];
+    return [String(Math.min.apply(null, times)), String(Math.max.apply(null, times))];
+  }}
+  function searchableText(a){{
+    if (typeof a._vindexSearchText === 'string') return a._vindexSearchText;
+    var clone = a.cloneNode(true);
+    Array.prototype.forEach.call(clone.querySelectorAll('.triage-btn, .copy'), function(n){{
+      if (n.parentNode) n.parentNode.removeChild(n);
+    }});
+    a._vindexSearchText = (clone.textContent || '').toLowerCase();
+    return a._vindexSearchText;
+  }}
+  function saveTriage(){{
+    try {{ window.localStorage.setItem(triageStorageKey, JSON.stringify(triageMap)); }} catch (e) {{}}
+  }}
+  arts.forEach(function(a, idx){{
+    a.setAttribute('data-orig-idx', String(idx));
+    var tsRange = extractTimestampRange(a);
+    a.setAttribute('data-ts-start', tsRange[0]);
+    a.setAttribute('data-ts-end', tsRange[1]);
+    var fid = findingId(a, idx);
+    a.setAttribute('data-fid', fid);
+    var state = triageMap[fid] || 'unreviewed';
+    a.setAttribute('data-triage', state);
+    var fhead = a.querySelector('.fhead');
+    if (fhead) {{
+      var tbtn = document.createElement('button');
+      tbtn.type = 'button';
+      tbtn.className = 'triage-btn';
+      tbtn.setAttribute('data-state', state);
+      tbtn.title = 'Click to cycle triage status (Unreviewed / Flagged / Reviewed / False positive)';
+      tbtn.textContent = TRIAGE_LABELS[state] || 'Unreviewed';
+      tbtn.addEventListener('click', function(){{
+        var cur = a.getAttribute('data-triage') || 'unreviewed';
+        var next = TRIAGE_STATES[(TRIAGE_STATES.indexOf(cur) + 1) % TRIAGE_STATES.length];
+        a.setAttribute('data-triage', next);
+        tbtn.setAttribute('data-state', next);
+        tbtn.textContent = TRIAGE_LABELS[next] || 'Unreviewed';
+        if (next === 'unreviewed') delete triageMap[fid]; else triageMap[fid] = next;
+        saveTriage();
+        apply();
+      }});
+      var fmeta = fhead.querySelector('.fmeta');
+      if (fmeta) fhead.insertBefore(tbtn, fmeta); else fhead.appendChild(tbtn);
+    }}
+  }});
+
+  function syncQuickCardStates(){{
+    var sev = {{}};
+    var checkedSevs = [];
+    boxes.forEach(function(b){{
+      sev[b.value] = b.checked;
+      if (b.checked) checkedSevs.push(b.value);
+    }});
+    var sevClassMap = {{CRITICAL:'crit',HIGH:'high',MEDIUM:'med',LOW:'low',INFO:'info'}};
+    Object.keys(sevClassMap).forEach(function(s){{
+      var el = document.querySelector('.cards .card.' + sevClassMap[s]);
+      if (el) el.classList.toggle('is-active', checkedSevs.length === 1 && checkedSevs[0] === s);
+    }});
+    if (critHighBtn) {{
+      var onlyCritHigh = checkedSevs.length === 2 && sev.CRITICAL && sev.HIGH;
+      critHighBtn.classList.toggle('is-active', onlyCritHigh);
+    }}
+    var checkedOrigins = [];
+    originBoxes.forEach(function(b){{ if (b.checked) checkedOrigins.push(b.value); }});
+    originBoxes.forEach(function(b){{
+      var ocard = document.querySelector('.ocard.o-' + b.value);
+      if (ocard) ocard.classList.toggle('is-active', checkedOrigins.length === 1 && checkedOrigins[0] === b.value);
+    }});
+  }}
+
+  function sortFindings(){{
+    if (!findingsSec || !sortFilter) return;
+    var mode = sortFilter.value || 'default';
+    var sorted = arts.slice().sort(function(a, b){{
+      if (mode === 'count-desc') {{
+        var ca = parseInt(a.getAttribute('data-count') || '1', 10);
+        var cb = parseInt(b.getAttribute('data-count') || '1', 10);
+        if (cb !== ca) return cb - ca;
+      }} else if (mode === 'rule-asc') {{
+        var ra = (a.getAttribute('data-rule') || '').toLowerCase();
+        var rb = (b.getAttribute('data-rule') || '').toLowerCase();
+        if (ra !== rb) return ra.localeCompare(rb);
+      }} else if (mode === 'ts-desc' || mode === 'ts-asc') {{
+        var tsAttr = mode === 'ts-desc' ? 'data-ts-end' : 'data-ts-start';
+        var ta = a.getAttribute(tsAttr) || '';
+        var tb = b.getAttribute(tsAttr) || '';
+        if (!ta || !tb) {{
+          if (ta && !tb) return -1;
+          if (!ta && tb) return 1;
+        }} else if (ta !== tb) {{
+          var na = parseInt(ta, 10);
+          var nb = parseInt(tb, 10);
+          return mode === 'ts-desc' ? nb - na : na - nb;
+        }}
+      }}
+      return parseInt(a.getAttribute('data-orig-idx') || '0', 10) -
+        parseInt(b.getAttribute('data-orig-idx') || '0', 10);
+    }});
+    sorted.forEach(function(el){{ findingsSec.appendChild(el); }});
+  }}
+
   function apply(){{
     var n = 0, findings = 0;
     var sev = {{}};
     var origins = {{}};
-    var text = (textFilter && textFilter.value ? textFilter.value : '').toLowerCase();
+    var text = (textFilter && textFilter.value ? textFilter.value : '').toLowerCase().trim();
     var rule = (ruleFilter && ruleFilter.value) ? ruleFilter.value : '';
+    var triageMode = (triageFilter && triageFilter.value) ? triageFilter.value : 'all';
     var hideIocNow = !!(hideIocs && hideIocs.checked);
     boxes.forEach(function(b){{ sev[b.value] = b.checked; }});
     originBoxes.forEach(function(b){{ origins[b.value] = b.checked; }});
     arts.forEach(function(a){{
       var ok = (sev[a.getAttribute('data-sev')] !== false) &&
         (origins[a.getAttribute('data-origin')] !== false);
+      if (ok && triageMode !== 'all') {{
+        var st = a.getAttribute('data-triage') || 'unreviewed';
+        if (triageMode === 'hide-done') ok = (st !== 'reviewed' && st !== 'fp');
+        else ok = (st === triageMode);
+      }}
       if (ok && rule) {{
         var rules = (a.getAttribute('data-rule') || '').split('|');
         ok = rules.indexOf(rule) !== -1;
       }}
       if (ok && text) {{
-        ok = (a.textContent || '').toLowerCase().indexOf(text) !== -1;
+        ok = searchableText(a).indexOf(text) !== -1;
       }}
       var artType = a.getAttribute('data-rule-type') || '';
       var artKey = a.getAttribute('data-ioc-key') || '';
@@ -2398,9 +2723,113 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     count.textContent = n + ' / ' + arts.length + ' entries · '
       + findings.toLocaleString() + ' findings';
     empty.hidden = n !== 0;
+    syncQuickCardStates();
   }}
   boxes.forEach(function(b){{ b.addEventListener('change', apply); }});
   originBoxes.forEach(function(b){{ b.addEventListener('change', apply); }});
+  if (sortFilter) sortFilter.addEventListener('change', function(){{ sortFindings(); apply(); }});
+  if (triageFilter) triageFilter.addEventListener('change', apply);
+
+  function toggleSingleSeverity(sev){{
+    var checkedSevs = boxes.filter(function(b){{ return b.checked; }}).map(function(b){{ return b.value; }});
+    var restoreAll = checkedSevs.length === 1 && checkedSevs[0] === sev;
+    boxes.forEach(function(b){{ b.checked = restoreAll ? true : (b.value === sev); }});
+    apply();
+    if (!restoreAll && findingsSec) findingsSec.scrollIntoView({{behavior:'smooth',block:'start'}});
+  }}
+  var sevCardPairs = [['.cards .card.crit','CRITICAL'],['.cards .card.high','HIGH'],['.cards .card.med','MEDIUM'],['.cards .card.low','LOW'],['.cards .card.info','INFO']];
+  sevCardPairs.forEach(function(pair){{
+    var el = document.querySelector(pair[0]);
+    if (!el) return;
+    el.classList.add('is-clickable');
+    el.title = 'Click to filter by ' + pair[1] + ' (click again to show all)';
+    el.addEventListener('click', function(){{ toggleSingleSeverity(pair[1]); }});
+  }});
+  Array.prototype.forEach.call(document.querySelectorAll('.sev-seg'), function(seg){{
+    seg.addEventListener('click', function(){{
+      var s = seg.getAttribute('data-sev');
+      if (s) toggleSingleSeverity(s);
+    }});
+  }});
+  originBoxes.forEach(function(b){{
+    var ocard = document.querySelector('.ocard.o-' + b.value);
+    if (!ocard) return;
+    ocard.title = 'Click to filter by ' + b.value.toUpperCase() + ' (click again to show all)';
+    ocard.addEventListener('click', function(){{
+      var checked = originBoxes.filter(function(x){{ return x.checked; }}).map(function(x){{ return x.value; }});
+      var restoreAll = checked.length === 1 && checked[0] === b.value;
+      originBoxes.forEach(function(x){{ x.checked = restoreAll ? true : (x.value === b.value); }});
+      apply();
+      if (!restoreAll && findingsSec) findingsSec.scrollIntoView({{behavior:'smooth',block:'start'}});
+    }});
+  }});
+  Array.prototype.forEach.call(document.querySelectorAll('.toprules li'), function(li){{
+    var nameEl = li.querySelector('.mono');
+    if (!nameEl || !ruleFilter) return;
+    li.title = 'Click to filter by this rule';
+    li.addEventListener('click', function(){{
+      var rName = nameEl.textContent || '';
+      if (rName) {{
+        ruleFilter.value = (ruleFilter.value === rName) ? '' : rName;
+        apply();
+        if (findingsSec) findingsSec.scrollIntoView({{behavior:'smooth',block:'start'}});
+      }}
+    }});
+  }});
+  Array.prototype.forEach.call(document.querySelectorAll('.tag'), function(tag){{
+    tag.title = 'Click to filter by tag';
+    tag.addEventListener('click', function(){{
+      if (!textFilter) return;
+      var t = tag.textContent || '';
+      textFilter.value = (textFilter.value === t) ? '' : t;
+      apply();
+    }});
+  }});
+  if (critHighBtn) critHighBtn.addEventListener('click', function(){{
+    var checked = boxes.filter(function(b){{ return b.checked; }}).map(function(b){{ return b.value; }});
+    var isCritHigh = checked.length === 2 && checked.indexOf('CRITICAL') !== -1 && checked.indexOf('HIGH') !== -1;
+    boxes.forEach(function(b){{
+      b.checked = isCritHigh ? true : (b.value === 'CRITICAL' || b.value === 'HIGH');
+    }});
+    apply();
+  }});
+  if (resetFilters) resetFilters.addEventListener('click', function(){{
+    if (textFilter) textFilter.value = '';
+    if (ruleFilter) ruleFilter.value = '';
+    if (sortFilter) {{ sortFilter.value = 'default'; sortFindings(); }}
+    if (triageFilter) triageFilter.value = 'all';
+    if (hideIocs) hideIocs.checked = false;
+    boxes.forEach(function(b){{ b.checked = true; }});
+    originBoxes.forEach(function(b){{ b.checked = true; }});
+    apply();
+  }});
+  if (exportVisibleCsv) exportVisibleCsv.addEventListener('click', function(){{
+    var lines = ['severity,origin,rule,count,triage,meta'];
+    var ordered = findingsSec
+      ? Array.prototype.slice.call(findingsSec.querySelectorAll('.finding'))
+      : arts;
+    ordered.forEach(function(a){{
+      if (a.style.display === 'none') return;
+      var fmeta = a.querySelector('.fmeta');
+      lines.push([
+        csvField(a.getAttribute('data-sev') || ''),
+        csvField(a.getAttribute('data-origin') || ''),
+        csvField(a.getAttribute('data-rule') || ''),
+        csvField(a.getAttribute('data-count') || '1'),
+        csvField(a.getAttribute('data-triage') || 'unreviewed'),
+        csvField(fmeta ? fmeta.textContent.trim() : '')
+      ].join(','));
+    }});
+    var blob = new Blob([lines.join('\\n') + '\\n'], {{type:'text/csv;charset=utf-8'}});
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'vindex-findings-filtered.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function(){{ URL.revokeObjectURL(url); }}, 1000);
+  }});
   iocBoxes.forEach(function(b){{
     b.addEventListener('change', function(){{
       var key = iocKey(b);
@@ -2499,20 +2928,64 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     ruleFilter.addEventListener('change', apply);
   }}
   function setAll(open){{
-    Array.prototype.forEach.call(document.querySelectorAll('.finding details'), function(d){{ d.open = open; }});
+    Array.prototype.forEach.call(document.querySelectorAll('.finding'), function(a){{
+      if (open && a.style.display === 'none') return;
+      Array.prototype.forEach.call(a.querySelectorAll('details'), function(d){{ d.open = open; }});
+    }});
   }}
   var openAll = document.getElementById('openAll');
   var closeAll = document.getElementById('closeAll');
   if (openAll) openAll.addEventListener('click', function(){{ setAll(true); }});
   if (closeAll) closeAll.addEventListener('click', function(){{ setAll(false); }});
+  Array.prototype.forEach.call(document.querySelectorAll('.sample pre.val'), function(pre){{
+    var wrap = document.createElement('div');
+    wrap.className = 'codewrap';
+    wrap.style.margin = '0';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy';
+    btn.textContent = 'Copy';
+    wrap.appendChild(btn);
+  }});
   Array.prototype.forEach.call(document.querySelectorAll('.copy'), function(btn){{
     btn.addEventListener('click', function(){{
-      var code = btn.parentNode.querySelector('code, pre.code');
+      var code = btn.parentNode.querySelector('code, pre.code, pre.val');
       if (!code) return;
       var done = function(){{ btn.textContent = 'Copied'; setTimeout(function(){{ btn.textContent = 'Copy'; }}, 1200); }};
       copyText(code.textContent, done);
     }});
   }});
+  document.addEventListener('keydown', function(ev){{
+    var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
+    if (ev.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {{
+      if (textFilter) {{
+        ev.preventDefault();
+        textFilter.focus();
+        textFilter.select();
+      }}
+    }} else if (ev.key === 'Escape') {{
+      if (textFilter && document.activeElement === textFilter && textFilter.value) {{
+        textFilter.value = '';
+        apply();
+      }} else if (excludeDrawer && !excludeDrawer.hidden) {{
+        excludeDrawer.hidden = true;
+        if (toggleExcludeDrawer) {{
+          toggleExcludeDrawer.setAttribute('aria-expanded', 'false');
+          toggleExcludeDrawer.classList.remove('is-active');
+        }}
+      }}
+    }}
+  }});
+  if (scrollTopBtn) {{
+    window.addEventListener('scroll', function(){{
+      scrollTopBtn.classList.toggle('is-visible', window.scrollY > 400);
+    }}, {{passive:true}});
+    scrollTopBtn.addEventListener('click', function(){{
+      window.scrollTo({{top:0,behavior:'smooth'}});
+    }});
+  }}
   syncIocBoxes();
   syncRuleSelect();
   refreshExcludedUi();

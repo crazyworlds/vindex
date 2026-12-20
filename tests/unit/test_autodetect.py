@@ -178,6 +178,100 @@ def test_cli_auto_empty_directory_errors(tmp_path: Path) -> None:
     assert "Auto-detect found no files" in result.output
 
 
+RANSOM_NOTE = (
+    "ALL YOUR FILES ARE ENCRYPTED. Decrypt through tor browser: "
+    "http://abcdefghijklmnop234567.onion/decrypt\n"
+    "Contact: help@mail.example.com\n"
+    "HYFlock decrypt restore wallet bitcoin victim payment\n"
+)
+
+
+def test_detect_targets_finds_ransomware_note_and_suffix(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    note = evidence / "How to Restore My Files.txt"
+    note.write_text(RANSOM_NOTE, encoding="utf-8")
+    encrypted = evidence / "document.pdf.locked_06229f08ca7d"
+    encrypted.write_bytes(b"encrypted")
+
+    detection = detect_targets([str(evidence)])
+
+    assert detection.ransomware == [str(evidence)]
+    assert note in detection.files
+    assert encrypted in detection.files
+
+
+def test_detect_targets_finds_ransom_note_with_custom_extension(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "How to Restore My Files.HYFlock").write_text(RANSOM_NOTE, encoding="utf-8")
+
+    detection = detect_targets([str(evidence)])
+
+    assert detection.ransomware == [str(evidence)]
+
+
+def test_detect_targets_finds_custom_ransomware_extension(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    for name in ("a.pdf", "b.docx", "c.jpg"):
+        (evidence / f"{name}.HYFlock").write_bytes(b"encrypted")
+
+    detection = detect_targets([str(evidence)])
+
+    assert detection.ransomware == [str(evidence)]
+
+
+def test_detect_targets_ignores_plain_text_for_ransomware(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "notes.txt").write_text("ordinary meeting notes", encoding="utf-8")
+    (evidence / "archive.bak").write_bytes(b"backup")
+
+    detection = detect_targets([str(evidence)])
+
+    assert detection.ransomware == []
+
+
+def test_cli_auto_enables_ransomware_pass(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "How to Restore My Files.txt").write_text(RANSOM_NOTE, encoding="utf-8")
+
+    result = CliRunner().invoke(
+        app,
+        ["scan", "--no-persistent", "--auto", str(evidence), "--dry-run"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "ransomware indicators found" in result.output
+    assert "ransomware:" in result.output
+
+
+def test_cli_auto_respects_modules_for_ransomware(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "How to Restore My Files.txt").write_text(RANSOM_NOTE, encoding="utf-8")
+    (evidence / "access.log").write_text(APACHE_LINE, encoding="utf-8")
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "scan",
+            "--no-persistent",
+            "--modules",
+            "logs",
+            "--auto",
+            str(evidence),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "ransomware indicators found" not in result.output
+    assert "ransomware:" not in result.output
+
+
 def test_detect_targets_reports_unreadable_subdirectory(tmp_path: Path, monkeypatch) -> None:
     base = tmp_path / "evidence"
     base.mkdir()

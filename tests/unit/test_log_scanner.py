@@ -329,3 +329,74 @@ def test_field_gated_json_rule_keeps_unknown_logsource(tmp_path):
     scanner = LogScanner(_settings(tmp_path, log_file), engine, [compiled], None)
     matches = asyncio.run(scanner.scan())[0].matches
     assert [m.rule_name for m in matches] == ["azure axios"]
+
+
+def test_chunked_log_scan_matches_single_scan_and_preserves_line_numbers(tmp_path, monkeypatch):
+    import vindex.core.log_scanner as ls
+
+    monkeypatch.setattr(ls, "_LOG_CHUNK_MIN_BYTES", 128)
+    monkeypatch.setattr(ls, "_LOG_MIN_CHUNK_BYTES", 64)
+
+    rule = {
+        "title": "suspicious cmd",
+        "logsource": {"product": "linux"},
+        "detection": {
+            "selection": {"message|contains": "evil_payload"},
+            "condition": "selection",
+        },
+    }
+    lines = [
+        f"Dec 19 10:23:{i % 60:02d} host app[1]: normal line {i}"
+        for i in range(40)
+    ]
+    lines[3] = "Dec 19 10:23:03 host app[1]: evil_payload alpha"
+    lines[35] = "Dec 19 10:23:35 host app[1]: evil_payload omega"
+    log_file = tmp_path / "big.log"
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    engine = SigmaEngine(mode="memory")
+    compiled = engine.compile(rule)
+    settings = _settings(tmp_path, log_file)
+    scanner = LogScanner(settings, engine, [compiled], None)
+
+    bounds = scanner._chunk_boundaries(log_file, log_file.stat().st_size, 4)
+    assert len(bounds) > 2
+
+    whole_matches, whole_count, whole_err = scanner._scan_file(log_file)
+    assert whole_err is None
+    assert whole_count == 40
+
+    chunked_matches = []
+    offset = 0
+    for start, end in zip(bounds, bounds[1:], strict=False):
+        found, count, err = scanner._scan_file_range(log_file, start, end)
+        assert err is None
+        ls._shift_match_lines(found, offset)
+        chunked_matches.extend(found)
+        offset += count
+
+    assert offset == whole_count
+    assert [m.meta["line"] for m in chunked_matches] == [m.meta["line"] for m in whole_matches]
+    assert [m.meta["line"] for m in chunked_matches] == [4, 36]
+
+
+def test_ioc_matcher_pickle_roundtrip_preserves_matches():
+    import pickle
+
+    from vindex.ioc.matcher import IOCMatcher
+    from vindex.ioc.models import IOCEntry, IOCType
+
+    matcher = IOCMatcher(
+        [
+            IOCEntry(type=IOCType.DOMAIN, value="evil.example", source="test"),
+            IOCEntry(type=IOCType.CIDR, value="198.51.100.0/24", source="test"),
+        ]
+    )
+    restored = pickle.loads(pickle.dumps(matcher))
+    hits = restored.match_row(
+        {"line": "GET http://evil.example/a from 198.51.100.42"}, ["line"]
+    )
+    assert {h.rule_id for h in hits} == {
+        "ioc:domain:evil.example",
+        "ioc:cidr:198.51.100.0/24",
+    }

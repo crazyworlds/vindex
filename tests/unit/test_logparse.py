@@ -583,6 +583,44 @@ def test_pfsense_filterlog_lines():
     assert fields["dst_port"] == "53"
 
 
+def test_ipv6_apache_access_line():
+    fields, fmt = parse_line(
+        '[2001:db8::1] - - [10/Oct/2000:13:55:36 -0700] "GET /x HTTP/1.1" 200 12'
+    )
+    assert fmt == "apache"
+    assert fields["method"] == "GET"
+    assert fields["path"] == "/x"
+    assert fields["status"] == 200
+
+
+def test_cups_error_allows_multiple_spaces():
+    fields, fmt = parse_line("E  [19/Dec/2026:00:02:55 +0100] No limit for copies")
+    assert fmt == "cups_error"
+    assert fields["level"] == "error"
+    assert fields["message"] == "No limit for copies"
+
+
+def test_clamav_without_space_after_arrow():
+    fields, fmt = parse_line("Mon Dec 14 00:17:28 2026 ->ClamAV update process started")
+    assert fmt == "clamav"
+    assert fields["message"] == "ClamAV update process started"
+
+
+def test_pylog_with_extra_whitespace():
+    fields, fmt = parse_line("2026-12-19  10:23:45,123 INFO hello")
+    assert fmt == "pylog"
+    assert fields["level"] == "INFO"
+    assert fields["message"] == "hello"
+
+
+def test_dns_line_with_tab_after_client():
+    fields, fmt = parse_line(
+        "Dec 19 10:23:45 host named[1]: client\t10.0.0.1#123 (x): query: x IN A"
+    )
+    assert fmt == "dns"
+    assert fields["client_ip"] == "10.0.0.1"
+
+
 def test_paloalto_traffic_line():
     fields, fmt = parse_line(
         "1,2026/12/19 10:23:45,026001234567,TRAFFIC,end,2049,"

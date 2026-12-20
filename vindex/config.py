@@ -191,6 +191,51 @@ class LogsConfig(BaseModel):
     # that produce an aggregated recon/fuzzing finding. Below this threshold the
     # matches are discarded.
     http_repeat_threshold: int = 5
+    # Firewall IOC handling:
+    # - outbound traffic toward an IOC destination keeps its original severity
+    #   (potential C2/lateral-movement behaviour, never downgraded);
+    # - inbound traffic from an external IOC source is normal internet noise
+    #   below ``firewall_inbound_repeat_threshold`` occurrences and is dropped;
+    #   above it, allowed traffic keeps its severity while blocked/failed
+    #   traffic is downgraded one severity level (HIGH -> MEDIUM, ...);
+    # - ambiguous/other blocked IOC matches are dropped when isolated and
+    #   downgraded when persistent on a single external endpoint.
+    firewall_filter: bool = True
+    firewall_allowed_actions: list[str] = Field(
+        default_factory=lambda: [
+            "allowed",
+            "allow",
+            "accept",
+            "accepted",
+            "permit",
+            "permitted",
+            "pass",
+            "passed",
+            "success",
+            "ok",
+        ]
+    )
+    firewall_blocked_actions: list[str] = Field(
+        default_factory=lambda: [
+            "blocked",
+            "block",
+            "deny",
+            "denied",
+            "drop",
+            "dropped",
+            "reject",
+            "rejected",
+            "discard",
+            "discarded",
+            "failure",
+            "failed",
+            "fail",
+        ]
+    )
+    firewall_repeat_threshold: int = 5
+    # Minimum inbound matches from the same external IOC source (per rule and
+    # source) to be considered a finding instead of ordinary internet traffic.
+    firewall_inbound_repeat_threshold: int = 15
 
 
 class EvtxConfig(BaseModel):

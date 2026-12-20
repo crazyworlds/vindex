@@ -12,6 +12,9 @@ using content and naming hints:
   key=value);
 * **files** — everything else, handled by the YARA/hash/IOC file scanner.
 
+Ransom notes and encrypted-file suffixes found while walking the targets also
+enable the ransomware module on the containing target trees.
+
 Databases are deliberately out of scope: a connection URI (engine, host,
 credentials) cannot be inferred from a directory, so ``--db-uri`` remains
 explicit.
@@ -100,6 +103,8 @@ class AutoDetection:
     evtx: list[Path] = field(default_factory=list)
     logs: list[Path] = field(default_factory=list)
     files: list[Path] = field(default_factory=list)
+    # Target trees that contain a ransom note or encrypted-file suffix.
+    ransomware: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -222,6 +227,14 @@ def classify_file(path: Path) -> str:
     return "files"
 
 
+def _has_ransomware_indicator(path: Path) -> bool:
+    from vindex.core import ransomware
+
+    if ransomware.is_encrypted_suffix(path):
+        return True
+    return ransomware.is_ransom_note_file(path)
+
+
 def detect_targets(
     targets: Sequence[str], exclude: Sequence[str] = ()
 ) -> AutoDetection:
@@ -233,6 +246,7 @@ def detect_targets(
     """
 
     detection = AutoDetection(roots=[str(target) for target in targets])
+    target_dirs: list[Path] = []
     for target in targets:
         expanded = os.path.expanduser(str(target))
         if not any(char in expanded for char in "*?["):
@@ -242,7 +256,12 @@ def detect_targets(
                 raise FileNotFoundError(f"Auto-detect target not found: {target}") from None
             except OSError:
                 pass  # expand_paths reports the error through on_error
+            else:
+                path = Path(expanded)
+                if path.is_dir():
+                    target_dirs.append(path)
 
+    ransomware_hits: list[Path] = []
     for path in expand_paths(
         [str(target) for target in targets],
         exclude=list(exclude),
@@ -256,6 +275,35 @@ def detect_targets(
             detection.logs.append(path)
         else:
             detection.files.append(path)
+        if _has_ransomware_indicator(path):
+            ransomware_hits.append(path)
+
+    if ransomware_hits:
+        resolved_dirs = [(path, path.resolve()) for path in target_dirs]
+        candidates: list[Path] = []
+        for hit in ransomware_hits:
+            hit_abs = hit.resolve()
+            containing = [
+                root
+                for root, resolved in resolved_dirs
+                if resolved == hit_abs or resolved in hit_abs.parents
+            ]
+            candidates.append(
+                min(containing, key=lambda p: len(p.parts)) if containing else hit.parent
+            )
+        # Avoid scanning a child tree twice when the parent target is also selected.
+        roots: list[Path] = []
+        resolved_roots: list[Path] = []
+        for root in sorted(set(candidates), key=lambda p: (len(p.parts), str(p))):
+            resolved = root.resolve()
+            if any(
+                resolved == existing or existing in resolved.parents
+                for existing in resolved_roots
+            ):
+                continue
+            roots.append(root)
+            resolved_roots.append(resolved)
+        detection.ransomware = [str(root) for root in roots]
 
     detection.evtx.sort(key=lambda p: str(p))
     detection.logs.sort(key=lambda p: str(p))

@@ -459,6 +459,9 @@ class Scanner:
                     f"{len(compiled_rules)} compiled set(s), {skipped} skipped"
                     f"{fallback_note}, {elapsed:.1f}s"
                 )
+                if fallback and self.verbose and hasattr(engine, "fallback_paths"):
+                    for fallback_path in engine.fallback_paths:
+                        log(f"{engine_name}: yara-python fallback: {fallback_path}")
                 continue
             for path in paths:
                 compiled = self._cache.get(str(path), config_hash) if self._use_cache else None
@@ -494,11 +497,20 @@ class Scanner:
             self.log_sigma_engine = SigmaEngine(
                 mode="memory", internal_networks=internal_networks
             )
+            logs_hash = f"{config_hash}:logs"
             for path in discover_rule_files(self.settings.logs.sigma_dirs, (".yml", ".yaml")):
-                try:
-                    self.log_sigma_rules.append(self.log_sigma_engine.compile(path))
-                except Exception as exc:
-                    self._skip_rule(path, exc)
+                compiled = (
+                    self._cache.get(str(path), logs_hash) if self._use_cache else None
+                )
+                if compiled is None:
+                    try:
+                        compiled = self.log_sigma_engine.compile(path)
+                    except Exception as exc:
+                        self._skip_rule(path, exc)
+                        continue
+                    if self._use_cache:
+                        self._cache.set(str(path), logs_hash, compiled)
+                self.log_sigma_rules.append(compiled)
             log(f"logs: {len(self.log_sigma_rules)} Sigma rule(s)")
 
         self.evtx_sigma_rules = []
@@ -513,7 +525,11 @@ class Scanner:
                 mode="memory", internal_networks=internal_networks
             )
             self.evtx_sigma_rules = compile_evtx_sigma_rules(
-                self.settings, self.evtx_sigma_engine, on_error=self._skip_rule
+                self.settings,
+                self.evtx_sigma_engine,
+                cache=self._cache if self._use_cache else None,
+                config_hash=f"{config_hash}:evtx",
+                on_error=self._skip_rule,
             )
             yara_paths = evtx_yara_rule_paths(self.settings)
             if yara_paths:
@@ -982,7 +998,9 @@ class Scanner:
                         )
 
                 if sigma_rules:
-                    prepared_sigma_rows = self.sigma_engine.prepare_batch(batch.rows)
+                    prepared_sigma_rows = await asyncio.to_thread(
+                        self.sigma_engine.prepare_batch, batch.rows
+                    )
                     for compiled in sigma_rules:
                         for m in await self.sigma_engine.scan_batch(
                             batch, compiled, prepared_rows=prepared_sigma_rows
@@ -1349,20 +1367,20 @@ class Scanner:
         )
 
         done_files = 0
+        found_errors: list[str] = []
         from vindex.core.paths import expand_paths
 
-        try:
-            _paths = list(
-                expand_paths(
-                    self.settings.files.paths,
-                    exclude=self.settings.files.exclude,
-                    follow_symlinks=self.settings.files.follow_symlinks,
-                )
+        enum_started = time.perf_counter()
+        _paths = list(
+            expand_paths(
+                self.settings.files.paths,
+                exclude=self.settings.files.exclude,
+                follow_symlinks=self.settings.files.follow_symlinks,
+                on_error=lambda exc: found_errors.append(str(exc)),
             )
-            _total = len(_paths)
-        except Exception:
-            _total = None
-        self.progress.add("files", "files", unit="files", total=_total)
+        )
+        enum_seconds = time.perf_counter() - enum_started
+        self.progress.add("files", "files", unit="files", total=len(_paths))
 
         async def _emit_chunk(results: list[Any]) -> None:
             nonlocal done_files
@@ -1393,10 +1411,13 @@ class Scanner:
                 detail=f"{scanner.stats.get('bytes', 0) / 1_048_576:,.1f} MB",
             )
 
-        found_errors: list[str] = []
         started = time.perf_counter()
         try:
-            result = await scanner.scan(on_chunk=_emit_chunk)
+            result = await scanner.scan(
+                on_chunk=_emit_chunk,
+                paths=_paths,
+                enumerate_seconds=enum_seconds,
+            )
         finally:
             scanner.close()
         result.errors.extend(found_errors)
@@ -1465,6 +1486,7 @@ class Scanner:
             verbose=self.verbose,
             progress=self.progress,
             custody=self.custody,
+            use_cache=self._use_cache,
         )
         started = time.perf_counter()
         results = await scanner.scan()

@@ -873,90 +873,135 @@ def _parse_paloalto(line: str) -> dict[str, Any]:
 
 def detect_format(line: str) -> str:
     """Return the log format for a single line."""
+    return _detect_format_with_match(line)[0]
+
+
+def _detect_format_with_match(line: str) -> tuple[str, Any]:
+    """Return ``(format, pre_parsed)`` so ``parse_line`` avoids re-matching.
+
+    The cheap character/substring guards are necessary conditions of the
+    corresponding regexes, so the detection result is identical to the plain
+    ordered regex matching.
+    """
     stripped = line.lstrip()
     if stripped.startswith("{"):
-        return "json"
-    if _CUPS_ACCESS.match(line):
-        return "cups_access"
-    if _CUPS_ERROR.match(line):
-        return "cups_error"
-    if _match_apache(line)[0] is not None:
-        return "apache"
-    if _AUDIT_LINE.match(line):
-        return "audit"
-    fw_match = _FIREWALL_LINE.match(line)
-    if fw_match is not None and len(_FW_KV.findall(fw_match.group("message"))) >= 2:
-        return "firewall"
-    if _MAIL_LINE.match(line) or _EXIM_LINE.match(line) or _EXIM_QUEUE.match(line):
-        return "mail"
-    if _DHCP_LINE.match(line):
-        return "dhcp"
-    if _DNS_LINE.match(line):
-        return "dns"
-    if _APACHE_ERROR.match(line):
-        return "web_error"
-    if _NGINX_ERROR.match(line):
-        return "nginx_error"
-    if _SAMBA.match(line):
-        return "samba"
-    if _POSTGRES.match(line):
-        return "postgres"
-    if _MYSQL.match(line):
-        return "mysql"
-    if _CLAMAV.match(line):
-        return "clamav"
-    if _PYLOG.match(line):
-        return "pylog"
-    if _DPKG.match(line):
-        return "dpkg"
-    if _SQUID.match(line):
-        return "squid"
-    if _APT_HISTORY.match(line):
-        return "apt"
-    if _VPCFLOW.match(line):
-        return "vpcflow"
-    if _ALB_PREFIX.match(line):
-        return "aws_alb"
-    if _OPENVPN_APP.match(line):
-        return "openvpn"
-    if _XORG.match(line):
-        return "xorg"
-    if _ALTERNATIVES.match(line):
-        return "alternatives"
+        return "json", None
+    has_quote_bracket = '"' in line and "[" in line
+    if has_quote_bracket and _CUPS_ACCESS.match(line):
+        return "cups_access", None
+    if "A" <= line[:1] <= "Z" and "[" in line and _CUPS_ERROR.match(line):
+        return "cups_error", None
+    if has_quote_bracket:
+        apache_match, vhost = _match_apache(line)
+        if apache_match is not None:
+            return "apache", (apache_match, vhost)
+    if line.startswith("type=") and _AUDIT_LINE.match(line):
+        return "audit", None
+    if "kernel:" in line:
+        fw_match = _FIREWALL_LINE.match(line)
+        if fw_match is not None and len(_FW_KV.findall(fw_match.group("message"))) >= 2:
+            return "firewall", None
+    is_iso_prefix = len(line) > 19 and line[4] == "-" and line[7] == "-"
+    if (
+        ("A" <= line[:1] <= "Z" and _MAIL_LINE.match(line))
+        or (is_iso_prefix and (_EXIM_LINE.match(line) or _EXIM_QUEUE.match(line)))
+    ):
+        return "mail", None
+    if "dhcpd" in line and "DHCP" in line and _DHCP_LINE.match(line):
+        return "dhcp", None
+    if "client" in line and _DNS_LINE.match(line):
+        return "dns", None
+    if line.startswith("[") and _APACHE_ERROR.match(line):
+        return "web_error", None
+    if len(line) > 10 and line[4] == "/" and _NGINX_ERROR.match(line):
+        return "nginx_error", None
+    if line.startswith("[") and _SAMBA.match(line):
+        return "samba", None
+    if is_iso_prefix and "[" in line and _POSTGRES.match(line):
+        return "postgres", None
+    if is_iso_prefix and "[" in line and _MYSQL.match(line):
+        return "mysql", None
+    if "->" in line and _CLAMAV.match(line):
+        return "clamav", None
+    if is_iso_prefix and "," in line and _PYLOG.match(line):
+        return "pylog", None
+    if is_iso_prefix and _DPKG.match(line):
+        return "dpkg", None
+    if line[:1].isdigit() and "." in line and "/" in line and _SQUID.match(line):
+        return "squid", None
+    if ":" in line and line.startswith(
+        (
+            "Start-Date:",
+            "End-Date:",
+            "Commandline:",
+            "Install:",
+            "Upgrade:",
+            "Remove:",
+            "Purge:",
+            "Automatic-Reboot:",
+            "Log started:",
+            "Log ended:",
+        )
+    ) and _APT_HISTORY.match(line):
+        return "apt", None
+    if "eni-" in line and _VPCFLOW.match(line):
+        return "vpcflow", None
+    if line[:1] in ("h", "g", "w") and _ALB_PREFIX.match(line):
+        return "aws_alb", None
+    if is_iso_prefix and _OPENVPN_APP.match(line):
+        return "openvpn", None
+    if line.startswith("[") and _XORG.match(line):
+        return "xorg", None
+    if line.startswith("update-alternatives") and _ALTERNATIVES.match(line):
+        return "alternatives", None
     if stripped.startswith("<"):
         pri = _detect_pri_syslog(line)
         if pri:
-            return pri
-    iso = _detect_iso_syslog(line)
-    if iso:
-        return iso
-    bsd = _detect_bsd_syslog(line)
-    if bsd:
-        return bsd
-    if _cisco_parts(line) is not None:
-        return "cisco_asa"
-    if _pfsense_parts(line) is not None:
-        return "pfsense"
-    if _pan_parts(line) is not None:
-        return "paloalto"
-    if _is_kv_firewall(_parse_kv(line)):
-        return "firewall"
-    if _APP_LOG.match(line):
-        return "app"
-    if len(_KV.findall(line)) >= 2:
-        return "kv"
-    return "raw"
+            return pri, None
+    if is_iso_prefix:
+        iso = _detect_iso_syslog(line)
+        if iso:
+            return iso, None
+    if "A" <= line[:1] <= "Z":
+        bsd = _detect_bsd_syslog(line)
+        if bsd:
+            return bsd, None
+    if (
+        ("%ASA-" in line or "%FTD-" in line or "%PIX-" in line)
+        and _cisco_parts(line) is not None
+    ):
+        return "cisco_asa", None
+    if (
+        "," in line
+        and ("filterlog" in line or "pf" in line)
+        and _pfsense_parts(line) is not None
+    ):
+        return "pfsense", None
+    if "," in line and "/" in line and _pan_parts(line) is not None:
+        return "paloalto", None
+    if "=" in line and _is_kv_firewall(_parse_kv(line)):
+        return "firewall", None
+    if len(line) > 19 and line[4] == "-" and _APP_LOG.match(line):
+        return "app", None
+    if "=" in line and len(_KV.findall(line)) >= 2:
+        return "kv", None
+    return "raw", None
 
 
 def parse_line(line: str, fmt: str = "auto") -> tuple[dict[str, Any], str]:
     """Parse one log line and return ``(fields, detected_format)``."""
 
+    pre_parsed: Any = None
     if fmt == "auto":
-        fmt = detect_format(line)
+        fmt, pre_parsed = _detect_format_with_match(line)
 
     selected = fmt.lower()
     if selected in ("apache", "nginx", "combined"):
-        fields = _parse_apache(line)
+        fields = (
+            _fields_from_apache_match(pre_parsed[0], pre_parsed[1])
+            if pre_parsed is not None
+            else _parse_apache(line)
+        )
     elif selected == "json":
         fields = _parse_json(line)
     elif selected == "syslog":
@@ -2019,13 +2064,180 @@ _CSV_CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
         "source_ip",
         "remote_addr",
         "ipaddress",
+        "sourceaddress",
+        "source_address",
+        "sourceaddr",
+        "srcaddr",
+        "saddr",
+        "ipsrc",
+        "src",
+        "source",
     ),
-    "dst_ip": ("dstip", "dst_ip", "destinationip", "destination_ip"),
-    "src_port": ("srcport", "src_port", "sourceport", "source_port"),
-    "dst_port": ("dstport", "dst_port", "destinationport", "destination_port"),
-    "action": ("action", "decision", "outcome"),
+    "dst_ip": (
+        "dstip",
+        "dst_ip",
+        "destip",
+        "dest_ip",
+        "destinationip",
+        "destination_ip",
+        "destinationaddress",
+        "destination_address",
+        "destaddr",
+        "dstaddr",
+        "daddr",
+        "ipdst",
+        "dst",
+        "dest",
+        "destination",
+    ),
+    "src_port": (
+        "srcport",
+        "src_port",
+        "sourceport",
+        "source_port",
+        "sport",
+        "spt",
+        "source_port_number",
+        "porta_sorgente",
+    ),
+    "dst_port": (
+        "dstport",
+        "dst_port",
+        "destport",
+        "dest_port",
+        "destinationport",
+        "destination_port",
+        "dport",
+        "dpt",
+        "destination_port_number",
+        "porta_destinazione",
+    ),
+    "action": (
+        "action",
+        "azione",
+        "decision",
+        "outcome",
+        "verdict",
+        "disposition",
+        "rule_action",
+    ),
+    "protocol": (
+        "protocol",
+        "proto",
+        "protocol_name",
+        "ipprotocol",
+        "ip_protocol",
+        "protocollo",
+    ),
     "event_id": ("eventid", "event_id"),
 }
+
+
+def _compact_csv_key(name: str) -> str:
+    """Normalize a CSV header for fuzzy canonical-field recognition."""
+
+    return re.sub(r"[^0-9a-z]+", "", str(name).casefold())
+
+
+_SRC_HEADER_WORDS = frozenset(
+    {
+        "src",
+        "source",
+        "sorgente",
+        "origine",
+        "origin",
+        "saddr",
+        "client",
+        "local",
+    }
+)
+_DST_HEADER_WORDS = frozenset(
+    {
+        "dst",
+        "dest",
+        "destination",
+        "destinazione",
+        "daddr",
+        "remote",
+        "server",
+    }
+)
+_IP_HEADER_WORDS = frozenset({"ip", "addr", "address", "indirizzo"})
+_ACTION_HEADER_WORDS = frozenset(
+    {"action", "azione", "decision", "outcome", "verdict", "disposition"}
+)
+_PROTO_HEADER_WORDS = frozenset(
+    {"protocol", "proto", "protocollo", "ipprotocol"}
+)
+
+
+def _classify_csv_header(header: str) -> str | None:
+    """Map a well-known firewall-style CSV column name to a canonical field."""
+
+    text = str(header)
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+    tokens = {
+        token
+        for token in re.split(r"[^0-9A-Za-z]+", spaced.casefold())
+        if token
+    }
+    key = _compact_csv_key(text)
+    if not key:
+        return None
+    has_port = (
+        bool(tokens & {"port", "porta", "porte", "ports"})
+        or "port" in key
+        or "porta" in key
+    )
+    has_src = (
+        bool(tokens & _SRC_HEADER_WORDS)
+        or key.startswith(("src", "source", "saddr", "sorgente"))
+        or key.endswith(("src", "sorgente"))
+        or "sorgente" in key
+        or "origine" in key
+    )
+    has_dst = (
+        bool(tokens & _DST_HEADER_WORDS)
+        or key.startswith(("dst", "dest", "daddr"))
+        or key.endswith(("dst", "dest"))
+        or "destinazione" in key
+        or "destination" in key
+        or "dst" in key
+    )
+    has_ip = (
+        bool(tokens & _IP_HEADER_WORDS)
+        or key.startswith(("ip", "ipaddr"))
+        or key.endswith(("ip", "addr", "address", "indirizzo"))
+        or "address" in key
+        or "indirizzo" in key
+    )
+    if has_port:
+        if key in ("sport", "spt"):
+            return "src_port"
+        if key in ("dport", "dpt"):
+            return "dst_port"
+        if has_src and not has_dst:
+            return "src_port"
+        if has_dst and not has_src:
+            return "dst_port"
+    if tokens & _ACTION_HEADER_WORDS or key in (
+        "action",
+        "azione",
+        "ruleaction",
+    ):
+        return "action"
+    if tokens & _PROTO_HEADER_WORDS or key.startswith(("proto", "protocollo")):
+        return "protocol"
+    if has_ip:
+        if has_src and not has_dst:
+            return "src_ip"
+        if has_dst and not has_src:
+            return "dst_ip"
+    if key in ("source", "src", "sorgente", "origine"):
+        return "src_ip"
+    if key in ("destination", "dest", "dst", "destinazione"):
+        return "dst_ip"
+    return None
 
 
 def prepare_csv_headers(raw: list[str]) -> list[str]:
@@ -2177,13 +2389,21 @@ def csv_row_fields(
         _extract_embedded_fields(fields)
 
     lowered = {str(key).lower(): value for key, value in fields.items()}
+    compact: dict[str, Any] = {}
+    for key, value in lowered.items():
+        if _has_text_value(value):
+            compact.setdefault(_compact_csv_key(key), value)
 
     def _lookup(alias: str) -> Any:
-        value = lowered.get(alias.lower())
-        if not _has_text_value(value) and "." in alias:
+        alias_l = alias.lower()
+        value = lowered.get(alias_l)
+        if not _has_text_value(value) and "." in alias_l:
+            suffix = "." + alias_l
             for key, candidate in lowered.items():
-                if key.endswith("." + alias.lower()) and _has_text_value(candidate):
+                if key.endswith(suffix) and _has_text_value(candidate):
                     return candidate
+        if not _has_text_value(value):
+            value = compact.get(_compact_csv_key(alias_l))
         return value
 
     if auto_aliases:
@@ -2195,6 +2415,12 @@ def csv_row_fields(
                 if _has_text_value(value):
                     fields[canonical] = value
                     break
+        for header in list(fields):
+            if not _has_text_value(fields.get(header)):
+                continue
+            canonical = _classify_csv_header(header)
+            if canonical is not None and not _has_text_value(fields.get(canonical)):
+                fields[canonical] = fields[header]
 
     for canonical, canonical_aliases in (aliases or {}).items():
         for alias in canonical_aliases:
@@ -2212,5 +2438,11 @@ def csv_row_fields(
                 fields[target] = value
 
     if auto_aliases:
+        protocol = fields.get("protocol")
+        if isinstance(protocol, str):
+            proto = protocol.strip()
+            if proto in _PROTO_NAMES:
+                fields.setdefault("protocol_id", proto)
+                fields["protocol"] = _PROTO_NAMES[proto]
         _add_aliases(fields)
     return fields

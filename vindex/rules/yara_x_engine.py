@@ -180,7 +180,8 @@ class YaraXCompiledRule(CompiledRule):
         """
 
         yara_x = _import_yara_x()
-        try:
+
+        def _scan(payload: Any) -> list[YaraXHit]:
             scanner = yara_x.Scanner(self._compiled)
             if timeout > 0:
                 # YARA-X interprets set_timeout(0) as "expire immediately".
@@ -188,10 +189,20 @@ class YaraXCompiledRule(CompiledRule):
             for key, value in (externals or {}).items():
                 scanner.set_global(key, value)
             scanner.fast_scan(bool(fast))
-            results = scanner.scan(data)
+            results = scanner.scan(payload)
             # Copy everything out before returning: Rule/Pattern objects are
             # thread-affine as well.
             return [YaraXHit(rule) for rule in results.matching_rules]
+
+        try:
+            try:
+                return _scan(data)
+            except TypeError:
+                # Some YARA-X bindings only accept bytes/str: materialize a
+                # buffer such as mmap.mmap and retry with identical rules.
+                if isinstance(data, (bytes, bytearray, str)):
+                    raise
+                return _scan(bytes(data))
         except yara_x.TimeoutError as exc:
             raise RuleError(f"YARA-X scan timeout for {self._rule_id}: {exc}") from exc
         except RuleError:

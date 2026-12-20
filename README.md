@@ -255,8 +255,10 @@ vindex scan --auto /evidence --dry-run   # preview classification
 ```
 
 Auto-detection works on file/directory targets only; databases still need an
-explicit `--db-uri`. Combine it with `--modules` to restrict the routing (e.g.
-`--modules logs --auto /evidence`).
+explicit `--db-uri`. Ransom notes and encrypted-file suffixes found in the
+target trees automatically enable the ransomware pass on those trees. Combine
+it with `--modules` to restrict the routing (e.g. `--modules logs --auto
+/evidence`).
 
 Combine modules in one run with repeated flags, e.g.
 `vindex scan --db-uri "sqlite:///target.db" --files /var/www/html --logs /var/log/httpd`.
@@ -295,7 +297,7 @@ Useful `scan` options:
 | `--modules` | `sql`, `files`, `logs`, `evtx` (comma-separated) |
 | `--internal CIDR` | Internal/NAT ranges treated as local by Sigma filters/exports (repeatable or comma-separated; overrides `network.internal`) |
 | `--files` / `--logs` / `--evtx` | Add file, log or EVTX paths (repeatable) and enable the module |
-| `--auto PATH` | Auto-classify files/directories into evtx, logs and files (repeatable; not for databases) |
+| `--auto PATH` | Auto-classify files/directories into evtx, logs and files, enabling ransomware detection when indicators are found (repeatable; not for databases) |
 | `--tables` / `--exclude-tables` | Comma-separated table patterns |
 | `--batch-size` | Rows per batch (default `10000`) |
 | `--workers` | Parallel table workers (default `4`) |

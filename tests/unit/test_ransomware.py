@@ -63,6 +63,66 @@ def test_analyze_finds_note_suffixes_and_skips_backup_tails(tmp_path: Path) -> N
     assert ".bak" not in report.suffixes
 
 
+def test_analyze_detects_custom_extension_without_original_siblings(tmp_path: Path) -> None:
+    root = tmp_path / "encrypted"
+    root.mkdir()
+    for name in ("a.pdf", "b.docx", "c.jpg"):
+        _touch(root / f"{name}.HYFlock")
+
+    report = ransomware.analyze([root])
+
+    assert report.recognized
+    assert ".hyflock" in report.suffixes
+    assert report.suffixes[".hyflock"]["count"] == 3
+    assert report.suffixes[".hyflock"]["basis"] == "extension"
+    finding = next(
+        f for f in ransomware.to_findings(report, "evidence") if f.meta.get("suffix") == ".hyflock"
+    )
+    assert finding.severity == "MEDIUM"
+
+
+def test_analyze_detects_custom_extension_named_in_note(tmp_path: Path) -> None:
+    root = tmp_path / "encrypted"
+    root.mkdir()
+    _touch(
+        root / "README.txt",
+        NOTE_TEXT + "\nEncrypted files use the .hyflock extension.\n",
+    )
+    for name in ("a", "b", "c"):
+        _touch(root / f"{name}.hyflock")
+
+    report = ransomware.analyze([root])
+
+    assert ".hyflock" in report.suffixes
+    assert report.suffixes[".hyflock"]["basis"] == "note"
+    finding = next(
+        f for f in ransomware.to_findings(report, "evidence") if f.meta.get("suffix") == ".hyflock"
+    )
+    assert finding.severity == "HIGH"
+
+
+def test_known_compound_extensions_are_not_ransomware_tails(tmp_path: Path) -> None:
+    root = tmp_path / "normal"
+    root.mkdir()
+    for name in ("archive.tar.gz", "app.min.js", "backup.pdf.bak", "data.2026.lock"):
+        _touch(root / name)
+
+    report = ransomware.analyze([root])
+
+    assert report.suffixes == {}
+
+
+def test_analyze_recognizes_ransom_note_with_custom_extension(tmp_path: Path) -> None:
+    root = tmp_path / "custom_ext"
+    root.mkdir()
+    note = _touch(root / "How to Restore My Files.HYFlock", NOTE_TEXT)
+
+    assert ransomware.is_ransom_note_file(note)
+    report = ransomware.analyze([root])
+
+    assert [Path(hit.path).name for hit in report.notes] == [note.name]
+
+
 def test_findings_and_timeline_rows_mark_ransomware_origins(tmp_path: Path) -> None:
     report = ransomware.analyze([_tree(tmp_path)])
     findings = ransomware.to_findings(report, "evidence")
@@ -70,7 +130,9 @@ def test_findings_and_timeline_rows_mark_ransomware_origins(tmp_path: Path) -> N
     note_finding = next(f for f in findings if "note" in f.tags)
     assert note_finding.severity == "HIGH"
     suffix_finding = next(f for f in findings if f.meta.get("suffix") == ".xyz12")
-    assert suffix_finding.severity == "MEDIUM"
+    # The report has a recognized ransom note, so the suffix is HIGH even
+    # though its name was inferred via the sibling heuristic.
+    assert suffix_finding.severity == "HIGH"
 
     rows = ransomware.timeline_rows(report, "evidence")
     origins = {row["origin"] for row in rows}
