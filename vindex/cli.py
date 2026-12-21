@@ -57,7 +57,7 @@ console = Console(width=min(_tty_columns, 110))
 
 app = typer.Typer(
     name="vindex",
-    help="Vindex — Database scanner with Sigma, YARA, and IOC support.",
+    help="Vindex — DFIR scanner with Sigma, YARA, and IOC support.",
     no_args_is_help=True,
     rich_help_panel="Vindex",
 )
@@ -1850,7 +1850,10 @@ def version() -> None:
 
 
 report_app = typer.Typer(
-    help="Generate post-scan reports and exports from the unified output database."
+    help=(
+        "Generate post-scan reports and exports from the unified output DB "
+        "(html, csv, json, timeline, plaso, ioc, ai)."
+    )
 )
 app.add_typer(report_app, name="report")
 
@@ -2318,7 +2321,9 @@ def report_ai(
         console.print(rendered)
 
 
-scan_app = typer.Typer(help="Manage resumable scan checkpoints.")
+scan_app = typer.Typer(
+    help="Manage scans recorded in the unified output database (list, show, rm, diff)."
+)
 app.add_typer(scan_app, name="scans")
 
 
