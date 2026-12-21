@@ -139,6 +139,20 @@ def test_find_venv_python(tmp_path, monkeypatch):
     assert up.venv_project(found) == tmp_path
 
 
+def test_find_venv_python_skips_unrelated_venv(tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        venv = tmp_path / "venv" / "Scripts"
+        executable = "python.exe"
+    else:
+        venv = tmp_path / "venv" / "bin"
+        executable = "python"
+    venv.mkdir(parents=True)
+    (venv / executable).write_text("")
+    # No pyproject.toml and no Vindex installed: unrelated home venv.
+    monkeypatch.chdir(tmp_path)
+    assert up.find_venv_python() is None
+
+
 def test_venv_project_requires_pyproject(tmp_path):
     if sys.platform == "win32":
         venv = tmp_path / ".venv" / "Scripts"

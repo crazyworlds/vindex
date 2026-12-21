@@ -54,3 +54,26 @@ def test_quick_logs_scan_drops_default_sql_module(tmp_path):
     assert result.exit_code == 0, result.output
     assert "modules: logs" in result.output
     assert "sql" not in result.output.split("modules:")[1].split("\n")[0]
+
+
+def test_internal_networks_can_be_passed_from_cli(tmp_path):
+    from typer.testing import CliRunner
+
+    target = tmp_path / "www"
+    target.mkdir()
+    result = CliRunner().invoke(
+        app,
+        [
+            "scan",
+            "--no-persistent",
+            "--files",
+            str(target),
+            "--internal",
+            "198.51.100.0/24,10.0.0.0/8",
+            "--internal",
+            "192.168.1.0/24",
+            "--dry-run",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "internal networks: 198.51.100.0/24, 10.0.0.0/8, 192.168.1.0/24" in result.output

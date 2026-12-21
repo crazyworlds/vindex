@@ -5,7 +5,7 @@ When enabled, file-based handlers emit a second, pseudonymized report
 (``*.ai.*``) that is safe to submit to an LLM, while the clear report stays
 available for internal DFIR use. A per-scan SQLite
 :class:`~vindex.pseudo.store.MappingStore` records every replacement so
-``vindex ai-decode`` can restore originals from an LLM response.
+``vindex ai decode`` can restore originals from an LLM response.
 
 Public surface:
 """
@@ -68,12 +68,17 @@ class Pseudonymizer:
     def __init__(
         self,
         scan_id: str,
-        mapping_dir: Path | str,
+        mapping_dir: Path | str | None,
         config: PseudonymizationConfig,
+        *,
+        db_path: Path | str | None = None,
     ) -> None:
         self.config = config
         self.registry = TypeRegistry()
-        self.store = MappingStore(scan_id, mapping_dir)
+        if db_path is not None:
+            self.store = MappingStore(scan_id, db_path=db_path)
+        else:
+            self.store = MappingStore(scan_id, mapping_dir)
         self._preserve = frozenset(config.preserve_fields)
         self._register_custom_types()
 

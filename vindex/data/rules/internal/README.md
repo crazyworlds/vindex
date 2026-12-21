@@ -49,6 +49,7 @@ per-row rules cannot answer:
 | `moodle_recent_admin.yml` | every Moodle site administrator |
 | `drupal7_recent_admin.yml` | every Drupal 7 administrator (rid 3) |
 | `drupal8_recent_admin.yml` | every Drupal 8+ administrator |
+| `db_persistence_mysql.yml` | MySQL/MariaDB triggers touching user, option or configuration tables |
 
 They run automatically when `scenarios.enabled` is true and `scenarios.dirs`
 includes `rules/internal/scenarios` (the default). Use `vindex scenarios --check` to
@@ -95,24 +96,23 @@ vindex scan --config config.yaml
 ```
 
 Rules whose columns are absent from a table simply do not match, so a whole
-database can be scanned in one pass. As a reference point, a 25k-row / 22 MB
-Joomla database with 3.3k feed indicators scans in about 9 seconds with three
-workers on a laptop. Keep `sigma_mode: memory` when generic or
-injected-content rules are enabled: the push-down optimiser only engages when
-every active Sigma rule is translatable, and these rules are not.
+database can be scanned in one pass. Keep `sigma_mode: memory` when generic
+rules are enabled: the push-down optimiser only engages when every active Sigma
+rule is translatable, and these rules are not.
 
 ## Interpreting matches
 
 - **`sqli_artifacts` is context-dependent.** WAF, proxy and audit tables
   legitimately store attack payloads. A match there is evidence of attacks, not
   necessarily of a compromise; correlate with the target table and date.
-- **Injected-content rules are heuristic.** Editors do embed analytics, maps and
-  video players. Treat a match as a lead and open the row; the rules report
-  file/row identifiers so the evidence can be reviewed.
+- **Content rules are heuristic.** Editors do embed analytics, maps and video
+  players. Treat a match as a lead and open the row; the rules report file/row
+  identifiers so the evidence can be reviewed.
 - **`secrets_in_values` never prints the secret.** It reports the column, the
   kind of credential and a four-character preview. Rotate anything it finds.
-- **Configuration evidence is not file evidence.** JCE profiles prove the upload
-  path existed; check `images/`, `tmp/` and `media/` for `.php` files separately.
+- **Configuration evidence is not file evidence.** A profile or option proving
+  that script uploads were configured still needs the corresponding file check
+  (for example `images/`, `tmp/` or `media/`) to confirm presence.
 
 ## Additional sources
 
@@ -210,4 +210,5 @@ joins database script references with file-scan evidence:
 Cross-table checks live in `rules/internal/scenarios/` (no time window):
 Super Users with personal or disposable mailboxes, administrator lists per
 CMS, administrator accounts created in the same minute, and Super Users that
-never logged in.
+never logged in. Custom scenarios can be added under `scenarios.dirs` and
+`scenarios.inline`.

@@ -35,6 +35,7 @@ class JSONLHandler(AbstractOutputHandler):
             "matched_data": match.matched_data,
             "row_pk": match.row_pk,
             "table": match.table,
+            "origin": match.origin,
             "timestamp": match.timestamp.isoformat() if match.timestamp else None,
         }
         try:
@@ -63,6 +64,7 @@ class JSONLHandler(AbstractOutputHandler):
             "matched_data": match.matched_data,
             "row_pk": match.row_pk,
             "table": match.table,
+            "origin": match.origin,
             "timestamp": match.timestamp.isoformat() if match.timestamp else None,
         }
         assert self._file is not None

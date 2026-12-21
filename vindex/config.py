@@ -19,6 +19,16 @@ _INTERNAL_RULES_ROOT = Path(__file__).resolve().parent / "data" / "rules" / "int
 INTERNAL_RULES_ROOT = _INTERNAL_RULES_ROOT
 
 
+def _default_yara_dirs() -> list[str]:
+    """Default YARA rule directories shared by the files and EVTX modules."""
+
+    return [
+        str(_INTERNAL_RULES_ROOT / "yara"),
+        "rules/external/yara",
+        "rules/external/extra/yara",
+    ]
+
+
 def interpolate_env(value: Any) -> Any:
     """Recursively replace ``${ENV:VAR}`` placeholders with environment values.
 
@@ -67,12 +77,12 @@ class DatabaseConfig(BaseModel):
 
 
 class ScanConfig(BaseModel):
-    modules: list[str] = Field(default_factory=lambda: ["sql"])  # sql | files | logs
+    modules: list[str] = Field(default_factory=lambda: ["sql"])  # sql | files | logs | evtx
     tables: list[str] = Field(default_factory=lambda: ["*"])
     exclude_tables: list[str] = Field(default_factory=list)
     batch_size: int = 10_000
     max_workers: int | None = None
-    use_processes: bool = False
+    use_processes: bool = True
     resume: bool = False
     scan_id: str | None = None
     yara_max_blob_size: int = 67_108_864
@@ -82,6 +92,11 @@ class ScanConfig(BaseModel):
     # (Rust engine only). "auto" is identical to yara-python when the optional
     # yara-x package is not installed.
     yara_engine: str = "auto"
+    # Collapse repeated log/EVTX findings for the same rule, asset and primary
+    # subject (IP, account, process, path, ...) into one finding carrying
+    # ``meta.occurrences`` and sample locations. Small clusters stay verbatim.
+    aggregate_repeats: bool = True
+    aggregate_repeat_threshold: int = 5
 
     @property
     def effective_max_workers(self) -> int:
@@ -114,7 +129,6 @@ class FilesConfig(BaseModel):
     )
     max_file_size: int = 67_108_864
     follow_symlinks: bool = False
-    ioc_matching: bool = True
     hash_matching: bool = True
     # Fast YARA mode skips string-offset capture (faster on large corpora, but
     # findings no longer list the matched string identifiers).
@@ -128,10 +142,36 @@ class LogsConfig(BaseModel):
 
     paths: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
-    format: str = "auto"  # auto | apache | json | syslog | kv | raw
+    # auto | apache | nginx | json | syslog | kv | raw | csv | audit | mail |
+    # firewall | dhcp | dns | web_error | nginx_error | samba | postgres |
+    # mysql | clamav | dpkg | pylog | dnsmasq | haproxy | openvpn | squid |
+    # cups_access | cups_error | apt | app | vpcflow | aws_alb | zeek | xorg |
+    # alternatives | cisco_asa | pfsense | paloalto
+    format: str = "auto"
     sigma_dirs: list[str] = Field(default_factory=lambda: [str(_INTERNAL_RULES_ROOT / "web-logs")])
     max_line_length: int = 65_536
-    ioc_matching: bool = True
+    # CSV logs (auto-detected from .csv/.tsv/.csv.gz/.tsv.gz in format auto,
+    # or forced with format: csv): column parsing settings.
+    csv_delimiter: str = "auto"  # auto | ",", ";", "\t", "|" ...
+    csv_quotechar: str = '"'
+    csv_escapechar: str | None = None
+    csv_skipinitialspace: bool = False
+    csv_has_header: bool = True
+    # Explicit column names. They override the header row (when present) or
+    # name the columns of headerless files.
+    csv_columns: list[str] = Field(default_factory=list)
+    csv_encoding: str = "utf-8-sig"
+    # Flatten JSON objects contained in CSV cells (nested keys become fields).
+    csv_flatten_json: bool = True
+    # Built-in conveniences: expose the last segment of dotted headers and
+    # derive canonical aliases (srcip -> src_ip, devname -> host, ...). Turn
+    # off for fully custom schemas; explicit csv_aliases/csv_mapping always win.
+    csv_auto_aliases: bool = True
+    # Extra canonical aliases: canonical field -> source field names, e.g.
+    # {"src_ip": ["source_address", "saddr"]}.
+    csv_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    # Header -> canonical Sigma field name, e.g. {"srcip": "src_ip"}.
+    csv_mapping: dict[str, str] = Field(default_factory=dict)
     # Reduce noise from failed web requests. Applies only to log matches that
     # carry an HTTP ``status`` (access logs). A request whose status means it
     # did *not* succeed is treated as noise, the same way a 404 is:
@@ -146,19 +186,206 @@ class LogsConfig(BaseModel):
     # rejected or could not be served. 404 is the canonical case (resource not
     # found). Set to [] to keep every status, or e.g. [404] to filter only
     # not-found probes.
-    http_failed_statuses: list[int] = Field(
-        default_factory=lambda: [400, 401, 403, 404, 405, 501]
-    )
+    http_failed_statuses: list[int] = Field(default_factory=lambda: [400, 401, 403, 404, 405, 501])
     # Minimum number of repeated failed requests (same rule + client + status)
     # that produce an aggregated recon/fuzzing finding. Below this threshold the
     # matches are discarded.
     http_repeat_threshold: int = 5
+    # Firewall IOC handling:
+    # - outbound traffic toward an IOC destination keeps its original severity
+    #   (potential C2/lateral-movement behaviour, never downgraded);
+    # - inbound traffic from an external IOC source is normal internet noise
+    #   below ``firewall_inbound_repeat_threshold`` occurrences and is dropped;
+    #   above it, allowed traffic keeps its severity while blocked/failed
+    #   traffic is downgraded one severity level (HIGH -> MEDIUM, ...);
+    # - ambiguous/other blocked IOC matches are dropped when isolated and
+    #   downgraded when persistent on a single external endpoint.
+    firewall_filter: bool = True
+    firewall_allowed_actions: list[str] = Field(
+        default_factory=lambda: [
+            "allowed",
+            "allow",
+            "accept",
+            "accepted",
+            "permit",
+            "permitted",
+            "pass",
+            "passed",
+            "success",
+            "ok",
+        ]
+    )
+    firewall_blocked_actions: list[str] = Field(
+        default_factory=lambda: [
+            "blocked",
+            "block",
+            "deny",
+            "denied",
+            "drop",
+            "dropped",
+            "reject",
+            "rejected",
+            "discard",
+            "discarded",
+            "failure",
+            "failed",
+            "fail",
+        ]
+    )
+    firewall_repeat_threshold: int = 5
+    # Minimum inbound matches from the same external IOC source (per rule and
+    # source) to be considered a finding instead of ordinary internet traffic.
+    firewall_inbound_repeat_threshold: int = 15
+
+
+class EvtxConfig(BaseModel):
+    """Windows Event Log (.evtx) scanning settings.
+
+    Records are parsed and flattened to a field mapping (System fields such as
+    ``EventID``/``Channel``/``Computer`` plus the ``EventData``/``UserData``
+    values) and then evaluated against Sigma rules, YARA rules on the record
+    XML and IOC indicators. Requires the ``python-evtx`` package.
+    """
+
+    paths: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    # EVTX reuses the shared Sigma directories (`rules.sigma_dirs`), filtering
+    # rules to `product: windows`. Directories listed here are added on top
+    # for EVTX only and may also contain curated rules without a logsource.
+    extra_sigma_dirs: list[str] = Field(default_factory=list)
+    # Hayabusa-rules trees (Yamato Security): each directory is an extracted
+    # hayabusa-rules repository with `sigma/` and `hayabusa/` subdirectories
+    # and `config/`. Loaded for EVTX only; Hayabusa's curated rules take
+    # precedence over SigmaHQ duplicates by title, and Hayabusa's deprecated,
+    # unsupported, noisy and excluded rules are skipped.
+    hayabusa_dirs: list[str] = Field(
+        default_factory=lambda: ["rules/external/hayabusa"]
+    )
+    # Additional YARA rule directories applied to each record's XML bytes.
+    # Leave empty to use only log-oriented rules (rule names starting with
+    # ``LOG_``/``EVTX_``) discovered in ``rules.yara_dirs``: the full file
+    # corpus targets binaries and is slow/noisy on EVTX XML.
+    yara_dirs: list[str] = Field(default_factory=list)
+    # Automatically apply the log-oriented YARA rules found in
+    # ``rules.yara_dirs`` to EVTX record XML when ``evtx.yara_dirs`` is empty.
+    auto_log_yara: bool = True
+    # Records whose XML exceeds this many bytes are skipped with a warning.
+    max_record_length: int = 65_536
+    # Optional time window on the record SystemTime (ISO-8601). Off unless set.
+    # Naive values are read as UTC. Records without a timestamp are kept.
+    since: str | None = None
+    until: str | None = None
+    # Event exports produced elsewhere (Wazuh/Elastic CSV, Hayabusa-style
+    # timelines). Events also present in the EVTX set are discarded; events that
+    # differ or are missing from the EVTX set are reported as findings.
+    external_events: list[str] = Field(default_factory=list)
+
+
+class CustodyConfig(BaseModel):
+    """Chain-of-custody artifacts written next to every scan.
+
+    The manifest lists each input file with its SHA-256, size, mtime and what
+    the scan did with it (scanned, duplicate, skipped), plus a run record with
+    the tool version, host, command line, configuration digest and the hash of
+    every output produced.
+    """
+
+    manifest: bool = True
+    # Directory for ``scan_<ts>.manifest.csv`` and ``scan_<ts>.custody.json``.
+    # Empty means the output directory.
+    dir: str = ""
+
+
+class TimelineConfig(BaseModel):
+    """Chronological export of parsed events (DFIR timeline).
+
+    Off by default: a full timeline of large event logs is big. The CSV uses
+    the Timesketch-compatible ``datetime``/``message``/``timestamp_desc``
+    columns, so it can be imported as-is.
+    """
+
+    enabled: bool = False
+    # ``all`` exports every record in the time window; ``matches`` only records
+    # with at least one finding.
+    scope: str = "all"
+    # Output CSV path; empty means ``<output_dir>/scan_<ts>_timeline.csv``.
+    path: str = ""
+    # Scratch directory for per-worker shards. Set by the scanner at run time.
+    work_dir: str = ""
+
+
+class PlasoConfig(BaseModel):
+    """Export of the timeline in the log2timeline (L2T) CSV format.
+
+    Plaso/log2timeline can ingest this CSV directly, so the timeline extraction
+    is usable as a plaso timeline without installing plaso itself. Off by
+    default.
+    """
+
+    enabled: bool = False
+    # Output CSV path; empty means ``<output_dir>/scan_<ts>_plaso.csv``.
+    path: str = ""
+
+
+class RansomwareConfig(BaseModel):
+    """Directory trees inspected for ransom notes and encrypted-file suffixes."""
+
+    paths: list[str] = Field(default_factory=list)
+
+
+class NetworkConfig(BaseModel):
+    """Client network context used to classify IP addresses.
+
+    ``internal`` lists corporate/NAT/egress ranges that are not RFC1918.
+    Sigma rules whose filters describe local/private ranges treat these ranges
+    as local too, and export anomaly analysis uses them as internal networks.
+    """
+
+    internal: list[str] = Field(default_factory=list)
+
+
+class SuppressionRule(BaseModel):
+    """A generic finding suppression rule (client allowlist/tuning).
+
+    All configured selectors must match: ``rule`` is a case-insensitive glob
+    against the rule name or rule id, ``origin`` is the scan module, and
+    ``field`` names a field in ``matched_data.fields``, ``matched_data`` or
+    ``meta``. At least one value predicate (``equals``/``contains``/``glob``/
+    ``regex``/``cidr``) can further restrict the field value.
+    """
+
+    rule: str | None = None
+    origin: str | None = None
+    field: str | None = None
+    equals: str | None = None
+    contains: str | None = None
+    glob: str | None = None
+    regex: str | None = None
+    cidr: str | None = None
+    reason: str = ""
+
+
+class ExportsConfig(BaseModel):
+    """Network/auth exports (CSV or key=value) analysed as informational context.
+
+    These are extracts derived from logs, not native logs: anomalies and IOCs
+    from them are tagged ``extract`` and rated LOW.
+    """
+
+    paths: list[str] = Field(default_factory=list)
+    # Address ranges considered internal, in addition to RFC1918 and loopback.
+    # Kept for backwards compatibility; prefer ``network.internal``.
+    internal: list[str] = Field(default_factory=list)
+    # IANA timezone used for export timestamps that carry no numeric offset
+    # (e.g. "Europe/Rome"). UTC by default: no locale assumption.
+    timezone: str = "UTC"
 
 
 # Curated internal rule packs applied to database rows: Sigma YAML and Python
-# checks for CMS-specific persistence/exploitation traces. ``web-logs`` and
-# ``scenarios`` are deliberately absent: web-log Sigma rules belong to the log
-# module and scenarios are SQL hunts loaded by their own runner.
+# checks for generic post-exploitation traces and product-specific persistence.
+# ``web-logs`` and ``scenarios`` are deliberately absent: web-log Sigma rules
+# belong to the log module and scenarios are SQL hunts loaded by their own
+# runner.
 INTERNAL_DB_RULE_DIRS: list[str] = [
     str(_INTERNAL_RULES_ROOT / "db"),
     str(_INTERNAL_RULES_ROOT / "generic"),
@@ -173,22 +400,16 @@ INTERNAL_DB_RULE_DIRS: list[str] = [
 
 
 class RulesConfig(BaseModel):
-    yara_dirs: list[str] = Field(
-        default_factory=lambda: [
-            str(_INTERNAL_RULES_ROOT / "yara"),
-            "rules/external/yara",
-            "rules/external/extra/yara",
-        ]
-    )
+    yara_dirs: list[str] = Field(default_factory=_default_yara_dirs)
     # YARA rules applied to database cells. The full file-oriented set is not
     # used here: curated Sigma/Python packs cover database contents, while
     # generic file rules only add noise and scan time. Point this at a small
     # subset (for example signature-base webshells) if you want YARA on rows.
     yara_db_dirs: list[str] = Field(default_factory=list)
     # Use the same directories as ``yara_dirs`` for database cells. The full
-    # file-oriented set is expensive on database text (minutes on a 25k-row
-    # Joomla DB) and found nothing extra there, but custom applications with
-    # unfamiliar code may benefit. Tune per target instead of assuming.
+    # file-oriented set can be expensive on large text tables, but applications
+    # storing whole scripts or binaries in rows may benefit. Tune per target
+    # instead of assuming.
     yara_db_full: bool = True
     # Companion rule files (utility helpers, include fragments, deprecated
     # signatures) are not detections on their own and are skipped by default.
@@ -208,6 +429,7 @@ class RulesConfig(BaseModel):
             *INTERNAL_DB_RULE_DIRS,
         ]
     )
+
     @property
     def effective_yara_db_dirs(self) -> list[str]:
         """Directories to compile for database cells."""
@@ -227,10 +449,18 @@ class IOCConfig(BaseModel):
     misp_files: list[str] = Field(default_factory=list)
     stix_files: list[str] = Field(default_factory=list)
     csv_files: list[str] = Field(default_factory=list)
+    # Reverse IOCs (allowlist): indicators that must never raise an IOC finding.
+    # ``whitelist`` accepts inline values (``10.0.0.5``, ``domain:corp.example``,
+    # ``hash_sha256:...``); ``whitelist_files`` and ``whitelist_dirs`` accept CSV
+    # files in the same schema as the IOC feeds (or MISP/STIX/plain text, one
+    # indicator per line, ``#`` comments, optional ``type:`` prefix).
+    whitelist: list[str] = Field(default_factory=list)
+    whitelist_files: list[str] = Field(default_factory=list)
+    whitelist_dirs: list[str] = Field(default_factory=list)
 
 
 class OutputHandlerConfig(BaseModel):
-    type: str  # jsonl | sarif | console | table | html
+    type: str  # jsonl | sarif | console | table | html | sqlite
     path: str | None = None
     level: str = "info"
     database_uri: str | None = None
@@ -268,14 +498,14 @@ class PseudonymizationConfig(BaseModel):
     Output-only: detection runs on real data, then file-based handlers can emit
     a second, pseudonymized report (``*.ai.*``) safe to submit to an LLM. The
     original values stay in the clear report for internal DFIR use, and a
-    per-scan SQLite mapping store lets ``vindex ai-decode`` restore originals
+    per-scan SQLite mapping store lets ``vindex ai decode`` restore originals
     from an LLM response. Disabled by default (zero behavior change).
     """
 
     enabled: bool = False  # master switch
     ai_output: bool = True  # also emit .ai.* files for file-based handlers
     ai_suffix: str = ".ai"  # suffix inserted before the file extension
-    mapping_dir: str = "~/.cache/vindex/pseudonymization"  # SQLite DB location
+    mapping_dir: str = "~/.local/vindex/pseudonymization"  # SQLite DB location
     preserve_fields: list[str] = Field(
         default_factory=lambda: [
             "timestamp",
@@ -305,10 +535,10 @@ class CleanConfig(BaseModel):
     """Eradication and recovery settings (DFIR-compliant)."""
 
     # Quarantine directory for moved/deleted items
-    quarantine_dir: str = "~/.cache/vindex/quarantine"
+    quarantine_dir: str = "~/.local/vindex/quarantine"
     # Skip backup before destructive operations (DFIR requires backup+hashing by default)
     skip_backup: bool = False
-    backup_dir: str = "~/.cache/vindex/backups"
+    backup_dir: str = "~/.local/vindex/backups"
     # Require explicit confirmation for destructive actions
     require_confirmation: bool = True
     # Dry-run mode (show what would be done without doing it)
@@ -451,8 +681,10 @@ class UpdateConfig(BaseModel):
 
     yara_url: str | None = None
     sigma_url: str | None = None
+    hayabusa_url: str | None = None
     yara_dest: str = "rules/external/yara"
     sigma_dest: str = "rules/external/sigma"
+    hayabusa_dest: str = "rules/external/hayabusa"
     extra_rules_dir: str = "rules/external/extra"
     ioc_dir: str = "rules/external/iocs"
     # Persistent install directory for rules and IOCs (``~/.local/vindex`` by
@@ -508,6 +740,14 @@ class VindexSettings(BaseSettings):
     scan: ScanConfig = Field(default_factory=ScanConfig)
     files: FilesConfig = Field(default_factory=FilesConfig)
     logs: LogsConfig = Field(default_factory=LogsConfig)
+    evtx: EvtxConfig = Field(default_factory=EvtxConfig)
+    custody: CustodyConfig = Field(default_factory=CustodyConfig)
+    timeline: TimelineConfig = Field(default_factory=TimelineConfig)
+    plaso: PlasoConfig = Field(default_factory=PlasoConfig)
+    network: NetworkConfig = Field(default_factory=NetworkConfig)
+    suppress: list[SuppressionRule] = Field(default_factory=list)
+    exports: ExportsConfig = Field(default_factory=ExportsConfig)
+    ransomware: RansomwareConfig = Field(default_factory=RansomwareConfig)
     rules: RulesConfig = Field(default_factory=RulesConfig)
     iocs: IOCConfig = Field(default_factory=IOCConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
@@ -517,6 +757,20 @@ class VindexSettings(BaseSettings):
     pseudonymization: PseudonymizationConfig = Field(default_factory=PseudonymizationConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     clean: CleanConfig = Field(default_factory=CleanConfig)
+
+
+def effective_internal_networks(settings: VindexSettings) -> list[str]:
+    """Return configured internal CIDRs, merging ``network.internal`` and the
+    legacy ``exports.internal`` without duplicates."""
+
+    return list(
+        dict.fromkeys(
+            [
+                *settings.network.internal,
+                *settings.exports.internal,
+            ]
+        )
+    )
 
 
 def load_config(path: str | Path | None = None) -> VindexSettings:

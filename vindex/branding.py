@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 # Canonical PEP 440 version, also used by package metadata in pyproject.toml.
-__version__ = "0.1.0"
+__version__ = "0.2.0.dev003"
 
 
 def display_version() -> str:
@@ -44,7 +44,7 @@ CYAN = "#22D3EE"
 # stays self-describing.
 PROJECT_URL = "https://github.com/crazyworlds/vindex"
 
-TAGLINE = "DATABASE · FILES · LOGS // DFIR SCANNER"
+TAGLINE = "DATABASE · FILES · LOGS · DFIR SCANNER"
 
 # Square app icon (128x128). Inline SVG: no external resources.
 ICON_SVG = (
@@ -87,7 +87,7 @@ LOGO_SVG = (
     'font-size="42" font-weight="800" letter-spacing="3" fill="#F8FAFC">VINDEX</text>'
     '<text x="166" y="94" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" '
     'font-size="11.5" font-weight="700" letter-spacing="1.1" fill="#94A3B8">'
-    'DATABASE · FILES · LOGS // DFIR SCANNER</text>'
+    'DATABASE · FILES · LOGS · DFIR SCANNER</text>'
     '<rect x="166" y="110" width="54" height="22" rx="5" fill="#131E33" '
     'stroke="#F59E0B" stroke-width="1.2"/>'
     '<text x="193" y="125" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" '

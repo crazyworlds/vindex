@@ -25,5 +25,9 @@ class OutputError(VindexError):
     """Raised for output handler failures."""
 
 
+class SchemaVersionError(OutputError):
+    """Raised when the unified DB schema is newer than or incompatible with vindex."""
+
+
 class CheckpointError(VindexError):
     """Raised for checkpoint store failures."""

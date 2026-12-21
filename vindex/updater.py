@@ -2,7 +2,7 @@
 
 ``vindex update`` uses this module to refresh everything in one run:
 
-* the official YARA and SigmaHQ archives;
+* the official YARA, SigmaHQ and Hayabusa-rules archives;
 * additional repositories declared under ``update.sources`` (Sigma, YARA or
   IOC lists), so teams can add their own intel without forking Vindex;
 * the IOC feeds listed under ``update.feeds``.
@@ -137,24 +137,40 @@ class UpdateRunner:
         results: list[UpdateResult] = []
 
         try:
-            _console.print(f"[dim]download rules yara-base da {config.yara_url}[/dim]")
+            yara_url = config.yara_url or RuleUpdater.DEFAULT_YARA_URL
+            _console.print(f"[dim]download rules yara-base da {yara_url}[/dim]")
             path = self.rule_updater.update_yara(
-                source_url=config.yara_url, dest_dir=config.yara_dest
+                source_url=yara_url, dest_dir=config.yara_dest
             )
             results.append(UpdateResult("yara-base", "yara", path, _count_rules(path, "yara")))
         except Exception as exc:
             results.append(UpdateResult("yara-base", "yara", error=str(exc)))
 
         try:
-            _console.print(f"[dim]download rules sigma-base da {config.sigma_url}[/dim]")
+            sigma_url = config.sigma_url or RuleUpdater.DEFAULT_SIGMA_URL
+            _console.print(f"[dim]download rules sigma-base da {sigma_url}[/dim]")
             path = self.rule_updater.update_sigma(
-                source_url=config.sigma_url, dest_dir=config.sigma_dest
+                source_url=sigma_url, dest_dir=config.sigma_dest
             )
             results.append(
                 UpdateResult("sigma-base", "sigma", path, _count_rules(path, "sigma"))
             )
         except Exception as exc:
             results.append(UpdateResult("sigma-base", "sigma", error=str(exc)))
+
+        try:
+            hayabusa_url = config.hayabusa_url or RuleUpdater.DEFAULT_HAYABUSA_URL
+            _console.print(f"[dim]download rules hayabusa-base da {hayabusa_url}[/dim]")
+            path = self.rule_updater.update_hayabusa(
+                source_url=hayabusa_url, dest_dir=config.hayabusa_dest
+            )
+            results.append(
+                UpdateResult(
+                    "hayabusa-base", "sigma", path, _count_rules(path, "sigma")
+                )
+            )
+        except Exception as exc:
+            results.append(UpdateResult("hayabusa-base", "sigma", error=str(exc)))
 
         return results
 

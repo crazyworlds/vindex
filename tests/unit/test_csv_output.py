@@ -30,7 +30,7 @@ def test_csv_writes_header_and_rows(tmp_path):
             matched_data={"line": "eval($_GET[1])"},
         )
     )
-    h.write_match(_match(row_pk=8, table="wp_posts"))
+    h.write_match(_match(row_pk=8, table="app_posts"))
     h.finalize()
 
     with p.open(newline="", encoding="utf-8") as fh:

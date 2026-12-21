@@ -25,12 +25,13 @@ class HybridYaraEngine(AbstractRuleEngine):
     #: Short name shown in the rule-loading summary.
     label = "hybrid"
 
-    #: Number of rule files that only yara-python could compile, for reporting.
-    fallback_files: int = 0
-
     def __init__(self, primary: YaraXEngine, fallback: YaraEngine) -> None:
         self.primary = primary
         self.fallback = fallback
+        #: Number of rule files that only yara-python could compile, for reporting.
+        self.fallback_files: int = 0
+        #: Paths of the rules compiled by yara-python, for startup diagnostics.
+        self.fallback_paths: list[str] = []
 
     # -- AbstractRuleEngine -------------------------------------------------
 
@@ -51,6 +52,7 @@ class HybridYaraEngine(AbstractRuleEngine):
         """Compile with YARA-X, then retry rejected files with yara-python."""
 
         paths = [str(path) for path in rule_sources]
+        self.fallback_paths = []
         if not paths:
             return []
 
@@ -81,6 +83,7 @@ class HybridYaraEngine(AbstractRuleEngine):
 
         remaining = [path for path in rule_sources if str(path) in rejected_set]
         self.fallback_files = len(remaining)
+        self.fallback_paths = [str(path) for path in remaining]
         if remaining:
             compiled = list(compiled)
             compiled.extend(

@@ -16,7 +16,7 @@ from vindex.db.base import RowBatch  # noqa: F401  (re-exported for type hints)
 from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
-from vindex.rules.yara_prune import drop_noise_rules
+from vindex.rules.yara_prune import drop_noise_rules, prune_fingerprint
 
 # Result of a pruning pass, per source file: ``None`` means the file is used
 # unchanged, otherwise it is the path of the pruned copy.
@@ -61,8 +61,17 @@ DEFAULT_EXTERNALS: dict[str, object] = {
 
 
 def detect_filetype(data: bytes) -> str:
-    """Best-effort file type name used by THOR/signature-base style rules."""
+    """Best-effort file type name used by THOR/signature-base style rules.
 
+    Accepts bytes-like objects as well (e.g. ``mmap.mmap``): only the leading
+    magic bytes are inspected, so slicing first is cheap.
+    """
+
+    if not isinstance(data, (bytes, bytearray)):
+        try:
+            data = bytes(data[:16])
+        except Exception:
+            return ""
     if data.startswith(b"\x7fELF"):
         return "ELF"
     if data.startswith(b"MZ"):
@@ -139,7 +148,15 @@ class YaraCompiledRule(CompiledRule):
         if timeout:
             kwargs["timeout"] = timeout
         try:
-            return self._compiled.match(data=data, **kwargs)  # type: ignore[attr-defined]
+            try:
+                return self._compiled.match(data=data, **kwargs)  # type: ignore[attr-defined]
+            except TypeError:
+                # Older yara-python builds reject buffer objects such as
+                # mmap.mmap: materialize bytes and retry without changing
+                # which rules run.
+                if isinstance(data, (bytes, bytearray)):
+                    raise
+                return self._compiled.match(data=bytes(data), **kwargs)  # type: ignore[attr-defined]
         except Exception as exc:  # pragma: no cover - yara-specific
             raise RuleError(f"YARA match failed for {self._rule_id}: {exc}") from exc
 
@@ -466,6 +483,7 @@ def _yara_cache_paths(
 ) -> tuple[Path, Path]:
     hasher = hashlib.sha256()
     hasher.update(str(getattr(yara_module, "__version__", "")).encode())
+    hasher.update(b":" + prune_fingerprint().encode("ascii"))
     for path in sorted(paths):
         hasher.update(path.encode("utf-8", errors="ignore"))
         try:

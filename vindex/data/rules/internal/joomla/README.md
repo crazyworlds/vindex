@@ -19,8 +19,8 @@ CVSS 4.0: 10.0, CISA KEV.
 The profile rule matches on the parsed JSON rather than substrings, so a
 profile whose description merely mentions PHP does not fire. The version rule
 compares the manifest version numerically (`2.9.61 < 2.9.99.5`). All three rules
-are narrow enough to run against a whole database: on a 25k-row Joomla database
-they only match the extensions and profile tables.
+are narrow enough to run against a whole database: they only match the
+extensions and profile tables.
 
 ## Usage
 
@@ -48,7 +48,7 @@ A match looks like:
   "rule_name": "JCE profile allows executable file upload (CVE-2026-48907)",
   "matched_data": {
     "profile_id": 9,
-    "profile_name": "jce_1780943715",
+    "profile_name": "jce_1700000000",
     "findings": ["imgmanager: php,php3,php4,php5,phtml (mime check off; upload validation off)"],
     "suspicious_name": true
   }

@@ -14,3 +14,13 @@ def temp_dir():
 
     with tempfile.TemporaryDirectory() as td:
         yield Path(td)
+
+
+@pytest.fixture(autouse=True)
+def isolate_default_output_db(tmp_path, monkeypatch):
+    """Never let tests write checkpoints into the user's output database."""
+
+    monkeypatch.setattr(
+        "vindex.checkpoint.store.DEFAULT_DB_PATH",
+        str(tmp_path / "vindex_output.sqlite"),
+    )

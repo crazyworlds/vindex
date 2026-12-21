@@ -1,6 +1,6 @@
 """Detect PHP object injection gadget chains and high-entropy config blobs.
 
-CMS tables (wp_options, core_config_data, sessions, jobs) often store
+Application tables (options, configuration, sessions, jobs) often store
 serialized PHP objects or encrypted payloads. This rule flags known gadget
 chain class names inside serialized objects and suspiciously random long
 strings in configuration-like columns (Shannon entropy >= 5.7).

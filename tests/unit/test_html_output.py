@@ -17,7 +17,7 @@ def _sample() -> RuleMatch:
         tags=["attack.t1505.003"],
         matched_data={"post_content": "<?php system($_GET['c']); ?>"},
         row_pk=42,
-        table="wp_posts",
+        table="app_posts",
     )
 
 
@@ -47,7 +47,7 @@ def test_self_contained_and_server_rendered(tmp_path):
     assert 'rel="icon"' in html and "base64," in html
     assert "Web Shell Marker" in html
     # A reproducible locator query is present.
-    assert "SELECT * FROM `wp_posts` WHERE `id` = 42;" in html
+    assert "SELECT * FROM `app_posts` WHERE `id` = 42;" in html
 
 
 def test_search_and_rule_filter_present(tmp_path):
@@ -248,7 +248,7 @@ def test_origin_filter_for_db_files_and_logs(tmp_path):
             rule_type="SIGMA_MEMORY",
             rule_name="db hit",
             severity="HIGH",
-            table="wp_options",
+            table="app_options",
             row_pk=1,
         )
     )
@@ -292,7 +292,7 @@ def test_report_shows_scan_coverage(tmp_path):
     handler.write_match(_sample())
     handler.write_result(
         ScanResult(
-            table="wp_posts",
+            table="app_posts",
             schema=None,
             rows_scanned=391,
             columns_scanned=24,
@@ -433,7 +433,7 @@ def test_db_findings_group_by_rule_and_table(tmp_path):
                 rule_type="SIGMA_MEMORY",
                 rule_name="db hit",
                 severity="HIGH",
-                table="wp_options",
+                table="app_options",
                 row_pk=pk,
             )
         )
@@ -458,7 +458,7 @@ def test_single_db_row_is_not_grouped(tmp_path):
             rule_type="SIGMA_MEMORY",
             rule_name="db hit",
             severity="HIGH",
-            table="wp_options",
+            table="app_options",
             row_pk=1,
         )
     )
@@ -466,7 +466,7 @@ def test_single_db_row_is_not_grouped(tmp_path):
 
     html = p.read_text(encoding="utf-8")
     assert 'class="finding group"' not in html
-    assert "SELECT * FROM `wp_options` WHERE `id` = 1;" in html
+    assert "SELECT * FROM `app_options` WHERE `id` = 1;" in html
 
 
 def test_duration_reflects_longest_module_and_file_stage(tmp_path):
@@ -622,7 +622,7 @@ def test_db_row_matched_by_multiple_rules_is_one_asset_card(tmp_path):
                 rule_type="SIGMA_MEMORY",
                 rule_name=rule_name,
                 severity="HIGH",
-                table="wp_users",
+                table="app_users",
                 row_pk=5,
             )
         )
@@ -635,16 +635,61 @@ def test_db_row_matched_by_multiple_rules_is_one_asset_card(tmp_path):
 
 
 def test_target_and_host_in_header(tmp_path):
-    """Scanned target path and hostname appear in the report header."""
+    """Scanned target path, hostname and scan id appear in the report header."""
     p = tmp_path / "report.html"
-    handler = HTMLHandler(str(p), target="/raid1/VMDK/test/", host="client-01")
+    handler = HTMLHandler(
+        str(p),
+        target="/evidence/",
+        host="client-01",
+        scan_id="9378e410-83c5-478d-82a4-154fbbd1e004",
+    )
     handler.write_match(_sample())
     handler.finalize()
 
     html = p.read_text(encoding="utf-8")
     assert "hero-meta" in html
+    assert "Scan ID" in html
+    assert "9378e410-83c5-478d-82a4-154fbbd1e004" in html
     assert "client-01" in html
-    assert "/raid1/VMDK/test/" in html
+    assert "/evidence/" in html
+
+
+def test_rule_dropdowns_are_alphabetical_and_exclude_has_text_filter(tmp_path):
+    """Both rule lists are alphabetical and the exclude-rules drawer offers a
+    live text filter to find a rule in large scans."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for index, name in enumerate(("Zeta rule", "alpha rule", "Beta rule"), start=1):
+        handler.write_match(
+            RuleMatch(
+                rule_id=f"yara:{index}",
+                rule_type="YARA",
+                rule_name=name,
+                severity="HIGH",
+                table=f"/var/www/{index}.php",
+                row_pk=index,
+                meta={
+                    "module": "files",
+                    "file": f"/var/www/{index}.php",
+                    "sha256": f"h{index}",
+                },
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    rule_select = html.split('<select id="ruleFilter">', 1)[1].split("</select>", 1)[0]
+    rule_opts = re.findall(r'<option value="([^"]*)"', rule_select)
+    assert rule_opts == ["", "alpha rule", "Beta rule", "Zeta rule"]
+    exclude_select = html.split('<select id="excludeRules"', 1)[1].split(
+        "</select>", 1
+    )[0]
+    exclude_opts = re.findall(r'<option value="([^"]*)"', exclude_select)
+    assert exclude_opts == ["alpha rule", "Beta rule", "Zeta rule"]
+    assert 'id="excludeRuleSearch"' in html
+    assert "filterExcludeRules" in html
+    assert "sortSelectOptions(ruleFilter, true)" in html
+    assert "sortSelectOptions(excludeRules, false)" in html
 
 
 def test_grouped_log_sample_has_fallback_when_line_missing(tmp_path):
@@ -733,6 +778,326 @@ def test_asset_title_separator_is_not_double_escaped(tmp_path):
     assert "\u00b7" in html
 
 
+def test_ioc_finding_has_details_and_exclusion_controls(tmp_path):
+    """IOC findings expose indicator/source/feed metadata and carry the
+    interactive exclusion controls used by the report triage panel."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="ioc:domain:evil.example",
+            rule_type="IOC",
+            rule_name="evil.example",
+            severity="HIGH",
+            tags=["c2", "botnet"],
+            origin="logs",
+            table="/var/log/access.log",
+            row_pk=7,
+            meta={
+                "module": "logs",
+                "file": "/var/log/access.log",
+                "line": 7,
+                "source": "feed:threatfox",
+                "ioc_type": "domain",
+                "ioc_value": "evil.example",
+                "ioc_tags": ["c2", "botnet"],
+                "matched_column": "line",
+                "ioc_meta": {"port": 443, "status": "online"},
+            },
+            matched_data={"line": "GET /evil.example HTTP/1.1"},
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    # Rich IOC info.
+    assert "IOC domain" in html
+    assert "source feed:threatfox" in html
+    assert "IOC details" in html
+    assert "Matched field" in html
+    assert "Feed \u00b7 port" in html and "443" in html
+    assert "IOC findings by type" in html
+    assert "IOC findings by source" in html
+    assert "Top IOC indicators" in html
+    # Interactive exclusion controls (per IOC + global hide + export panel).
+    assert 'class="iocbox"' in html
+    assert 'data-ioc-key="domain:evil.example"' in html
+    assert 'data-ioc-type="domain"' in html
+    assert 'data-ioc-value="evil.example"' in html
+    assert 'data-ioc-source="feed:threatfox"' in html
+    assert "Exclude IOC" in html
+    assert 'id="hideIocs"' in html
+    assert 'id="iocPanel"' in html
+    assert 'id="iocCopy"' in html
+    assert 'id="iocRestore"' in html
+    assert 'id="excludeRules" multiple' in html
+    assert 'id="ruleExcludedCount"' in html
+    assert "whitelistCsv" in html
+    assert "localStorage" in html
+
+
+def test_ransomware_and_pseudo_results_are_not_counted_as_db_tables(tmp_path):
+    """A files/logs/EVTX scan with the ransomware pass must not show a
+    database table; ransomware keeps its own origin and stats."""
+    from vindex.models import ScanResult
+
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="ransomware:note:abc",
+            rule_type="RANSOMWARE",
+            rule_name="Ransom note recognized",
+            severity="HIGH",
+            origin="ransomware",
+            table="/evidence",
+            row_pk="abc",
+            meta={"path": "/evidence/README.txt", "sha256": "abc"},
+            matched_data={"path": "/evidence/README.txt"},
+        )
+    )
+    handler.write_result(
+        ScanResult(table="ransomware", schema=None, rows_scanned=756_662)
+    )
+    handler.write_result(
+        ScanResult(table="correlation", schema=None, rows_scanned=0)
+    )
+    handler.write_result(ScanResult(table="db_object", schema=None, rows_scanned=0))
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert '<div class="n">0</div><div class="l">Tables</div>' in html
+    assert '<div class="n">0</div><div class="l">Table columns</div>' in html
+    assert "Ransomware files inspected" in html
+    assert "756,662" in html
+    assert 'data-origin="ransomware"' in html
+    assert 'class="originbox" value="ransomware"' in html
+    assert "Ransomware" in html
+
+
+def test_scan_target_is_summarized_when_many_paths(tmp_path):
+    """The report header target does not dump every path when there are many."""
+    from vindex.config import VindexSettings
+    from vindex.core.scanner import Scanner
+
+    paths = [f"/evidence/file_{index}.evtx" for index in range(10)]
+    settings = VindexSettings.model_validate(
+        {
+            "scan": {"modules": ["files", "logs", "evtx"]},
+            "files": {"paths": ["/data/a", "/data/b", "/data/c", "/data/d"]},
+            "logs": {"paths": ["/logs/a.log", "/logs/b.log"]},
+            "evtx": {"paths": paths},
+        }
+    )
+    scanner = Scanner(settings, use_cache=False)
+    target = scanner._scan_target()
+    assert "/evidence/file_0.evtx" in target
+    assert "/evidence/file_9.evtx" not in target
+    assert "… (+7 more)" in target
+    assert "/data/d" not in target
+    assert "… (+1 more)" in target
+
+
+def test_multiple_rules_can_be_selected_for_exclusion(tmp_path):
+    """The report offers a multi-select rule exclusion list; asset-card
+    reasons carry their own rule name so one rule can be hidden while the
+    other reasons on the same asset stay visible."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for rid, name in (("yara:a", "RULE_A"), ("yara:b", "RULE_B")):
+        handler.write_match(
+            RuleMatch(
+                rule_id=rid,
+                rule_type="YARA",
+                rule_name=name,
+                severity="HIGH",
+                table="/var/www/x.php",
+                row_pk="deadbeef",
+                meta={"module": "files", "file": "/var/www/x.php", "sha256": "deadbeef"},
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert 'id="excludeRules" multiple' in html
+    # Both rule names are available as exclusion options.
+    assert '<option value="RULE_A">RULE_A (1)</option>' in html
+    assert '<option value="RULE_B">RULE_B (1)</option>' in html
+    # Asset-card reason blocks expose their rule name for selective exclusion.
+    assert 'data-rule-name="RULE_A"' in html
+    assert 'data-rule-name="RULE_B"' in html
+    assert "excludedRules" in html
+    assert "localStorage" in html
+
+
+def test_grouped_ioc_card_is_markable_for_exclusion(tmp_path):
+    """A grouped IOC card carries the IOC key on the article and the header
+    control, so excluding it hides the whole group."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for line_no in (1, 2):
+        handler.write_match(
+            RuleMatch(
+                rule_id="ioc:ipv4:1.2.3.4",
+                rule_type="IOC",
+                rule_name="1.2.3.4",
+                severity="HIGH",
+                origin="logs",
+                table="/var/log/access.log",
+                row_pk=line_no,
+                meta={
+                    "module": "logs",
+                    "file": "/var/log/access.log",
+                    "line": line_no,
+                    "remote_addr": "10.0.0.1",
+                    "source": "feed:test",
+                    "ioc_type": "ipv4",
+                    "ioc_value": "1.2.3.4",
+                },
+                matched_data={"line": f"GET /?ip=1.2.3.4 #{line_no}"},
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert 'class="finding group"' in html
+    assert 'data-rule-type="IOC"' in html
+    assert 'data-ioc-key="ipv4:1.2.3.4"' in html
+    assert 'data-ioc-count="2"' in html
+    assert "IOC details" in html
+
+
+def test_evtx_coverage_stats_and_finding_data(tmp_path):
+    """EVTX coverage is reported as EVTX (not a database table) and findings
+    carry channel/EventID plus the flattened event fields as evidence."""
+    from datetime import UTC, datetime
+
+    from vindex.models import ScanResult
+
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="sigma:cmd",
+            rule_type="SIGMA_MEMORY",
+            rule_name="cmd process creation",
+            severity="HIGH",
+            table="/evidence/security.evtx",
+            row_pk=42,
+            origin="evtx",
+            timestamp=datetime(2026, 12, 18, 16, 40, 38, tzinfo=UTC),
+            meta={
+                "module": "evtx",
+                "file": "/evidence/security.evtx",
+                "record_number": 42,
+                "channel": "Security",
+                "event_id": "4688",
+            },
+            matched_data={
+                "file": "/evidence/security.evtx",
+                "record_number": 42,
+                "channel": "Security",
+                "event_id": "4688",
+                "fields": {"Image": r"C:\Windows\System32\cmd.exe", "User": "alice"},
+            },
+        )
+    )
+    handler.write_result(
+        ScanResult(
+            table="evtx",
+            schema=None,
+            rows_scanned=1250,
+            files_scanned=2,
+            bytes_scanned=2 * 1024 * 1024,
+            duration=4.0,
+        )
+    )
+    handler.write_result(
+        ScanResult(table="exports", schema=None, rows_scanned=900)
+    )
+    handler.write_result(
+        ScanResult(table="external:wazuh.csv", schema=None, rows_scanned=50)
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    # EVTX/export/external results are not counted as database tables.
+    assert '<div class="n">0</div><div class="l">Tables</div>' in html
+    # Dedicated EVTX coverage stats.
+    assert "EVTX files" in html and "EVTX events" in html
+    assert "1,250" in html and "2.0 MB" in html
+    # Export and external coverage stats.
+    assert "Export events" in html and "900" in html
+    assert "External events" in html and "50" in html
+    # Record-level data on the finding.
+    assert "channel Security" in html
+    assert "EventID 4688" in html
+    assert "EVTX record: 42" in html
+    # Flattened fields are evidence, not a JSON blob.
+    assert "cmd.exe" in html
+    assert "&quot;fields&quot;" not in html
+    # EVTX breakdown by channel is present.
+    assert "EVTX channels" in html
+
+
+def test_anomaly_and_external_findings_use_specific_locators(tmp_path):
+    """Export anomalies and external-event reconciliations no longer invent a
+    SQL query for a CSV/timeline file; their metrics are shown as evidence."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="anomaly:beaconing:a->b:443",
+            rule_type="ANOMALY",
+            rule_name="Regular repeating connection (possible beaconing)",
+            severity="HIGH",
+            table="fw.csv",
+            origin="logs",
+            meta={
+                "module": "logs",
+                "anomaly": "beaconing",
+                "subject": "a->b:443",
+                "events": 25,
+                "mean_interval_s": 60.0,
+                "cv": 0.01,
+                "provenance": "extract: derived export",
+            },
+            matched_data={"subject": "a->b:443", "key": "[]"},
+        )
+    )
+    handler.write_match(
+        RuleMatch(
+            rule_id="external:abc123",
+            rule_type="EXTERNAL",
+            rule_name="EventID 4688 not in EVTX set",
+            severity="MEDIUM",
+            table="/tmp/wazuh.csv",
+            origin="evtx",
+            meta={
+                "module": "evtx",
+                "source": "/tmp/wazuh.csv",
+                "format": "wazuh",
+                "host": "host1",
+                "channel": "Security",
+                "event_id": "4688",
+                "count": 3,
+                "reason": "present in external export, absent from EVTX set",
+            },
+            matched_data={"source": "/tmp/wazuh.csv", "host": "host1"},
+        )
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert "SELECT * FROM" not in html
+    assert "Export extract: fw.csv" in html
+    assert "Subject: a-&gt;b:443" in html
+    assert "mean_interval_s" in html  # anomaly metrics shown as evidence
+    assert "External export: /tmp/wazuh.csv" in html
+    assert "Format: wazuh" in html
+    assert "Reason: present in external export, absent from EVTX set" in html
+
+
 def test_aggregated_log_sample_renders_sample_lines_not_raw_json(tmp_path):
     """Aggregated samples show the captured lines, not a JSON dict dump."""
     p = tmp_path / "report.html"
@@ -762,3 +1127,35 @@ def test_aggregated_log_sample_renders_sample_lines_not_raw_json(tmp_path):
     html = p.read_text(encoding="utf-8")
     assert "GET /admin HTTP/1.1" in html
     assert "{&quot;log_format&quot;" not in html
+
+
+def test_interactive_ui_controls_and_triage_present(tmp_path):
+    """The report exposes theme toggle, severity bar, collapsible overview
+    sections, sorting/triage filters, CSV export, and print styles."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(_sample())
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    assert 'id="themeToggle"' in html
+    assert "@media print" in html
+    assert 'class="sev-bar"' in html
+    assert 'class="sev-seg s-crit"' in html
+    assert 'data-collapse="coverageBody"' in html
+    assert 'data-collapse="breakdownBody"' in html
+    assert 'id="sortFilter"' in html
+    assert 'id="triageFilter"' in html
+    assert 'id="toggleExcludeDrawer"' in html
+    assert 'id="excludeDrawer" hidden' in html
+    assert 'id="critHighBtn"' in html
+    assert 'id="pinFilters"' in html
+    assert 'id="resetFilters"' in html
+    assert 'id="exportVisibleCsv"' in html
+    assert 'id="scrollTopBtn"' in html
+    assert "TRIAGE_STATES" in html
+    assert "vindex:triage:" in html
+    assert "searchableText" in html
+    assert "extractTimestampRange" in html
+    assert 'data-ts-start' in html
+    assert 'data-ts-end' in html

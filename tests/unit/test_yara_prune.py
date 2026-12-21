@@ -65,6 +65,51 @@ def test_open_brace_inside_regex_does_not_break_parsing():
     assert "keep {" in pruned
 
 
+def test_document_and_raw_shellcode_noise_rules_are_removed():
+    source = """
+rule multiple_filtering : PDF raw { condition: true }
+rule suspicious_launch_action : PDF raw { condition: true }
+rule rar_with_js { condition: true }
+rule maldoc_indirect_function_call_3 : maldoc { condition: true }
+rule maldoc_getEIP_method_1 : maldoc { condition: true }
+rule header_evasion : PDF raw { condition: true }
+rule RockLoader { condition: true }
+"""
+    pruned = drop_noise_rules(source)
+    for name in (
+        "multiple_filtering",
+        "suspicious_launch_action",
+        "rar_with_js",
+        "maldoc_indirect_function_call_3",
+        "maldoc_getEIP_method_1",
+    ):
+        assert name not in pruned
+    assert "header_evasion" in pruned
+    assert "RockLoader" in pruned
+    assert pruned.count("{") == pruned.count("}")
+
+
+def test_cache_keys_follow_the_prune_list(tmp_path, monkeypatch):
+    import types
+
+    from vindex.rules import yara_engine, yara_x_engine
+
+    rule = tmp_path / "rule.yar"
+    rule.write_text('rule keep { condition: true }\n', encoding="utf-8")
+    cache = tmp_path / "cache"
+    fake_yara = types.SimpleNamespace(__version__="1")
+
+    before_py = yara_engine._yara_cache_paths([str(rule)], cache, fake_yara)
+    before_x = yara_x_engine._yara_x_cache_paths([str(rule)], cache)
+    monkeypatch.setattr(yara_x_engine, "prune_fingerprint", lambda: "changed")
+    monkeypatch.setattr(yara_engine, "prune_fingerprint", lambda: "changed")
+    after_py = yara_engine._yara_cache_paths([str(rule)], cache, fake_yara)
+    after_x = yara_x_engine._yara_x_cache_paths([str(rule)], cache)
+
+    assert before_py != after_py
+    assert before_x != after_x
+
+
 def test_pruned_sources_keep_their_original_path(tmp_path):
     """Reports and path-based policies must see the real rule location."""
 

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 156" width="560" height="156" role="img" aria-label="Vindex — Database, Files and Logs DFIR Scanner">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 156" width="560" height="156" role="img" aria-label="Vindex — DFIR scanner with Sigma, YARA, and IOC support">
   <!-- Card background (leggibile sia su tema chiaro che scuro) -->
   <rect x="6" y="6" width="548" height="144" rx="16" fill="#0B1120" stroke="#1E293B" stroke-width="2"/>
 

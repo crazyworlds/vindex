@@ -11,7 +11,9 @@ The in-memory evaluator implements the commonly used Sigma detection subset:
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import copy
 import ipaddress
 import re
 from collections.abc import Callable
@@ -42,6 +44,93 @@ KNOWN_MODIFIERS = {
     "windash",
 }
 
+# Sigma defines the lowest level as ``informational`` while Vindex uses
+# ``INFO`` as the canonical severity (models, CLI summary, HTML badges).
+_LEVEL_ALIASES = {"INFORMATIONAL": "INFO"}
+
+
+def _normalize_level(value: Any) -> str:
+    level = str(value).upper()
+    return _LEVEL_ALIASES.get(level, level)
+
+
+_IP_PREFIX_TOKEN_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){1,3}(?=\D|$)")
+
+
+def _parse_network(value: Any) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    try:
+        return ipaddress.ip_network(str(value), strict=False)
+    except ValueError:
+        return None
+
+
+def _is_local_network(network: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
+    return bool(network.is_private or network.is_loopback or network.is_link_local)
+
+
+def _prefix_token_network(token: str) -> ipaddress.IPv4Network | None:
+    """Interpret an IPv4 textual prefix such as ``10.`` or ``192.168.``."""
+
+    parts = [part for part in token.strip().strip(".").split(".") if part]
+    if not 1 <= len(parts) <= 3:
+        return None
+    address = ".".join([*parts, *(["0"] * (4 - len(parts)))])
+    try:
+        return ipaddress.IPv4Network((address, len(parts) * 8), strict=False)
+    except ValueError:
+        return None
+
+
+def _network_prefix_literals(network: ipaddress.IPv4Network) -> list[str]:
+    """Textual prefixes that match addresses in ``network`` (for contains filters)."""
+
+    if network.prefixlen >= 32:
+        return [str(network.network_address)]
+    aligned = max(8, min(32, ((network.prefixlen + 7) // 8) * 8))
+    try:
+        subnets = list(network.subnets(new_prefix=aligned))
+    except ValueError:
+        return []
+    if len(subnets) > 256:
+        return []
+    if aligned == 32:
+        return [str(subnet.network_address) for subnet in subnets]
+    octets = aligned // 8
+    return [
+        "".join(f"{byte}." for byte in subnet.network_address.packed[:octets])
+        for subnet in subnets
+    ]
+
+
+def _is_local_ip_literal(value: Any) -> bool:
+    """Whether a filter literal embeds a private/loopback IP prefix."""
+
+    text = str(value)
+    for match in _IP_PREFIX_TOKEN_RE.finditer(text):
+        network = _prefix_token_network(match.group(0))
+        if network is not None and _is_local_network(network):
+            return True
+    return False
+
+
+def _replace_local_ip_prefixes(
+    literal: str, internal_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network]
+) -> list[str]:
+    replacements: list[str] = []
+    for match in _IP_PREFIX_TOKEN_RE.finditer(literal):
+        token_network = _prefix_token_network(match.group(0))
+        if token_network is None or not _is_local_network(token_network):
+            continue
+        for configured in internal_networks:
+            if not isinstance(configured, ipaddress.IPv4Network):
+                continue
+            for prefix in _network_prefix_literals(configured):
+                replacements.append(
+                    literal[: match.start()] + prefix + literal[match.end() :]
+                )
+        break
+    return replacements
+
 
 class SigmaCompiledRule(CompiledRule):
     """A compiled Sigma rule."""
@@ -59,6 +148,8 @@ class SigmaCompiledRule(CompiledRule):
         gate_fields: frozenset[str] | None = None,
         gate_enabled: bool = False,
         logsource: dict[str, Any] | None = None,
+        status: str = "",
+        sigma_id: str = "",
     ) -> None:
         self._rule_id = rule_id
         self._source_path = source_path
@@ -68,6 +159,8 @@ class SigmaCompiledRule(CompiledRule):
         self._detection = detection
         self._predicate = predicate
         self._sql_where = sql_where
+        self._status = status
+        self._sigma_id = sigma_id
         # Fields the rule reads. When none of them is present in a row, the
         # predicate is guaranteed false (see SigmaEngine._gate_metadata), so
         # row scanners can skip it.
@@ -90,6 +183,18 @@ class SigmaCompiledRule(CompiledRule):
     @property
     def level(self) -> str:
         return self._level
+
+    @property
+    def status(self) -> str:
+        """Sigma ``status`` value (``test``, ``stable``, ``deprecated``...)."""
+
+        return self._status
+
+    @property
+    def sigma_id(self) -> str:
+        """Original Sigma rule ``id`` (before the ``sigma:<path>`` namespace)."""
+
+        return self._sigma_id
 
     @property
     def tags(self) -> list[str]:
@@ -142,13 +247,25 @@ class SigmaCompiledRule(CompiledRule):
 class SigmaEngine(AbstractRuleEngine):
     """Sigma rules evaluated in memory, with optional SQL translation."""
 
-    def __init__(self, mode: str = "auto", mapper: Any | None = None) -> None:
+    def __init__(
+        self,
+        mode: str = "auto",
+        mapper: Any | None = None,
+        internal_networks: list[str] | None = None,
+    ) -> None:
         self.mode = mode  # sql | memory | auto
         self.mapper = mapper
         # field -> column overrides from sigma_mapping.overrides
         self._field_map: dict[str, str] = dict(
             getattr(mapper, "overrides", {}) or {} if mapper is not None else {}
         )
+        self._internal_networks = [
+            network
+            for network in (
+                _parse_network(value) for value in (internal_networks or [])
+            )
+            if network is not None
+        ]
 
     # -- AbstractRuleEngine -------------------------------------------------
 
@@ -174,22 +291,31 @@ class SigmaEngine(AbstractRuleEngine):
             raise RuleError(f"Invalid Sigma rule (no detection block): {source_path}")
 
         detection = raw.get("detection") or {}
+        if self._internal_networks:
+            detection = self._augment_local_ip_filters(detection)
         predicate = self._build_predicate(detection, source_path)
         gate_fields, gate_enabled = self._gate_metadata(detection, predicate)
 
         rule_id = f"sigma:{source_path}"
+        effective_raw = {**raw, "detection": detection}
         return SigmaCompiledRule(
             rule_id=rule_id,
             source_path=source_path,
             title=str(raw.get("title", source_path)),
-            level=str(raw.get("level", "MEDIUM")).upper(),
+            level=_normalize_level(raw.get("level", "MEDIUM")),
             tags=[str(t) for t in (raw.get("tags") or [])],
             detection=detection,
             predicate=predicate,
-            sql_where=self._translate_to_sql(raw) if self.mode in ("sql", "auto") else None,
+            sql_where=(
+                self._translate_to_sql(effective_raw)
+                if self.mode in ("sql", "auto")
+                else None
+            ),
             gate_fields=gate_fields,
             gate_enabled=gate_enabled,
             logsource=raw.get("logsource") or {},
+            status=str(raw.get("status", "")).lower(),
+            sigma_id=str(raw.get("id", "") or "").lower(),
         )
 
     def prepare_row(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -228,6 +354,21 @@ class SigmaEngine(AbstractRuleEngine):
         if not isinstance(compiled, SigmaCompiledRule):
             raise RuleError("SigmaEngine received a non-Sigma compiled rule")
 
+        if compiled.predicate is None:
+            return []
+        # Predicate evaluation is pure CPU work: run it in a thread so the
+        # event loop can keep prefetching the next DB batch and serve the
+        # concurrently running file/log/EVTX modules.
+        return await asyncio.to_thread(
+            self._scan_batch_sync, batch, compiled, prepared_rows
+        )
+
+    def _scan_batch_sync(
+        self,
+        batch: RowBatch,
+        compiled: SigmaCompiledRule,
+        prepared_rows: list[dict[str, Any]] | None = None,
+    ) -> list[RuleMatch]:
         predicate = compiled.predicate
         if predicate is None:
             return []
@@ -611,6 +752,67 @@ class SigmaEngine(AbstractRuleEngine):
             return fields, safe
         return set(), False
 
+    def _augment_local_ip_filters(self, detection: dict[str, Any]) -> dict[str, Any]:
+        """Treat configured client internal CIDRs as local in filter selections.
+
+        Downloaded rules that exclude RFC1918/loopback ranges (``IpAddress|cidr``
+        or textual prefixes such as ``CLIENT: 10.``) cannot know a client's
+        public NAT/egress ranges. For selection names starting with ``filter``
+        that already express local IP ranges, the configured internal networks
+        are added so those filters keep working for every client.
+        """
+
+        augmented = copy.deepcopy(detection)
+        for name, selection in list(augmented.items()):
+            if name in ("condition", "timeframe"):
+                continue
+            if str(name).lower().startswith("filter"):
+                augmented[name] = self._augment_filter_selection(selection)
+        return augmented
+
+    def _augment_filter_selection(self, selection: Any) -> Any:
+        if isinstance(selection, dict):
+            return {
+                raw_key: self._augment_filter_field(str(raw_key), raw_value)
+                for raw_key, raw_value in selection.items()
+            }
+        if isinstance(selection, list):
+            return [
+                self._augment_filter_selection(item) if isinstance(item, dict) else item
+                for item in selection
+            ]
+        return selection
+
+    def _augment_filter_field(self, raw_key: str, raw_value: Any) -> Any:
+        _field, modifiers = self._split_modifiers(raw_key)
+        values = raw_value if isinstance(raw_value, list) else [raw_value]
+        texts = [str(value) for value in values]
+        if "cidr" in modifiers:
+            networks = [_parse_network(value) for value in texts]
+            if not any(
+                network is not None and _is_local_network(network)
+                for network in networks
+            ):
+                return raw_value
+            result = list(texts)
+            for network in self._internal_networks:
+                text = str(network)
+                if text not in result:
+                    result.append(text)
+            return result
+        if "contains" in modifiers:
+            if not any(_is_local_ip_literal(value) for value in texts):
+                return raw_value
+            result = list(texts)
+            for text in texts:
+                for replacement in _replace_local_ip_prefixes(
+                    text, self._internal_networks
+                ):
+                    if replacement not in result:
+                        result.append(replacement)
+            return result
+        return raw_value
+
     def _build_predicate(self, detection: dict[str, Any], source: str) -> Predicate:
         """Compile a Sigma detection block into a row predicate."""
 
@@ -704,16 +906,38 @@ class SigmaEngine(AbstractRuleEngine):
         )
 
     def _build_keywords(self, keywords: list[str]) -> Predicate:
-        """Match keywords against any value in the row (Sigma keyword search)."""
+        """Match keywords against any value in the row (Sigma keyword search).
 
-        lowered = [keyword.lower() for keyword in keywords]
+        Keyword literals whose edge is alphanumeric require a word boundary on
+        that side, so short commands such as ``rcp`` or ``dir`` do not match
+        inside unrelated identifiers (``srcport``, ``directory``). Literals
+        that start/end with punctuation or wildcards keep plain substring
+        semantics, matching Sigma's text-search behaviour for those patterns.
+        """
+
+        patterns: list[re.Pattern[str]] = []
+        for keyword in keywords:
+            literal = str(keyword)
+            if not literal:
+                continue
+            if "*" in literal or "?" in literal:
+                patterns.append(re.compile(re.escape(literal), re.IGNORECASE))
+                continue
+            prefix = r"(?<![0-9a-z])" if literal[0].isalnum() else ""
+            suffix = r"(?![0-9a-z])" if literal[-1].isalnum() else ""
+            patterns.append(
+                re.compile(prefix + re.escape(literal) + suffix, re.IGNORECASE)
+            )
+
+        if not patterns:
+            return lambda row: False
 
         def _predicate(row: dict[str, Any]) -> bool:
             for value in row.values():
                 if value is None:
                     continue
-                text = _cell_str(value).lower()
-                if any(keyword in text for keyword in lowered):
+                text = _cell_str(value)
+                if any(pattern.search(text) for pattern in patterns):
                     return True
             return False
 

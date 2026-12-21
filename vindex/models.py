@@ -54,6 +54,9 @@ class RuleMatch:
     row_pk: Any = None
     row_index: int | None = None
     table: str = ""
+    # Scan module that produced the match: db | files | logs | evtx |
+    # memory | container. Empty for matches built by callers that do not set it.
+    origin: str = ""
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 

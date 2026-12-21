@@ -1,14 +1,18 @@
 scan:
-  modules: ["sql"]           # sql, files, logs (use only what you need)
+  modules: ["sql"]           # sql, files, logs, evtx (use only what you need)
   tables: ["*"]              # or ["schema.table", "other_schema.*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
   max_workers: null            # auto: min(8, cpu_count); set an int to override
-  use_processes: true        # run CPU-heavy log Sigma rules in worker processes
+  use_processes: true        # run CPU-heavy log/EVTX Sigma rules in worker processes
   resume: false
   scan_id: null              # auto-generate if null
   yara_max_blob_size: 67108864   # 64MB, 0 = no limit
   yara_chunk_size: 1048576       # 1MB streaming chunks
+  # Collapse repeated log/EVTX findings for the same rule, asset and primary
+  # subject (IP/account/process/path) into one finding with meta.occurrences.
+  aggregate_repeats: true
+  aggregate_repeat_threshold: 5   # minimum occurrences to collapse a group
 
 database:
   # Option 1: URI (simple)
@@ -47,7 +51,6 @@ files:
     - "**/.venv/**"
   max_file_size: 67108864
   follow_symlinks: false
-  ioc_matching: true
   hash_matching: true
   yara_fast: false          # true = faster, no string offsets in findings
   yara_timeout: 0           # seconds per file, 0 = no limit
@@ -56,10 +59,26 @@ logs:
   # Log scanning parses each line and evaluates Sigma rules in memory.
   paths: []                  # files, directories or globs (supports .gz)
   exclude: []
-  format: auto               # auto | apache | nginx | json | syslog | kv | raw
+  format: auto               # auto | apache | nginx | json | syslog | kv | raw | csv
   sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma", "rules/internal/web-logs"]
   max_line_length: 65536
-  ioc_matching: true
+  # CSV logs: .csv/.tsv/.csv.gz/.tsv.gz are parsed as CSV automatically in
+  # format auto (or force every file with format: csv). Dotted headers expose
+  # their last segment (Wazuh _source.data.win.system.eventID -> eventID),
+  # JSON cells are flattened and common firewall/EDR columns get canonical
+  # aliases (srcip->src_ip, dstip->dst_ip, dstport->dst_port, devname->host, ...).
+  csv_delimiter: auto        # auto | "," | ";" | "\t" | "|"
+  csv_quotechar: '"'
+  csv_escapechar: null
+  csv_skipinitialspace: false
+  csv_has_header: true
+  csv_columns: []            # explicit column names (overrides header/headerless)
+  csv_encoding: utf-8-sig
+  csv_flatten_json: true
+  # Built-in dotted-leaf + canonical aliases; disable for fully custom schemas.
+  csv_auto_aliases: true
+  csv_aliases: {}            # canonical -> source names, e.g. {src_ip: [saddr]}
+  csv_mapping: {}            # header -> canonical field, e.g. {srcip: src_ip}
   # Reduce noise from failed web requests (only matches with an HTTP status):
   #   - 404: a few are dropped; many repeated 404s (same rule + same client,
   #     i.e. fuzzing/reconnaissance) collapse into one aggregated finding.
@@ -72,18 +91,38 @@ logs:
   http_failed_statuses: [400, 401, 403, 404, 405, 501]
   http_repeat_threshold: 5     # min repeated failed requests to emit an aggregate
 
+evtx:
+  # Windows Event Log (.evtx) scanning: records are flattened to Sigma fields
+  # (EventID, Channel, Computer, EventData/UserData values) and evaluated with
+  # Windows Sigma rules, YARA rules on record XML and IOC matching.
+  paths: []                  # .evtx files, directories or globs
+  exclude: []
+  # EVTX reuses rules.sigma_dirs (filtered to product: windows). Directories
+  # listed here are added for EVTX only and may also hold curated rules
+  # without a logsource.
+  extra_sigma_dirs: []
+  # Hayabusa-rules trees (Yamato Security) loaded for EVTX only. Hayabusa's
+  # curated rules take precedence over SigmaHQ duplicates by title; its
+  # deprecated/unsupported/noisy/excluded rules are skipped.
+  hayabusa_dirs: ["rules/external/hayabusa"]
+  # Additional YARA rules applied to each record's XML bytes. When empty,
+  # log-oriented rules (rule names starting with LOG_/EVTX_) from rules.yara_dirs
+  # are applied automatically; list directories here to load extra EVTX rules.
+  yara_dirs: []
+  auto_log_yara: true       # apply LOG_*/EVTX_* rules from rules.yara_dirs to EVTX
+  max_record_length: 65536   # skip record XML larger than this many bytes
+
 rules:
   # Downloaded sets live in rules/external/ (ignored); curated packs in rules/internal/.
   yara_dirs: ["rules/internal/yara", "rules/external/yara", "rules/external/extra/yara"]
   # Subset applied to database cells when `yara_db_full` is false. The
-  # webshell rules of signature-base cost seconds (~9s on 25k rows) and cover
-  # PHP shells not present in the curated packs. Set to [] to disable.
+  # webshell rules of signature-base cover PHP shells not present in the
+  # curated packs. Set to [] to disable.
   yara_db_dirs: ["rules/external/extra/yara/signature-base/yara/webshells"]
   # Apply the whole `yara_dirs` set to database cells (default): widest
   # coverage on custom applications. Repeated cell values are matched once and
-  # matching runs in worker threads, so it overlaps the file stage (~1m on the
-  # reference 25k-row DB). For very large schemas set it to false and use the
-  # cheap subset above.
+  # matching runs in worker threads, so it overlaps the file stage. For very
+  # large schemas set it to false and use the cheap subset above.
   yara_db_full: true
   # Companion files that are not standalone detections.
   yara_exclude:
@@ -100,22 +139,61 @@ rules:
   # Curated database post-exploitation rules (see rules/internal/README.md). Add
   # them alongside the downloaded sets, and use sigma_mode "memory": pack rules
   # such as injected-content checks are not translatable to SQL.
-  # sigma_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
-  # python_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
+  # sigma_dirs: ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
+  # python_dirs: ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
+
+network:
+  # Corporate/NAT/egress ranges that are not RFC1918 (for example the public
+  # address pool used by internal clients through NAT). Downloaded Sigma rules
+  # treat RFC1918/loopback as local; these ranges are added to the same
+  # `filter*` selections for CIDR and textual-prefix filters, and export
+  # anomaly analysis classifies them as internal.
+  internal: []               # e.g. ["203.0.113.0/24"]
+
+# Generic finding suppressions (client allowlists/tuning). Every configured
+# selector must match a finding for it to be omitted from all outputs. This
+# replaces editing downloaded Sigma/YARA rules for client-specific accounts,
+# processes, networks or repetitive informational events.
+suppress: []
+# suppress:
+#   - rule: "*DcSync*"          # glob on rule name or rule id
+#     field: SubjectUserName    # field in matched_data.fields / matched_data / meta
+#     equals: "MSOL_abc123"
+#     reason: "Entra Connect service account"
+#   - rule: "User Logoff Event"
+#     origin: evtx
+#     reason: "Informational logoff noise"
+#   - rule: "*External Remote SMB Logon*"
+#     field: IpAddress
+#     cidr: "203.0.113.0/24"
+#     reason: "Corporate NAT range"
+#   - rule: "*Sacrificial Process*"
+#     field: Image
+#     equals: "C:\\Windows\\System32\\smss.exe"
+#     reason: "Windows session manager boot process"
 
 iocs:
   dirs: ["rules/external/iocs"]   # written by `vindex update --only all`
   misp_files: []   # e.g. ["rules/internal/iocs/misp_export.json"]
   stix_files: []
   csv_files: []
+  # Reverse IOCs (allowlist): never reported as findings. Inline values accept
+  # an optional "type:" prefix; files accept CSV (IOC schema) or plain text
+  # one indicator per line. The persistent directory
+  # ~/.local/vindex/whitelist is always included when present.
+  whitelist: []         # e.g. ["10.0.0.5", "domain:corp.example", "hash_sha256:..."]
+  whitelist_files: []
+  whitelist_dirs: []
 
 update:
   # `vindex update --only all` refreshes the base sets, the extra sources below and
   # the IOC feeds, in one run. `--only base|sources|feeds|emergency` narrows it.
   # yara_url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
   # sigma_url: "https://github.com/SigmaHQ/sigma/archive/refs/heads/master.zip"
+  # hayabusa_url: "https://github.com/Yamato-Security/hayabusa-rules/archive/refs/heads/main.zip"
   sigma_dest: "rules/external/sigma"
   yara_dest: "rules/external/yara"
+  hayabusa_dest: "rules/external/hayabusa"
   extra_rules_dir: "rules/external/extra"
   ioc_dir: "rules/external/iocs"
   feeds:
@@ -172,8 +250,8 @@ update:
 scenarios:
   # Read-only SQL hunts that correlate rows across tables (recent WordPress
   # administrator, Joomla Super User, Magento admin, PrestaShop SuperAdmin,
-  # Moodle/Drupal admins). They run at the end of a scan and are skipped when
-  # their tables are missing.
+  # Moodle/Drupal admins, generic trigger check). They run at the end of a scan
+  # and are skipped when their tables are missing.
   enabled: true
   dirs: ["rules/internal/scenarios"]
   limit: 500
@@ -192,6 +270,11 @@ output:
   # (report_<timestamp>.html) plus complete results/scan_<timestamp>.jsonl and .csv streams,
   # so every finding is always available.
   handlers:
+    # Unified output DB: findings, IOCs, timeline, checkpoints, file cache,
+    # pseudonymization mappings and scan history. If omitted, the scanner adds
+    # this handler automatically using ~/.local/vindex/vindex_output.sqlite.
+    - type: sqlite
+      path: "~/.local/vindex/vindex_output.sqlite"
     - type: jsonl
       path: "results/scan_${TIMESTAMP}.jsonl"
     - type: csv
@@ -221,7 +304,7 @@ pseudonymization:
   enabled: false
   ai_output: true                    # also emit *.ai.* files for file handlers
   ai_suffix: ".ai"                   # suffix inserted before the file extension
-  mapping_dir: "~/.cache/vindex/pseudonymization"  # per-scan SQLite mapping DBs
+  mapping_dir: "~/.cache/vindex/pseudonymization"  # legacy per-scan mapping files only
   preserve_fields:                   # never pseudonymize these (non-identifying)
     - "timestamp"
     - "hash_md5"

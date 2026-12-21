@@ -49,11 +49,15 @@ def _text(value: Any, limit: int = _TEXT_LIMIT) -> str:
 
 
 def _origin(match: RuleMatch, meta: dict[str, Any]) -> str:
+    if match.origin:
+        return match.origin
     module = str(meta.get("module") or "").lower()
     if module == "files":
         return "files"
     if module == "logs":
         return "logs"
+    if module == "evtx":
+        return "evtx"
     return "db" if match.table and not str(match.table).startswith("scenario:") else "logs"
 
 

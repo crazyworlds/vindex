@@ -34,6 +34,20 @@ def test_contains_modifier():
     assert matches[0].severity == "HIGH"
 
 
+def test_informational_level_normalized_to_info():
+    rule = SigmaEngine().compile(
+        {
+            "title": "informational alias",
+            "level": "informational",
+            "detection": {"selection": {"x": "1"}, "condition": "selection"},
+        }
+    )
+    assert rule.level == "INFO"
+    matches = asyncio.run(SigmaEngine().scan_batch(_batch([{"x": "1"}]), rule))
+    assert len(matches) == 1
+    assert matches[0].severity == "INFO"
+
+
 def test_startswith_and_endswith():
     engine = SigmaEngine()
     rule = engine.compile(
@@ -240,6 +254,27 @@ def test_keyword_selection_matches_any_field_case_insensitively():
     ]
     matches = asyncio.run(engine.scan_batch(_batch(rows), rule))
     assert len(matches) == 1
+
+
+def test_keyword_requires_word_boundary_for_alphanumeric_edges():
+    engine = SigmaEngine()
+    rule = engine.compile(
+        {
+            "title": "keywords",
+            "detection": {
+                "keywords": ["rcp", "dir", "O:\\\\Windows\\\\"],
+                "condition": "keywords",
+            },
+        }
+    )
+    rows = [
+        {"line": "notice srcport=54322 action=accept"},
+        {"line": "listing directory contents"},
+        {"line": "ran rcp file.tar host:"},
+        {"line": "checked O:\\\\Windows\\\\System32"},
+    ]
+    matches = asyncio.run(engine.scan_batch(_batch(rows), rule))
+    assert [match.row_index for match in matches] == [2, 3]
 
 
 def test_null_value_matches_missing_field():

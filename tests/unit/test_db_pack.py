@@ -70,12 +70,12 @@ def test_plain_article_text_is_not_flagged():
 
 
 def test_account_generic_login_and_personal_mailbox():
-    match = accounts({"id": 9, "username": "admin", "email": "x@regione.example"})
+    match = accounts({"id": 9, "username": "admin", "email": "x@corp.example"})
     assert match is not None and match.severity == "HIGH"
     # A personal mailbox alone is a legit account, not an anomaly.
-    assert accounts({"id": 10, "username": "dariofonzo", "email": "d.fonzo@gmail.com"}) is None
+    assert accounts({"id": 10, "username": "alice", "email": "alice@gmail.com"}) is None
     # Paired with a malicious login it is recorded as context.
-    match = accounts({"id": 11, "username": "admin", "email": "d.fonzo@gmail.com"})
+    match = accounts({"id": 11, "username": "admin", "email": "alice@gmail.com"})
     assert match is not None and match.severity == "HIGH"
     assert "personal_mailbox_on_account" in _kinds(match)
     assert "known_malicious_login" in _kinds(match)
@@ -83,11 +83,11 @@ def test_account_generic_login_and_personal_mailbox():
 
 def test_generated_login_alone_is_not_an_anomaly():
     # Auto-generated-looking logins are common for legit service accounts.
-    assert accounts({"id": 12, "username": "mario01", "email": "mario@regione.example"}) is None
+    assert accounts({"id": 12, "username": "alice01", "email": "alice@corp.example"}) is None
 
 
 def test_normal_account_is_not_flagged():
-    row = {"id": 11, "username": "mmanca", "email": "maura.manca@regione.example", "block": 0}
+    row = {"id": 11, "username": "alice", "email": "alice@corp.example", "block": 0}
     assert accounts(row) is None
 
 
@@ -213,7 +213,7 @@ def test_stored_injection_is_detected(row, severity, kind):
     [
         {"id": 50, "c": "Knowledge Support System (Sistema di supporto)"},
         {"id": 51, "c": "<script src='https://cdn.jsdelivr.net/x.js'></script>"},
-        {"id": 52, "c": "<script>location='https://www.regione.campania.it/x'</script>"},
+        {"id": 52, "c": "<script>location='https://www.example.edu/x'</script>"},
         {"id": 53, "c": '<iframe src="https://www.youtube.com/embed/x"></iframe>'},
         {
             "id": 54,
@@ -281,14 +281,14 @@ def test_single_byte_xor_payload_is_detected() -> None:
     ],
 )
 def test_confusable_admin_login_is_flagged(value: str) -> None:
-    match = accounts({"id": 80, "username": value, "email": "x@regione.example"})
+    match = accounts({"id": 80, "username": value, "email": "x@corp.example"})
     assert match is not None and match.severity == "HIGH"
     kinds = _kinds(match)
     assert kinds & {"confusable_admin_name", "invisible_characters_in_name", "mixed_script_name"}
 
 
 def test_ascii_admin_login_is_not_a_confusable() -> None:
-    match = accounts({"id": 81, "username": "admin", "email": "x@regione.example"})
+    match = accounts({"id": 81, "username": "admin", "email": "x@corp.example"})
     assert match is not None
     assert "mixed_script_name" not in _kinds(match)
 
@@ -296,7 +296,7 @@ def test_ascii_admin_login_is_not_a_confusable() -> None:
 def test_dns_exfil_label_ignores_hashes_and_real_hosts() -> None:
     bcrypt = "$2y$10$OCn/MW1C.1TwiVpbQTXDAOfhnE4A8Qgrvy6zXIl.zlSBErXexj.Ji"
     assert code({"id": 90, "c": bcrypt}) is None
-    host = "https://autorizzazionifitosanitarie.regione.campania.it/"
+    host = "https://portal.example.edu/"
     assert code({"id": 91, "c": host}) is None
     exfil = "k3j4h5g6k7l8m9n0p1q2r3s4t5u6v7w8.data.evil.tk"
     match = code({"id": 92, "c": exfil})

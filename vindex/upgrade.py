@@ -105,6 +105,31 @@ def _venv_python(directory: Path) -> str | None:
     return None
 
 
+def _venv_belongs_to_project(project_dir: Path, python: str) -> bool:
+    """Whether a detected venv looks like a Vindex project environment.
+
+    A bare ``venv``/``.venv``/``env`` folder in a parent directory (for example
+    ``~/venv`` unrelated to Vindex) must not capture ``vindex upgrade``: accept
+    it only when the directory is a project root (``pyproject.toml``) or the
+    venv already contains a Vindex installation.
+    """
+
+    if (project_dir / "pyproject.toml").exists():
+        return True
+    root = Path(os.path.abspath(python)).parent.parent
+    patterns = (
+        "lib/python*/site-packages",
+        "Lib/site-packages",
+    )
+    for pattern in patterns:
+        for site_dir in root.glob(pattern):
+            if any(site_dir.glob("vindex*.dist-info")) or any(
+                site_dir.glob("vindex*.egg-info")
+            ):
+                return True
+    return False
+
+
 def find_venv_python(start: Path | None = None) -> str | None:
     """Find a project virtualenv's interpreter by walking up from ``start``.
 
@@ -125,7 +150,7 @@ def find_venv_python(start: Path | None = None) -> str | None:
     directory = (start or Path.cwd()).resolve()
     for current in (directory, *directory.parents):
         found = _venv_python(current)
-        if found:
+        if found and _venv_belongs_to_project(current, found):
             return found
         if (current / ".git").exists():
             break

@@ -1,12 +1,12 @@
 # Vindex
 
 <p align="center">
-  <img src="assets/vindex-logo.svg" alt="Vindex — Database, Files and Logs DFIR Scanner" width="420">
+  <img src="assets/vindex-logo.svg" alt="Vindex — DFIR scanner with Sigma, YARA, and IOC support" width="420">
 </p>
 
 > ⚠️ **Work in Progress** — This project is under active development. APIs, CLI, configuration, and rule sets may change between releases. Use with caution in production environments.
 
-**Database scanner for incident response** — inspect database contents against
+**DFIR scanner for incident response** — inspect database contents against
 YARA rules, Sigma rules, custom DSL rules, Python callables and indicator
 feeds (IOC), without wiping or "condemning" the evidence first.
 
@@ -91,8 +91,8 @@ source and needs a Rust toolchain.
 The BSD family needs a source build (see below).
 
 Install (every backend is included by default: SQLite, YARA with both
-`yara-python` and `yara-x`, DSL/Python and Sigma rules, MySQL, PostgreSQL,
-STIX2, fast IOC matching):
+`yara-python` and `yara-x`, DSL/Python and Sigma rules, EVTX parsing with
+`python-evtx`, MySQL, PostgreSQL, STIX2, fast IOC matching):
 
 ```bash
 pip install .
@@ -226,9 +226,9 @@ output:
 ### Quick scans (no config file needed)
 
 For a fast look you can scan a single target straight from the command line.
-`--db-uri`, `--files` and `--logs` each enable their module automatically and
-do not need a configuration file (the defaults under `rules/` are used, so run
-`vindex update` first).
+`--db-uri`, `--files`, `--logs` and `--evtx` each enable their module
+automatically and do not need a configuration file (the defaults under
+`rules/` are used, so run `vindex update` first).
 
 ```bash
 # Database — pick the URI scheme for your engine
@@ -244,7 +244,21 @@ vindex scan --files /srv/site1 --files /srv/site2 \
 # Logs — access/error logs; format auto-detected (override with --logs-format)
 vindex scan --logs /var/log/httpd
 vindex scan --logs "/var/log/nginx/access.log" --logs-format apache
+
+# EVTX — Windows Event Logs (Sigma Windows rules + IOCs)
+vindex scan --evtx "/evidence/*.evtx"
+
+# Auto — give it a directory and Vindex classifies its contents
+# (.evtx -> evtx, log/CSV files -> logs, everything else -> files)
+vindex scan --auto /evidence
+vindex scan --auto /evidence --dry-run   # preview classification
 ```
+
+Auto-detection works on file/directory targets only; databases still need an
+explicit `--db-uri`. Ransom notes and encrypted-file suffixes found in the
+target trees automatically enable the ransomware pass on those trees. Combine
+it with `--modules` to restrict the routing (e.g. `--modules logs --auto
+/evidence`).
 
 Combine modules in one run with repeated flags, e.g.
 `vindex scan --db-uri "sqlite:///target.db" --files /var/www/html --logs /var/log/httpd`.
@@ -262,12 +276,19 @@ config file as shown above.
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update` | Update base rules, extra sources and IOC feeds (`--only base\|sources\|feeds\|emergency\|all`) |
 | `vindex scenarios` | List correlation scenarios (`--check` validates their SQL) |
-| `vindex scans list` | List resumable scan checkpoints |
-| `vindex scans clear` | Clear checkpoint rows for a scan ID |
+| `vindex scans list` / `show` / `rm` / `diff` | Inspect or manage scans recorded in the unified output DB |
+| `vindex checkpoint list` / `rm <scan_id>` | List or clear resumable checkpoints |
 | `vindex clean list` | List quarantined items |
 | `vindex clean cleanup` | Remove old quarantine entries |
 | `vindex clean run` | Build and execute a cleanup plan from scan results |
-| `vindex ai-decode` | Restore original values in an AI response using a scan's mapping DB |
+| `vindex ai decode <scan_id>` | Restore original values in an AI response using mappings in the unified output DB (legacy `--mapping` file still accepted) |
+| `vindex ai encode <scan_id>` | Pseudonymize a scan's findings using mappings in the unified output DB |
+| `vindex ai export <scan_id>` | Build a compact anonymized JSON/Markdown LLM triage packet (token-budgeted) from a scan |
+| `vindex report html <scan_id>` | Render a self-contained, filterable HTML report from the output DB using the same rich renderer as live scan HTML output |
+| `vindex report csv <scan_id>` / `vindex report json <scan_id>` | Export scan findings as CSV / structured JSON report |
+| `vindex report timeline <scan_id>` | Export timeline events as a Timesketch-compatible CSV |
+| `vindex report plaso <scan_id>` | Export timeline events as a plaso log2timeline (L2T) CSV |
+| `vindex report ioc <scan_id>` | Export containment IOCs (attackers, webshell hashes, C2 domains) as CSV, STIX2 or firewall blocklist |
 | `vindex init-config` | Write a starter configuration file |
 | `vindex upgrade` | Reinstall Vindex from its install source (PyPI, git or local checkout) |
 | `vindex version` | Print the version |
@@ -280,8 +301,10 @@ Useful `scan` options:
 |--------|-------------|
 | `-c, --config` | YAML configuration file |
 | `--db-uri` | Override `database.uri` |
-| `--modules` | `sql`, `files`, `logs` (comma-separated) |
-| `--files` / `--logs` | Add file or log paths (repeatable) and enable the module |
+| `--modules` | `sql`, `files`, `logs`, `evtx` (comma-separated) |
+| `--internal CIDR` | Internal/NAT ranges treated as local by Sigma filters/exports (repeatable or comma-separated; overrides `network.internal`) |
+| `--files` / `--logs` / `--evtx` | Add file, log or EVTX paths (repeatable) and enable the module |
+| `--auto PATH` | Auto-classify files/directories into evtx, logs and files, enabling ransomware detection when indicators are found (repeatable; not for databases) |
 | `--tables` / `--exclude-tables` | Comma-separated table patterns |
 | `--batch-size` | Rows per batch (default `10000`) |
 | `--workers` | Parallel table workers (default `4`) |
@@ -442,6 +465,7 @@ content, stored web shells, credentials and attack artifacts.
 
 | Pack | Highlights |
 |---|---|
+| `rules/internal/db` | generic code-in-database checks: web shells, obfuscation, upload profiles, account anomalies, black-SEO spam |
 | `rules/internal/generic` | web shell markers, obfuscated JavaScript, SQL injection fragments, reverse shells, API/private keys (redacted) |
 | `rules/internal/joomla` | CVE-2026-48907: vulnerable JCE versions, PHP-upload profiles, generated profile names, injected article content |
 | `rules/internal/wordpress` | `siteurl`/`home` hijack, `default_role=administrator`, web shells in `active_plugins`, injected post content |
@@ -455,11 +479,11 @@ scan:
   tables: ["*"]
 rules:
   sigma_dirs:
-    ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress", "rules/internal/drupal",
-     "rules/internal/magento", "rules/internal/prestashop", "rules/internal/moodle", "rules/internal/phpmyadmin",
-     "rules/internal/web-logs"]
+    ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress",
+     "rules/internal/drupal", "rules/internal/magento", "rules/internal/prestashop",
+     "rules/internal/moodle", "rules/internal/phpmyadmin", "rules/internal/web-logs"]
   sigma_mode: memory
-  python_dirs: ["rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
+  python_dirs: ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
 iocs:
   dirs: ["rules/external/iocs"]
 ```
@@ -468,19 +492,20 @@ Rules whose columns are missing from a table do not match, so a full database
 scan is safe. See `rules/internal/README.md` for the full catalog, false-positive notes
 and the interpretation guidance.
 
-### File and log scanning
+### File, log and EVTX scanning
 
-Files and logs are independent modules; a database is not required:
+Files, logs and EVTX are independent modules; a database is not required:
 
 ```bash
 vindex scan --config config.yaml --modules files --files /var/www
 vindex scan --config config.yaml --modules logs --logs "/var/log/nginx/*.log*"
-vindex scan --config config.yaml --modules sql,files,logs
+vindex scan --config config.yaml --modules evtx --evtx "/evidence/*.evtx"
+vindex scan --config config.yaml --modules sql,files,logs,evtx
 ```
 
 ```yaml
 scan:
-  modules: ["sql", "files", "logs"]
+  modules: ["sql", "files", "logs", "evtx"]
 files:
   paths: ["/var/www"]
   exclude: ["**/.git/**", "**/node_modules/**"]
@@ -489,24 +514,43 @@ logs:
   paths: ["/var/log/nginx/*.log*"]
   format: auto
   sigma_dirs: ["rules/internal/web-logs"]
+evtx:
+  paths: ["/evidence/*.evtx"]
+  extra_sigma_dirs: []       # added to rules.sigma_dirs for EVTX
+  yara_dirs: []              # opt-in YARA on record XML (disabled by default)
 ```
 
 File scanning applies YARA, sha256/sha1/md5, filename and text IOCs. Log
-scanning parses Apache/Nginx combined, JSON, syslog, `key=value` or raw lines,
-evaluates Sigma rules (default `rules/internal/web-logs`) and matches IOCs on every
-line, including IPv4/IPv6/CIDR indicators and `user_agent` entries.
+scanning parses Apache/Nginx combined, JSON, syslog, `key=value`, raw lines and
+CSV (`.csv`/`.tsv`, also `.gz`; the schema is configurable — delimiter, quote
+char, header/columns, encoding, JSON-cell flattening, explicit column→field
+mapping and custom aliases — while optional built-in conveniences expose dotted
+header leaves and canonical firewall/EDR aliases such as `srcip → src_ip`,
+`dstport → dst_port`), evaluates Sigma rules (default
+`rules/internal/web-logs`) and matches IOCs on every line, including
+IPv4/IPv6/CIDR indicators and `user_agent` entries.
 Findings include the path and, for logs, the line number. `.gz` logs are read
 transparently.
+
+EVTX scanning parses Windows Event Log records with `python-evtx`, flattens
+them to Sigma fields (`EventID`, `Channel`, `Computer`, `EventData`/`UserData`
+values) and evaluates the Windows Sigma rules from the shared
+`rules.sigma_dirs` (filtered by `service`/`channel` and category; additional
+EVTX-only directories can be listed in `evtx.extra_sigma_dirs`), YARA rules on
+the record XML (log-oriented `LOG_*`/`EVTX_*` rules from `rules.yara_dirs` are
+applied automatically via `evtx.auto_log_yara`, enabled by default; list extra
+directories in `evtx.yara_dirs`) and IOCs. Findings carry the file path and
+`record_number` in `meta`/`matched_data`. With `scan.use_processes: true`,
+EVTX scanning uses worker processes and splits large files along 64 KB chunks.
 
 ### Correlation scenarios
 
 `rules/internal/scenarios/` contains read-only SQL joins for questions a per-row rule
-cannot answer, such as "which WordPress administrator was created in the last
-30 days?" (``wp_users`` joined with ``wp_usermeta``) or "which Joomla account is
-in Super Users?" (``users`` joined with ``user_usergroup_map``). Table aliases
-match any prefix, so the same scenario works with ``wp_``, ``jos_`` or a custom
-prefix. Custom hunts can be inline in the configuration or dropped in
-``scenarios.dirs``:
+cannot answer, such as "which administrator account was created in the last
+30 days?" (users joined with user metadata) or "which account belongs to a
+privileged group?". Table aliases match any prefix, so the same scenario works
+with different prefixes. Custom hunts can be inline in the configuration or
+dropped in ``scenarios.dirs``:
 
 ```yaml
 scenarios:
@@ -554,6 +598,13 @@ hash_sha256,d2b...,feed-1,mware,HIGH,"{}"
 domain,evil-c2.com,feed-1,c2,CRITICAL,"{}"
 ```
 
+Reverse IOCs (allowlist) suppress known-benign indicators: set
+`iocs.whitelist` (inline, e.g. `["10.0.0.5", "domain:corp.example"]`),
+`iocs.whitelist_files` (CSV in the same schema, MISP/STIX, or plain text one
+indicator per line) or `iocs.whitelist_dirs`. In persistent mode
+`~/.local/vindex/whitelist` is loaded automatically. IOC matching is always
+performed on EVTX records; use the allowlist to exclude false positives.
+
 ---
 
 ## Updating rules from upstream
@@ -597,8 +648,10 @@ disables the built-in set.
 
 ## Resume and checkpoints
 
-Every table's progress is stored in `~/.cache/vindex/checkpoints.db`. To
-continue an interrupted scan, keep the same `scan.scan_id` and enable resume:
+Every table's progress is stored in the unified SQLite output DB
+(`~/.local/vindex/vindex_output.sqlite` by default, or the path configured on
+the `sqlite` output handler). To continue an interrupted scan, keep the same
+`scan.scan_id` and enable resume:
 
 ```yaml
 scan:
@@ -609,8 +662,8 @@ scan:
 Inspect or clear stored progress:
 
 ```bash
-vindex scans list
-vindex scans clear --scan-id case-2026-001
+vindex checkpoint list
+vindex checkpoint rm case-2026-001
 ```
 
 ---
@@ -690,7 +743,7 @@ Each line is one match:
   "meta": {"module": "sql", "source": "…"},
   "matched_data": {"post_content": "…"},
   "row_pk": 42,
-  "table": "wp_posts",
+  "table": "app_posts",
   "timestamp": "2026-12-02T09:15:00+00:00"
 }
 ```
@@ -886,7 +939,7 @@ Linux, Python 3.12 on Windows and macOS) and a wheel build via GitHub Actions.
 | Sigma push-down never engages | Push-down requires Sigma to be the only active engine and **every** Sigma rule to be translatable. Remove other engines/dirs or set `sigma_mode: memory`. |
 | A pack rule does not match | Pack rules target specific columns; a table without those columns is skipped. Confirm the table/columns with `vindex list-tables`. |
 | `urlhaus`/`threatfox` skipped | Set `ABUSECH_AUTH_KEY` (free) or pass `--abusech-key`; `--feed all` skips keyed feeds with a warning. |
-| Resume does not continue | Keep the same `scan.scan_id` and enable `scan.resume` (or `--resume`). Inspect with `vindex scans list`. |
+| Resume does not continue | Keep the same `scan.scan_id` and enable `scan.resume` (or `--resume`). Inspect with `vindex checkpoint list`. |
 | A rule fails to compile | Unknown Sigma modifier or invalid syntax; run `vindex test-rules --rules-dir <dir>` to see the exact error. |
 
 ---

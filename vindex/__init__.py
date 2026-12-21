@@ -1,4 +1,4 @@
-"""Vindex — Database scanner with Sigma, YARA, and IOC support."""
+"""Vindex — DFIR scanner with Sigma, YARA, and IOC support."""
 
 from vindex.branding import __version__, display_version
 

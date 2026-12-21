@@ -7,6 +7,7 @@ quirks). They are dropped before rendering so they cost nothing at scan time.
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 _DEFAULTS = (
@@ -36,7 +37,27 @@ _DEFAULTS = (
     re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+Warp[\s:]"),
     # Any PHP mailer containing "/usr/bin/php" is not malware.
     re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+PM_Email_Sent_By_PHP_Script[\s:]"),
+    # PDF structural heuristics: the first matches any PDF combining two common
+    # stream filters (/Filter [ /ASCII85Decode /FlateDecode ]), the second
+    # matches ordinary PDFs with links because "/Action", "/OpenAction" and
+    # "/F " are ubiquitous tokens.
+    re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+multiple_filtering[\s:]"),
+    re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+suspicious_launch_action[\s:]"),
+    # "Rar!" at offset 0 plus any ".js" substring in the archive bytes also
+    # matches .json names, legitimate scripts and compressed data.
+    re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+rar_with_js[\s:]"),
+    # Bare 6-9 byte x86 shellcode opcode patterns; without document context
+    # they match random bytes inside compressed PDF streams.
+    re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+maldoc_indirect_function_call_3[\s:]"),
+    re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+maldoc_getEIP_method_1[\s:]"),
 )
+
+
+def prune_fingerprint() -> str:
+    """Stable identifier for the active prune list, used in cache keys."""
+
+    payload = "\n".join(pattern.pattern for pattern in _DEFAULTS)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _strip_rules(source: str) -> str:

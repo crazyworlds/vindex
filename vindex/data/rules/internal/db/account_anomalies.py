@@ -1,7 +1,7 @@
-"""Anomalous account detection for any CMS user table.
+"""Anomalous account detection for any user or account table.
 
-Works on rows that carry an e-mail and a login column (Joomla ``users``,
-WordPress ``users``, Drupal, Moodle and similar). Three generic signals:
+Works on rows that carry an e-mail and a login column, regardless of schema or
+product. Three generic signals:
 
 * the e-mail domain is a disposable or personal mailbox provider
 * the login is a generic or known-malicious name (``admin``, ``root``, ``test``
@@ -35,13 +35,13 @@ PERSONAL = re.compile(
 SUSPICIOUS_LOGIN = re.compile(
     r"^(?:admin|administrator|root|test|tester|support|backdoor|sysadmin|webmaster|"
     r"wpadmin|hacker|kali|demo|guest|superuser|super[._-]?user|helpdesk|service|"
-    r"default|cms|master|joomla|wordpress|moodle|drupal|user)[._-]?\d*$",
+    r"default|cms|master|user)[._-]?\d*$",
     re.IGNORECASE,
 )
 # Letters followed by two or more digits: typical of auto-generated accounts.
 GENERATED_LOGIN = re.compile(r"^[a-z]{4,12}\d{2,}$", re.IGNORECASE)
 GENERIC_DISPLAY = re.compile(
-    r"^(?:super\s*user|administrator|amministratore|admin|root|webmaster|redazione)$",
+    r"^(?:super\s*user|administrator|amministratore|admin|root|webmaster)$",
     re.IGNORECASE,
 )
 # Invisible and direction-changing characters used to make a login look like a

@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from vindex.config import VindexSettings
+from vindex.core.custody import EvidenceManifest
 from vindex.core.paths import expand_paths
+from vindex.core.scan_cache import FileScanCache, sha256_hex
 from vindex.exceptions import VindexError
 from vindex.ioc.matcher import IOCMatcher
 from vindex.models import RuleMatch, ScanResult
@@ -56,9 +58,17 @@ _YARA_EXTENSION_GATE: dict[str, frozenset[str]] = {
 # (CIDR netblocks, dynamic-DNS domains, ...) frequently appear as incidental
 # strings in vendored libraries, language packs and Composer metadata, so
 # matches there are treated as false positives. This is application-agnostic:
-# WordPress, Drupal, Joomla and custom PHP projects all vendor dependencies
-# under these segments.
+# PHP, JavaScript and custom applications commonly vendor dependencies under
+# these segments.
 _VENDOR_PATH_SEGMENTS = ("/vendor/", "/node_modules/", "/libraries/vendor/")
+# YARA rule families that are too generic on log files (access/error/SSL
+# request logs). They match incidental strings in plain-text logs and produce
+# false positives (e.g. capabilities.yar ``$f2`` on ``ssl_request_log``).
+# Downloaded rules are not modified; this gate is applied in vindex code so it
+# survives rule-set updates. Other YARA rules (e.g. webshell detectors) still
+# run on log files.
+_LOG_GATED_YARA_DIRS = ("/capabilities/", "/malware/")
+_LOG_GATED_RULE_NAMES: set[str] = set()
 # Files read ahead of the matching stage; bounds resident memory (~64 MB).
 _READ_AHEAD = 64
 _PRINTABLE_RE_4 = re.compile(rb"[\x09\x0a\x0d\x20-\x7e]{4,}")
@@ -112,12 +122,26 @@ def _is_vendor_file(path: Path) -> bool:
     return any(segment in lowered for segment in _VENDOR_PATH_SEGMENTS)
 
 
+def _is_log_file(path: Path) -> bool:
+    """True when ``path`` is a log file (access/error/SSL request log).
+
+    Log files are plain text; generic YARA malware/capability rules match
+    incidental strings in them. Only specific rule families are gated on log
+    files (see ``_LOG_GATED_YARA_DIRS``), so other YARA rules still run.
+    """
+    lowered = path.as_posix().lower()
+    if path.suffix.lower() == ".log":
+        return True
+    log_segments = ("/log/", "/logs/", "/logging/")
+    return any(segment in lowered for segment in log_segments)
+
+
 def _is_webshell_rule(rule_name: str, source: str) -> bool:
     """True when a YARA rule targets web shells.
 
-    Le regole YARA scaricate raramente portano tag di severità, quindi il default
-    è MEDIUM. Una webshell su disco è un compromesso confermato: la regola è
-    riconosciuta dal nome o dal percorso sorgente, non dal tag.
+    Downloaded YARA rules rarely carry severity tags, so the default is
+    MEDIUM. A webshell on disk is a confirmed compromise: the rule is
+    recognized by name or source path, not by tag.
     """
     lowered = (rule_name + " " + source).lower()
     return "webshell" in lowered
@@ -168,11 +192,21 @@ class FileScanner:
         settings: VindexSettings,
         yara_rules: list[YaraCompiledRule],
         ioc_matcher: IOCMatcher | None,
+        custody: EvidenceManifest | None = None,
+        *,
+        cache_db: Any | None = None,
+        scan_id: str = "",
+        engine_version: str = "",
+        rules_version: str = "",
     ) -> None:
         self.settings = settings
         self.yara_rules = yara_rules
         self.ioc_matcher = ioc_matcher
+        self.custody = custody
         self.config = settings.files
+        self._cache = FileScanCache(
+            cache_db, scan_id, "files", engine_version, rules_version
+        )
         self._active_hash_types: set[str] = (
             {
                 ioc.type
@@ -193,6 +227,8 @@ class FileScanner:
             "yara": 0.0,
             "ioc": 0.0,
             "bytes": 0.0,
+            "cache_hits": 0,
+            "cache_misses": 0,
         }
 
     # -- lifecycle ----------------------------------------------------------
@@ -225,7 +261,13 @@ class FileScanner:
 
     # -- scan ---------------------------------------------------------------
 
-    async def scan(self, on_chunk: Any | None = None) -> ScanResult:
+    async def scan(
+        self,
+        on_chunk: Any | None = None,
+        *,
+        paths: list[Path] | None = None,
+        enumerate_seconds: float | None = None,
+    ) -> ScanResult:
         """Scan every configured path with a staged pipeline.
 
         1. enumerate the targets (fast, on the event loop);
@@ -235,6 +277,10 @@ class FileScanner:
            slowest files do not serialize the tail;
         4. hand each completed chunk to ``on_chunk`` so outputs stay live and
            memory does not grow with the size of the scan.
+
+        ``paths`` can be supplied when the caller already enumerated the
+        targets (e.g. to size a progress bar), avoiding a second full walk of
+        the filesystem.
         """
 
         import time
@@ -246,17 +292,28 @@ class FileScanner:
             )
 
         started = time.perf_counter()
-        paths = list(
-            expand_paths(
-                self.config.paths,
-                exclude=self.config.exclude,
-                follow_symlinks=self.config.follow_symlinks,
+        enum_errors: list[str] = []
+        if paths is None:
+            paths = list(
+                expand_paths(
+                    self.config.paths,
+                    exclude=self.config.exclude,
+                    follow_symlinks=self.config.follow_symlinks,
+                    on_error=lambda exc: enum_errors.append(str(exc)),
+                )
             )
-        )
-        self.stats["enumerate"] = time.perf_counter() - started
+            if enumerate_seconds is None:
+                enumerate_seconds = time.perf_counter() - started
+        else:
+            paths = list(paths)
+        if self.custody is not None:
+            for path in paths:
+                self.custody.add_file(path, module="files")
+        self.stats["enumerate"] = enumerate_seconds or 0.0
         workers = max(1, self.settings.scan.effective_max_workers)
 
         result = ScanResult(table="files", schema=None, rows_scanned=len(paths))
+        result.errors.extend(enum_errors)
         if not paths:
             return result
 
@@ -265,12 +322,15 @@ class FileScanner:
 
         async def _process_one(path: Path) -> Any:
             async with window:
-                t0 = time.perf_counter()
-                stage = await self._call(self._prepare, path)
-                self.stats["read"] += time.perf_counter() - t0
-                if stage[1]:
-                    self.stats["bytes"] += len(stage[1])
-                return await self._match_stage(stage)
+                try:
+                    t0 = time.perf_counter()
+                    stage = await self._call(self._prepare, path)
+                    self.stats["read"] += time.perf_counter() - t0
+                    if stage[1]:
+                        self.stats["bytes"] += len(stage[1])
+                    return await self._match_stage(stage)
+                except Exception as exc:
+                    return ErrorMatch(f"{path}: {type(exc).__name__}: {exc}")
 
         pending_chunk: list[Any] = []
         tasks = [asyncio.create_task(_process_one(path)) for path in paths]
@@ -310,7 +370,25 @@ class FileScanner:
             return ErrorMatch(error)
         if data is None:
             return []
-        matches, hash_s, yara_s, ioc_s = await self._call(self._match_file, path, data)
+        if self._cache.enabled:
+            sha256 = await self._call(sha256_hex, data)
+            reused = self._cache.reuse(path, sha256)
+            if reused is not None:
+                matches, _rows = reused
+                self.stats["cache_hits"] += 1
+                return matches
+            matches, hash_s, yara_s, ioc_s = await self._call(
+                self._match_file, path, data
+            )
+            self.stats["hash"] += hash_s
+            self.stats["yara"] += yara_s
+            self.stats["ioc"] += ioc_s
+            self._cache.record(path, sha256, matches, rows_scanned=1)
+            self.stats["cache_misses"] += 1
+            return matches
+        matches, hash_s, yara_s, ioc_s = await self._call(
+            self._match_file, path, data
+        )
         self.stats["hash"] += hash_s
         self.stats["yara"] += yara_s
         self.stats["ioc"] += ioc_s
@@ -384,6 +462,14 @@ class FileScanner:
                     or any(marker in source for marker in _BINARY_ONLY_YARA_DIRS)
                 ):
                     continue
+                # Log gate: generic malware/capability families match incidental
+                # strings in plain-text logs; skip those specific rules on log
+                # files. Other YARA rules (e.g. webshell detectors) still run.
+                if not executable and _is_log_file(path) and (
+                    rule_name in _LOG_GATED_RULE_NAMES
+                    or any(marker in source for marker in _LOG_GATED_YARA_DIRS)
+                ):
+                    continue
                 # Extension gate: some YARA families only make sense on specific
                 # file types. Firing them on other extensions is a false
                 # positive (e.g. PoetRat_Python on a .js library, header_evasion
@@ -397,9 +483,9 @@ class FileScanner:
                     (tag.upper() for tag in tags if tag.upper() in _SEVERITIES),
                     "MEDIUM",
                 )
-                # I tag YARA scaricati raramente portano una severità: il default è MEDIUM.
-                # Una webshell su disco è un compromesso confermato: la severità va alzata
-                # a CRITICAL indipendentemente dal tag della regola esterna.
+                # Downloaded YARA tags rarely carry a severity: the default is MEDIUM.
+                # A webshell on disk is a confirmed compromise: raise severity to
+                # CRITICAL regardless of the external rule tag.
                 if severity in ("INFO", "LOW", "MEDIUM") and _is_webshell_rule(
                     rule_name, source
                 ):
@@ -466,9 +552,6 @@ class FileScanner:
                 self._tag(match, path, sha256, "hash")
                 matches.append(match)
 
-        if not self.config.ioc_matching:
-            return matches
-
         # IOC matches on vendored/third-party files are incidental strings
         # (CIDR netblocks in Composer metadata, dynamic-DNS domains in language
         # packs, ...) rather than real indicators. Hash matches are kept because
@@ -500,7 +583,7 @@ class FileScanner:
                 return matches
             text = "\n".join(_printable_strings(data))
         else:
-            text = data.decode("utf-8", errors="ignore")
+            text = bytes(data).decode("utf-8", errors="ignore")
 
         if not vendor:
             for chunk in _chunks(text):
@@ -541,10 +624,10 @@ def _ioc_type_from_rule_id(rule_id: str) -> str | None:
 def _is_cidr_ioc_on_config_file(path: Path, match: RuleMatch) -> bool:
     """True quando un match IOC tipo CIDR colpisce un file di configurazione.
 
-    I file ``.json``/``.php`` (composer metadata, language pack, configurazione
-    CMS) contengono stringhe di versione (es. ``"1.19.0"``) che un netblock
-    CIDR come ``1.19.0.0/16`` può leggere come indirizzo di rete. Questi file
-    non hanno contesto di rete: il match è un falso positivo.
+    I files ``.json``/``.php`` (composer metadata, language pack, CMS
+    configuration) contain version strings (e.g. ``"1.19.0"``) that a netblock
+    CIDR like ``1.19.0.0/16`` can read as a network address. These files have
+    no network context: the match is a false positive.
     """
     if path.suffix.lower() not in (".json", ".php"):
         return False

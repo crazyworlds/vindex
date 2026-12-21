@@ -12,6 +12,7 @@ from vindex.config import VindexSettings
 from vindex.persistent import (
     MARKER_FILE,
     component_status,
+    hayabusa_dir,
     install_internal,
     install_persistent,
     installed_at,
@@ -46,6 +47,13 @@ def _fake_sigma(self, source_url=None, dest_dir="rules/external/sigma"):
     return dest
 
 
+def _fake_hayabusa(self, source_url=None, dest_dir="rules/external/hayabusa"):
+    dest = Path(dest_dir).expanduser()
+    (dest / "sigma" / "builtin").mkdir(parents=True, exist_ok=True)
+    (dest / "sigma" / "builtin" / "test_hayabusa.yml").write_text("title: hayabusa\n")
+    return dest
+
+
 def _fake_update_feed(name, dest_dir, auth_key=None, timeout=60):
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
@@ -74,6 +82,7 @@ def test_component_status_all_missing_when_absent(tmp_path):
     assert status == {
         "yara": "missing",
         "sigma": "missing",
+        "hayabusa": "missing",
         "iocs": "missing",
         "internal": "missing",
     }
@@ -95,6 +104,8 @@ def test_component_status_ok_when_fresh(tmp_path, monkeypatch):
     (yara_dir(settings) / "test.yar").write_text("rule x { condition: true }\n")
     sigma_dir(settings).mkdir(parents=True, exist_ok=True)
     (sigma_dir(settings) / "test.yml").write_text("title: x\n")
+    hayabusa_dir(settings).mkdir(parents=True, exist_ok=True)
+    (hayabusa_dir(settings) / "test.yml").write_text("title: h\n")
     ioc_dir(settings).mkdir(parents=True, exist_ok=True)
     (ioc_dir(settings) / "feed.csv").write_text("a;b\n", encoding="utf-8")
     internal = root / "internal"
@@ -105,6 +116,7 @@ def test_component_status_ok_when_fresh(tmp_path, monkeypatch):
     assert status == {
         "yara": "ok",
         "sigma": "ok",
+        "hayabusa": "ok",
         "iocs": "ok",
         "internal": "ok",
     }
@@ -152,29 +164,36 @@ def test_install_persistent_base_and_feeds(tmp_path, monkeypatch):
     settings = _settings(tmp_path, persistent_dir=tmp_path / "vindex")
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_yara", _fake_yara)
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_sigma", _fake_sigma)
+    monkeypatch.setattr(
+        "vindex.rules.updater.RuleUpdater.update_hayabusa", _fake_hayabusa
+    )
     monkeypatch.setattr("vindex.updater.update_feed", _fake_update_feed)
 
     results = install_persistent(settings, only="all")
 
     # Feeds list is empty and standard sources are disabled, so only
-    # yara + sigma + the bundled internal rules are installed.
+    # yara + sigma + hayabusa + the bundled internal rules are installed.
     names = [r.name for r in results]
-    assert names == ["yara-base", "sigma-base", "internal"]
+    assert names == ["yara-base", "sigma-base", "hayabusa-base", "internal"]
     yara_result = results[0]
     sigma_result = results[1]
+    hayabusa_result = results[2]
     assert yara_result.ok
     assert sigma_result.ok
+    assert hayabusa_result.ok
     assert yara_result.path == yara_dir(settings)
     assert sigma_result.path == sigma_dir(settings)
+    assert hayabusa_result.path == hayabusa_dir(settings)
     assert (yara_dir(settings) / "test.yar").exists()
     assert (sigma_dir(settings) / "test.yml").exists()
+    assert (hayabusa_dir(settings) / "sigma/builtin/test_hayabusa.yml").exists()
 
     # Internal bundle is copied into the persistent root.
     internal = persistent_root(settings) / "internal"
     assert internal.is_dir()
     assert any(internal.rglob("*.yar"))
-    assert results[2].ok
-    assert results[2].count > 0
+    assert results[3].ok
+    assert results[3].count > 0
 
     # Marker written only on full success.
     stamp = installed_at(persistent_root(settings))
@@ -207,6 +226,9 @@ def test_install_persistent_failure_leaves_no_marker(tmp_path, monkeypatch):
 
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_yara", _boom_yara)
     monkeypatch.setattr("vindex.rules.updater.RuleUpdater.update_sigma", _fake_sigma)
+    monkeypatch.setattr(
+        "vindex.rules.updater.RuleUpdater.update_hayabusa", _fake_hayabusa
+    )
 
     results = install_persistent(settings, only="base")
 
@@ -248,9 +270,9 @@ def test_scan_persistent_uses_local_paths_when_data_missing(tmp_path, monkeypatc
     output = re.sub(r"\s+", "", result.output)
     assert not called["flag"], "install_persistent must not be invoked by scan"
     assert result.exit_code == 0, result.output
-    assert "Datipersistentinondisponibili" in output
+    assert "Persistentdatanotavailable" in output
     assert "vindexupdate" in output
-    assert "Modalitàpersistente" in output
+    assert "Persistentmode" in output
 
 
 def test_scan_persistent_prompts_and_installs_when_confirmed(tmp_path, monkeypatch):
@@ -292,7 +314,7 @@ def test_scan_persistent_prompts_and_installs_when_confirmed(tmp_path, monkeypat
     )
     assert result.exit_code == 0, result.output
     assert calls == ["all"]
-    assert "Download delle regole" in result.output
+    assert "Downloading rules..." in result.output
 
 
 def test_scan_persistent_prompt_declined_keeps_local_paths(tmp_path, monkeypatch):
@@ -324,7 +346,7 @@ def test_scan_persistent_prompt_declined_keeps_local_paths(tmp_path, monkeypatch
     )
     assert result.exit_code == 0, result.output
     assert called["n"] == 0
-    assert "Dati persistenti non disponibili" in result.output
+    assert "Persistent data not available" in result.output
 
 
 def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
@@ -358,7 +380,7 @@ def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
         app, ["scan", "--persistent", "--dry-run", "--files", str(target)]
     )
     assert result.exit_code == 0, result.output
-    assert "Modalità persistente" in result.output
+    assert "Persistent mode" in result.output
 
 
 def test_persistent_flag_defaults_to_true():
@@ -402,6 +424,70 @@ def test_remap_internal_paths(tmp_path):
     assert norm(remapped[0]).endswith("/internal/yara")
     assert norm(remapped[1]).endswith("/internal/joomla")
     assert remapped[2] == "rules/external/yara"
+
+
+def test_persistent_mode_adds_sigma_dirs_to_logs(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    import vindex.cli as cli
+    from vindex.config import VindexSettings
+    from vindex.persistent import mark_installed
+
+    root = tmp_path / "vindex"
+    settings = VindexSettings.model_validate(
+        {
+            "update": {
+                "persistent_dir": str(root),
+                "feeds": [],
+                "standard_sources": False,
+            },
+            "scan": {"modules": ["logs"]},
+            "logs": {
+                "paths": [str(tmp_path)],
+                "sigma_dirs": [
+                    "rules/external/sigma",
+                    "rules/external/extra/sigma",
+                    "rules/internal/web-logs",
+                ],
+            },
+        }
+    )
+    mark_installed(root)
+    sigma = root / "rules" / "sigma"
+    sigma.mkdir(parents=True)
+    (sigma / "base.yml").write_text("title: base\n", encoding="utf-8")
+    extra_sigma = root / "rules" / "extra" / "sigma"
+    extra_sigma.mkdir(parents=True)
+    (extra_sigma / "extra.yml").write_text("title: extra\n", encoding="utf-8")
+    internal_web = root / "internal" / "web-logs"
+    internal_web.mkdir(parents=True)
+    (internal_web / "web.yml").write_text("title: web\n", encoding="utf-8")
+    hayabusa = root / "rules" / "hayabusa" / "sigma" / "builtin"
+    hayabusa.mkdir(parents=True)
+    (hayabusa / "evtx.yml").write_text("title: evtx\n", encoding="utf-8")
+
+    captured: dict = {}
+
+    class _FakeScanner:
+        def __init__(self, settings, **_kwargs):
+            captured["settings"] = settings
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(cli, "load_config", lambda _config: settings.model_copy(deep=True))
+    monkeypatch.setattr(cli, "Scanner", _FakeScanner)
+    monkeypatch.setattr(cli, "_interactive_terminal", lambda: False)
+    result = CliRunner().invoke(
+        cli.app,
+        ["scan", "--persistent", "--dry-run", "--logs", str(tmp_path)],
+    )
+    assert result.exit_code == 0, result.output
+    dirs = captured["settings"].logs.sigma_dirs
+    assert str(sigma) in dirs
+    assert str(extra_sigma) in dirs
+    assert str(internal_web) in dirs
+    assert str(root / "rules" / "hayabusa") in captured["settings"].evtx.hayabusa_dirs
 
 
 def test_update_persistent_flag_defaults_to_true():

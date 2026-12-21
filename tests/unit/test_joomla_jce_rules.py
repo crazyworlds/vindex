@@ -39,7 +39,7 @@ def test_php_upload_profile_is_critical():
         '{"imgmanager":{"dir":"images","extensions":"jpg,php,phtml",'
         '"upload":"1","upload_validate":"0","upload_check_mime":"0"}}'
     )
-    match = rule(_row(9, "jce_1780943715", params))
+    match = rule(_row(9, "jce_1700000000", params))
     assert isinstance(match, RuleMatch)
     assert match.severity == "CRITICAL"
     assert match.row_pk == 9
@@ -77,7 +77,7 @@ def test_sigma_rule_flags_generated_names_only():
 
     rows = [
         {"id": 1, "name": "Default"},
-        {"id": 2, "name": "jce_1780943715"},
+        {"id": 2, "name": "jce_1700000000"},
         {"id": 3, "name": "default_btsm"},
         {"id": 4, "name": "exploit"},
         {"id": 5, "name": "Blogger"},

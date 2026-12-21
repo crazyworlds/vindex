@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "vindex-dfir"
 # This is the sole version source; setuptools reads it for package metadata.
 dynamic = ["version"]
-description = "Database scanner with Sigma, YARA, and IOC support for incident response"
+description = "DFIR scanner with Sigma, YARA, and IOC support for incident response"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"
@@ -45,6 +45,7 @@ dependencies = [
     "pysigma>=0.11",         # Sigma -> SQL translation
     "stix2>=3.0.2",          # STIX2 IOC bundles (3.1 does not exist yet)
     "pyahocorasick>=2.1",    # faster IOC substring matching
+    "python-evtx>=0.8",      # Windows Event Log (.evtx) parsing
 ]
 
 [project.optional-dependencies]

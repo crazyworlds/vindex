@@ -106,6 +106,20 @@ def test_hit_shim_exposes_yara_python_attributes(tmp_path):
     assert compiled.source_for(hits[0]) == str(path)
 
 
+def test_hit_shim_lists_only_matched_patterns(tmp_path):
+    path = _write(
+        tmp_path,
+        "rule.yar",
+        'rule t { strings: $a = "alpha" $b = "beta" $c = "gamma" condition: any of them }',
+    )
+    compiled = YaraXEngine().compile(path)
+
+    hits = compiled.match(b"alpha only")
+    assert len(hits) == 1
+    assert hits[0].rule == "t"
+    assert hits[0].strings == ["$a"]
+
+
 def test_zero_timeout_means_no_timeout(tmp_path):
     path = _write(tmp_path, "rule.yar", 'rule t { strings: $a = "x" condition: $a }')
     compiled = YaraXEngine().compile(path)
