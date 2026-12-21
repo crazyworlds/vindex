@@ -182,6 +182,8 @@ output:
     - type: html
       path: "results/scan.html"
       max_findings: 2000       # cap rendered findings (most severe); 0 = all
+    - type: sqlite             # unified output + checkpoint DB
+      path: "results/vindex_output.sqlite"
     - type: table              # SQLite only; needs a database connection
       database_uri: "sqlite:///results.db"
       table: "scan_results"
@@ -189,8 +191,8 @@ output:
 
 | Field | Applies to | Meaning |
 |-------|------------|---------|
-| `type` | all | `jsonl` \| `csv` \| `sarif` \| `console` \| `table` \| `html` |
-| `path` | jsonl, csv, sarif, html | Output file path (created with parent directories) |
+| `type` | all | `jsonl` \| `csv` \| `sarif` \| `console` \| `table` \| `html` \| `sqlite` |
+| `path` | jsonl, csv, sarif, html, sqlite | Output file path (created with parent directories) |
 | `level` | console | Console verbosity |
 | `max_findings` | html | Cap rendered findings (most severe kept); `0` = unlimited (default 2000) |
 | `database_uri` | table | SQLite target database for results |
@@ -200,6 +202,16 @@ The `table` handler writes `id`, `scan_id`, `rule_id`, `rule_type`,
 `rule_name`, `severity`, `tags`, `matched_data`, `row_pk`, `table_name`,
 `timestamp` and `source` columns, and uses its own connection so it never
 shares the worker pool's connection.
+
+The `sqlite` handler writes findings, IOCs, timeline events and checkpoints to
+a single shared SQLite database partitioned by `scan_id` (WAL mode). `vindex
+report`, `vindex ai` and `vindex scans` read from this database. Each scan row
+records `engine_version` and `rules_version`; the latter is a content
+fingerprint of the active rule files and IOC corpus. Per-file results are also
+cached in `file_scans` keyed by file path, SHA-256, executable version and
+rules version, so a later scan with unchanged content and rules reuses the
+previous findings instead of rescanning the file (cached matches carry
+`meta.reused_from_scan`).
 
 ## Modules
 

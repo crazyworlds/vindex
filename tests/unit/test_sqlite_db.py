@@ -293,6 +293,121 @@ def test_delete_scan_cascade(tmp_path):
 def test_user_version(tmp_path):
     db = _make_db(tmp_path)
     try:
-        assert db.user_version == 1
+        assert db.user_version == 2
+    finally:
+        db.close()
+
+
+def test_scan_engine_and_rules_version(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan(
+            "s1",
+            "/tmp/target",
+            "files",
+            engine_version="1.2.3",
+            rules_version="rules-abc",
+        )
+        scan = db.get_scan("s1")
+        assert scan is not None
+        assert scan["engine_version"] == "1.2.3"
+        assert scan["rules_version"] == "rules-abc"
+        listed = db.list_scans()
+        assert listed[0]["engine_version"] == "1.2.3"
+        assert listed[0]["rules_version"] == "rules-abc"
+    finally:
+        db.close()
+
+
+def test_file_scan_cache_lookup_and_reuse(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        db.record_file_scan(
+            "s1", "/tmp/a.bin", "hash-a", "eng-1", "rules-1", findings_count=2
+        )
+
+        # A scan that has not completed cannot be reused.
+        assert db.lookup_file_scan("/tmp/a.bin", "hash-a", "eng-1", "rules-1") is None
+
+        db.finalize_scan("s1", status="completed")
+        hit = db.lookup_file_scan("/tmp/a.bin", "hash-a", "eng-1", "rules-1")
+        assert hit is not None
+        assert hit["scan_id"] == "s1"
+        assert hit["findings_count"] == 2
+
+        # Any part of the key mismatching is a miss.
+        assert db.lookup_file_scan("/tmp/other.bin", "hash-a", "eng-1", "rules-1") is None
+        assert db.lookup_file_scan("/tmp/a.bin", "hash-b", "eng-1", "rules-1") is None
+        assert db.lookup_file_scan("/tmp/a.bin", "hash-a", "eng-2", "rules-1") is None
+        assert db.lookup_file_scan("/tmp/a.bin", "hash-a", "eng-1", "rules-2") is None
+
+        # A later scan points back at the original scan that actually scanned it.
+        db.create_scan("s2", "/tmp/target", "files")
+        db.record_file_scan(
+            "s2",
+            "/tmp/a.bin",
+            "hash-a",
+            "eng-1",
+            "rules-1",
+            reused_from_scan="s1",
+            findings_count=2,
+        )
+        db.finalize_scan("s2", status="completed")
+        hit = db.lookup_file_scan("/tmp/a.bin", "hash-a", "eng-1", "rules-1")
+        assert hit is not None
+        assert hit["scan_id"] == "s1"
+
+        rows = db.get_file_scans_by_scan("s2")
+        assert len(rows) == 1
+        assert rows[0]["reused_from_scan"] == "s1"
+
+        # Deleting the scan removes its file cache rows too.
+        db.delete_scan("s2")
+        assert db.get_file_scans_by_scan("s2") == []
+    finally:
+        db.close()
+
+
+def test_migration_adds_version_columns(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE scans (
+            id TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            target TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            rule_pack TEXT,
+            config_hash TEXT,
+            total_files INTEGER DEFAULT 0,
+            total_matches INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        PRAGMA user_version = 1;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = SQLiteOutputDB(path)
+    try:
+        assert db.user_version == 2
+        db.create_scan(
+            "s1", "/tmp/target", "files", engine_version="eng", rules_version="rules"
+        )
+        scan = db.get_scan("s1")
+        assert scan is not None
+        assert scan["engine_version"] == "eng"
+        assert scan["rules_version"] == "rules"
+        db.record_file_scan("s1", "/tmp/a", "h", "eng", "rules")
+        db.finalize_scan("s1", status="completed")
+        assert db.lookup_file_scan("/tmp/a", "h", "eng", "rules")["scan_id"] == "s1"
     finally:
         db.close()

@@ -368,6 +368,13 @@ so one large log also parallelizes across workers.
 - `files.yara_fast: true` runs YARA in fast mode (about 1.5–2× faster) at the
   cost of string offsets in findings; `files.yara_timeout` caps pathological
   files.
+- File-level scan results are cached in the unified SQLite output DB
+  (`sqlite` handler). A file is reused without re-running YARA/IOC matching
+  when its path, SHA-256, executable version and `rules_version` (content
+  fingerprint of the active rule files and IOCs) all match a previous
+  completed scan; new findings point at the source scan via
+  `meta.reused_from_scan`. Changing a rule, IOC or relevant scan setting, or
+  upgrading vindex, invalidates the affected cache entries.
 
 
 ## Scan a database
@@ -409,8 +416,10 @@ vindex scans list
 vindex scans clear --scan-id case-001
 ```
 
-Checkpoints live in `~/.cache/vindex/checkpoints.db`. To resume, keep the same
-`scan.scan_id` and set `scan.resume: true` (or pass `--resume`).
+Scans and checkpoints live in the unified SQLite output DB (by default
+`~/.local/vindex/vindex_output.sqlite`, or the path configured on the `sqlite`
+output handler). To resume, keep the same `scan.scan_id` and set
+`scan.resume: true` (or pass `--resume`).
 
 ## Version
 
@@ -436,6 +445,7 @@ vindex scan --config config.yaml \
 | `sarif` | SARIF 2.1.0 log written when the scan finishes |
 | `console` | Rich-formatted matches plus a per-table summary |
 | `table` | Matches inserted into a SQLite `scan_results` table (needs a database) |
+| `sqlite` | Unified output DB (`path`): findings, IOCs, timeline, checkpoints and the per-file scan cache |
 
 Every JSONL line carries `rule_id`, `rule_type` (`YARA`, `SIGMA_SQL`,
 `SIGMA_MEMORY`, `DSL`, `PYTHON`, `IOC`), `rule_name`, `severity`, `tags`,

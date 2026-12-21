@@ -440,7 +440,7 @@ def test_yara_gated_families_are_skipped_on_log_files(tmp_path):
         None,
     )
     try:
-        log = Path("/raid1/VMDK/test/log/httpd/ssl_request_log-20260614")
+        log = Path("/path/to/target/log/httpd/ssl_request_log-20260614")
         data = b"GET /index.html HTTP/1.1" * 10
         # Gated family: skipped on log files.
         gated = scanner._match_yara(log, data, "h")
@@ -513,3 +513,116 @@ def test_domain_ioc_skipped_on_generic_blocklist_files(tmp_path):
     matched = {str(m.meta.get("file")) for m in result.matches}
     assert str(blocklist) not in matched
     assert str(denylist) not in matched
+
+
+def test_file_scanner_reuses_cached_scan_result(tmp_path):
+    import hashlib
+
+    from vindex.output.sqlite_db import SQLiteOutputDB
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target = target_dir / "sample.txt"
+    target.write_text("content", encoding="utf-8")
+    digest = hashlib.sha256(b"content").hexdigest()
+    db = SQLiteOutputDB(tmp_path / "out.sqlite")
+    try:
+        db.create_scan(
+            "s1", str(target_dir), "files", engine_version="v1", rules_version="r1"
+        )
+        db.record_file_scan(
+            "s1", str(target), digest, "v1", "r1", findings_count=1
+        )
+        db.insert_findings(
+            "s1",
+            [
+                {
+                    "rule_id": "ioc:domain",
+                    "rule_type": "IOC",
+                    "rule_name": "ioc_match",
+                    "severity": "HIGH",
+                    "tags": ["ioc"],
+                    "meta": {"file": str(target)},
+                    "matched_data": {"value": "evil.com"},
+                    "row_pk": digest,
+                    "table_name": str(target),
+                    "origin": "files",
+                    "timestamp": "2026-01-01T00:00:00+00:00",
+                }
+            ],
+        )
+        db.finalize_scan("s1", status="completed")
+
+        db.create_scan(
+            "s2", str(target_dir), "files", engine_version="v1", rules_version="r1"
+        )
+        scanner = FileScanner(
+            _settings(target_dir, workers=1),
+            [],
+            None,
+            cache_db=db,
+            scan_id="s2",
+            engine_version="v1",
+            rules_version="r1",
+        )
+
+        def _fail_match_file(*_args, **_kwargs):  # pragma: no cover - must not run
+            raise AssertionError("_match_file must not run on a cache hit")
+
+        scanner._match_file = _fail_match_file
+        try:
+            result = asyncio.run(scanner.scan())
+            assert scanner.stats["cache_hits"] == 1
+        finally:
+            scanner.close()
+
+        assert len(result.matches) == 1
+        match = result.matches[0]
+        assert match.rule_name == "ioc_match"
+        assert match.meta.get("reused_from_scan") == "s1"
+        rows = db.get_file_scans_by_scan("s2")
+        assert len(rows) == 1
+        assert rows[0]["reused_from_scan"] == "s1"
+        assert rows[0]["findings_count"] == 1
+    finally:
+        db.close()
+
+
+def test_file_scanner_cache_miss_records_scan(tmp_path):
+    import hashlib
+
+    from vindex.output.sqlite_db import SQLiteOutputDB
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    target = target_dir / "sample.txt"
+    target.write_text("content", encoding="utf-8")
+    digest = hashlib.sha256(b"content").hexdigest()
+    db = SQLiteOutputDB(tmp_path / "out.sqlite")
+    try:
+        db.create_scan(
+            "s1", str(target_dir), "files", engine_version="v1", rules_version="r1"
+        )
+        scanner = FileScanner(
+            _settings(target_dir, workers=1),
+            [],
+            None,
+            cache_db=db,
+            scan_id="s1",
+            engine_version="v1",
+            rules_version="r1",
+        )
+        try:
+            result = asyncio.run(scanner.scan())
+            assert scanner.stats["cache_misses"] == 1
+        finally:
+            scanner.close()
+
+        assert result.rows_scanned == 1
+        rows = db.get_file_scans_by_scan("s1")
+        assert len(rows) == 1
+        assert rows[0]["path"] == str(target)
+        assert rows[0]["sha256"] == digest
+        assert rows[0]["reused_from_scan"] is None
+    finally:
+        db.close()

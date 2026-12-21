@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from vindex.branding import __version__
 from vindex.checkpoint.manager import CheckpointManager
 from vindex.config import (
     OutputHandlerConfig,
@@ -47,6 +48,7 @@ from vindex.rules.dsl_engine import DslEngine
 from vindex.rules.python_engine import PythonEngine
 from vindex.rules.registry import RuleRegistry, discover_rule_files
 from vindex.rules.sigma_engine import SigmaEngine
+from vindex.rules.version import compute_rules_version
 from vindex.scenarios import ScenarioEngine, ScenarioLoader
 from vindex.utils.mapping import SigmaFieldMapper
 
@@ -251,6 +253,9 @@ class Scanner:
         self.output_handlers: list[AbstractOutputHandler] = []
         self.output_files: list[tuple[str, str]] = []
         self._pseudonymizer: Any = None
+        self._sqlite_output: SQLiteOutputHandler | None = None
+        self.rules_version: str = ""
+        self._rule_files: list[Path] = []
         # Chain of custody and reporting state for this run.
         self.run_stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         self.custody = EvidenceManifest()
@@ -379,6 +384,7 @@ class Scanner:
         self.registry = RuleRegistry()
         config_hash = self._rule_config_hash()
         modules = set(self._modules())
+        rule_files: list[Path] = []
 
         self.sigma_mapper = SigmaFieldMapper(
             overrides=self.settings.sigma_mapping.overrides,
@@ -424,6 +430,7 @@ class Scanner:
             paths = discover_rule_files(dirs, extensions, exclude=exclude)
             if not paths:
                 continue
+            rule_files.extend(paths)
             if engine_name in ("YARA", "YARA_DB") and hasattr(engine, "compile_many"):
                 path_key = tuple(str(p) for p in paths)
                 if path_key in yara_bundles:
@@ -478,9 +485,11 @@ class Scanner:
                 self.registry.register(engine_name, compiled)
 
         if "sql" in modules:
-            for path in discover_rule_files(
+            dsl_paths = discover_rule_files(
                 self.settings.rules.dsl_dirs, (".json", ".yaml", ".yml")
-            ):
+            )
+            rule_files.extend(dsl_paths)
+            for path in dsl_paths:
                 try:
                     self.registry.register(
                         "DSL", self.dsl_engine.compile(path.read_text(encoding="utf-8"))
@@ -488,7 +497,9 @@ class Scanner:
                 except Exception as exc:
                     self._skip_rule(path, exc)
 
-            for path in discover_rule_files(self.settings.rules.python_dirs, (".py",)):
+            python_paths = discover_rule_files(self.settings.rules.python_dirs, (".py",))
+            rule_files.extend(python_paths)
+            for path in python_paths:
                 try:
                     self.registry.register("PYTHON", self.python_engine.compile(str(path)))
                 except Exception as exc:
@@ -500,7 +511,11 @@ class Scanner:
                 mode="memory", internal_networks=internal_networks
             )
             logs_hash = f"{config_hash}:logs"
-            for path in discover_rule_files(self.settings.logs.sigma_dirs, (".yml", ".yaml")):
+            log_rule_paths = discover_rule_files(
+                self.settings.logs.sigma_dirs, (".yml", ".yaml")
+            )
+            rule_files.extend(log_rule_paths)
+            for path in log_rule_paths:
                 compiled = (
                     self._cache.get(str(path), logs_hash) if self._use_cache else None
                 )
@@ -526,6 +541,15 @@ class Scanner:
             self.evtx_sigma_engine = SigmaEngine(
                 mode="memory", internal_networks=internal_networks
             )
+            evtx_sigma_paths = discover_rule_files(
+                [
+                    *self.settings.evtx.hayabusa_dirs,
+                    *self.settings.rules.sigma_dirs,
+                    *self.settings.evtx.extra_sigma_dirs,
+                ],
+                (".yml", ".yaml"),
+            )
+            rule_files.extend(evtx_sigma_paths)
             self.evtx_sigma_rules = compile_evtx_sigma_rules(
                 self.settings,
                 self.evtx_sigma_engine,
@@ -534,6 +558,7 @@ class Scanner:
                 on_error=self._skip_rule,
             )
             yara_paths = evtx_yara_rule_paths(self.settings)
+            rule_files.extend(yara_paths)
             if yara_paths:
                 path_key = tuple(str(path) for path in yara_paths)
                 bundled = yara_bundles.get(path_key)
@@ -568,6 +593,7 @@ class Scanner:
                 f"evtx: {len(self.evtx_sigma_rules)} Sigma rule(s), "
                 f"{len(self.evtx_yara_rules)} YARA set(s){yara_note}"
             )
+        self._rule_files = sorted({path for path in rule_files}, key=str)
 
     async def load_iocs(self) -> None:
         """Load IOCs from every configured source and build the matcher."""
@@ -581,6 +607,22 @@ class Scanner:
             + (f", {len(whitelist)} whitelisted" if whitelist else "")
         )
         self.ioc_matcher = IOCMatcher(iocs, allowlist=whitelist)
+        rules_config = {
+            "rule_config_hash": self._rule_config_hash(),
+            "yara_engine": self.settings.scan.yara_engine,
+            "files": {
+                "hash_matching": self.settings.files.hash_matching,
+                "yara_fast": self.settings.files.yara_fast,
+                "yara_timeout": self.settings.files.yara_timeout,
+                "max_file_size": self.settings.files.max_file_size,
+            },
+        }
+        self.rules_version = compute_rules_version(
+            self._rule_files,
+            config=rules_config,
+            iocs=iocs,
+            allowlist=whitelist,
+        )
 
     async def setup_output(self) -> None:
         """Instantiate the configured output handlers.
@@ -596,6 +638,7 @@ class Scanner:
         """
 
         self.output_handlers = []
+        self._sqlite_output = None
         scan_id = self.checkpoint.scan_id if self.checkpoint else None
 
         handlers = self.settings.output.handlers
@@ -648,8 +691,12 @@ class Scanner:
                     scan_id,
                     target=self._scan_target(),
                     target_type=",".join(self.settings.scan.modules),
+                    engine_version=__version__,
+                    rules_version=self.rules_version,
                 )
                 concrete.append(sqlite_handler)
+                if self._sqlite_output is None:
+                    self._sqlite_output = sqlite_handler
                 # Share the unified output DB with the checkpoint store so both
                 # live in the same SQLite file partitioned by scan_id.
                 if self.checkpoint is not None:
@@ -1373,11 +1420,20 @@ class Scanner:
     async def _scan_files(self) -> list[ScanResult]:
         from vindex.core.file_scanner import ErrorMatch, FileScanner
 
+        cache_kwargs: dict[str, Any] = {}
+        if self._sqlite_output is not None and self.checkpoint is not None:
+            cache_kwargs = {
+                "cache_db": self._sqlite_output.db,
+                "scan_id": self.checkpoint.scan_id,
+                "engine_version": __version__,
+                "rules_version": self.rules_version,
+            }
         scanner = FileScanner(
             self.settings,
             [rule for rule in self.registry.get("YARA")],
             self.ioc_matcher,
             custody=self.custody,
+            **cache_kwargs,
         )
 
         done_files = 0
@@ -1438,10 +1494,12 @@ class Scanner:
         elapsed = time.perf_counter() - started
         stats = scanner.stats
         mb = stats["bytes"] / 1_048_576 if "bytes" in stats else 0.0
+        cache_hits = int(stats.get("cache_hits", 0))
+        cache_note = f", {cache_hits:,} cached" if cache_hits else ""
         self.progress.finish(
             "files",
             f"files: {result.rows_scanned:,} file(s), {mb:,.1f} MB in {elapsed:.1f}s "
-            f"({mb / elapsed if elapsed else 0:.1f} MB/s); "
+            f"({mb / elapsed if elapsed else 0:.1f} MB/s){cache_note}; "
             f"enumerate {stats['enumerate']:.1f}s, read {stats['read']:.1f}s, "
             f"hash {stats['hash']:.1f}s, yara {stats['yara']:.1f}s, "
             f"ioc {stats['ioc']:.1f}s (worker time)",

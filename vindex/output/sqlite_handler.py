@@ -33,13 +33,20 @@ class SQLiteOutputHandler(AbstractOutputHandler):
         scan_id: str,
         target: str = "",
         target_type: str = "",
+        *,
+        engine_version: str = "",
+        rules_version: str = "",
     ) -> None:
         self.db_path = Path(db_path).expanduser()
         self.scan_id = scan_id
         try:
             self.db = SQLiteOutputDB(self.db_path)
             self.db.create_scan(
-                scan_id, target or "", target_type or "mixed"
+                scan_id,
+                target or "",
+                target_type or "mixed",
+                engine_version=engine_version or None,
+                rules_version=rules_version or None,
             )
         except Exception as exc:  # pragma: no cover - infrastructure failure
             raise OutputError(f"Failed to open SQLite output DB: {exc}") from exc

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 from collections.abc import Iterator
 from concurrent.futures import Executor, ThreadPoolExecutor
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -138,9 +139,9 @@ def _is_log_file(path: Path) -> bool:
 def _is_webshell_rule(rule_name: str, source: str) -> bool:
     """True when a YARA rule targets web shells.
 
-    Le regole YARA scaricate raramente portano tag di severità, quindi il default
-    è MEDIUM. Una webshell su disco è un compromesso confermato: la regola è
-    riconosciuta dal nome o dal percorso sorgente, non dal tag.
+    Downloaded YARA rules rarely carry severity tags, so the default is
+    MEDIUM. A webshell on disk is a confirmed compromise: the rule is
+    recognized by name or source path, not by tag.
     """
     lowered = (rule_name + " " + source).lower()
     return "webshell" in lowered
@@ -183,6 +184,10 @@ def _file_chunks(paths: list[Path], size: int) -> Iterator[list[Path]]:
         yield paths[index : index + size]
 
 
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 class FileScanner:
     """Scans files with YARA rules, file hashes, names and IOC indicators."""
 
@@ -192,12 +197,21 @@ class FileScanner:
         yara_rules: list[YaraCompiledRule],
         ioc_matcher: IOCMatcher | None,
         custody: EvidenceManifest | None = None,
+        *,
+        cache_db: Any | None = None,
+        scan_id: str = "",
+        engine_version: str = "",
+        rules_version: str = "",
     ) -> None:
         self.settings = settings
         self.yara_rules = yara_rules
         self.ioc_matcher = ioc_matcher
         self.custody = custody
         self.config = settings.files
+        self._cache_db = cache_db
+        self._scan_id = scan_id
+        self._engine_version = engine_version
+        self._rules_version = rules_version
         self._active_hash_types: set[str] = (
             {
                 ioc.type
@@ -218,6 +232,8 @@ class FileScanner:
             "yara": 0.0,
             "ioc": 0.0,
             "bytes": 0.0,
+            "cache_hits": 0,
+            "cache_misses": 0,
         }
 
     # -- lifecycle ----------------------------------------------------------
@@ -359,6 +375,20 @@ class FileScanner:
             return ErrorMatch(error)
         if data is None:
             return []
+        if self._cache_enabled:
+            sha256 = await self._call(_sha256_hex, data)
+            cached = self._lookup_cached(path, sha256)
+            if cached is not None:
+                return self._reuse_cached(path, sha256, cached)
+            matches, hash_s, yara_s, ioc_s = await self._call(
+                self._match_file, path, data
+            )
+            self.stats["hash"] += hash_s
+            self.stats["yara"] += yara_s
+            self.stats["ioc"] += ioc_s
+            self._record_cached(path, sha256, len(matches), reused_from=None)
+            self.stats["cache_misses"] += 1
+            return matches
         matches, hash_s, yara_s, ioc_s = await self._call(
             self._match_file, path, data
         )
@@ -366,6 +396,107 @@ class FileScanner:
         self.stats["yara"] += yara_s
         self.stats["ioc"] += ioc_s
         return matches
+
+    # -- per-file result cache ---------------------------------------------
+
+    @property
+    def _cache_enabled(self) -> bool:
+        return (
+            self._cache_db is not None
+            and bool(self._scan_id)
+            and bool(self._engine_version)
+            and bool(self._rules_version)
+        )
+
+    def _lookup_cached(self, path: Path, sha256: str) -> dict[str, Any] | None:
+        try:
+            return self._cache_db.lookup_file_scan(
+                str(path), sha256, self._engine_version, self._rules_version
+            )
+        except Exception:  # pragma: no cover - cache is best effort
+            return None
+
+    def _record_cached(
+        self,
+        path: Path,
+        sha256: str,
+        findings_count: int,
+        *,
+        reused_from: str | None,
+    ) -> None:
+        try:
+            self._cache_db.record_file_scan(
+                self._scan_id,
+                str(path),
+                sha256,
+                self._engine_version,
+                self._rules_version,
+                reused_from_scan=reused_from,
+                findings_count=findings_count,
+            )
+        except Exception:  # pragma: no cover - cache is best effort
+            return
+
+    def _reuse_cached(
+        self, path: Path, sha256: str, cached: dict[str, Any]
+    ) -> list[RuleMatch]:
+        origin_scan_id = str(cached.get("scan_id") or "")
+        matches: list[RuleMatch] = []
+        if origin_scan_id:
+            try:
+                rows = self._cache_db.get_file_findings(origin_scan_id, str(path))
+            except Exception:  # pragma: no cover - cache is best effort
+                rows = []
+            matches = [self._match_from_cached(row, origin_scan_id) for row in rows]
+        self._record_cached(
+            path, sha256, len(matches), reused_from=origin_scan_id or None
+        )
+        self.stats["cache_hits"] += 1
+        return matches
+
+    @staticmethod
+    def _match_from_cached(row: dict[str, Any], origin_scan_id: str) -> RuleMatch:
+        def _loads(value: Any, default: Any) -> Any:
+            if isinstance(value, (dict, list)):
+                return value
+            if not value:
+                return default
+            try:
+                return json.loads(value)
+            except (json.JSONDecodeError, TypeError):
+                return default
+
+        tags = _loads(row.get("tags"), [])
+        meta = _loads(row.get("meta"), {})
+        matched = _loads(row.get("matched_data"), {})
+        if not isinstance(tags, list):
+            tags = [tags]
+        if not isinstance(meta, dict):
+            meta = {}
+        if not isinstance(matched, dict):
+            matched = {}
+        meta = dict(meta)
+        meta["reused_from_scan"] = origin_scan_id
+        stamp = row.get("timestamp")
+        try:
+            when = datetime.fromisoformat(stamp) if stamp else datetime.now(UTC)
+        except (TypeError, ValueError):
+            when = datetime.now(UTC)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return RuleMatch(
+            rule_id=str(row.get("rule_id") or ""),
+            rule_type=str(row.get("rule_type") or ""),
+            rule_name=str(row.get("rule_name") or ""),
+            severity=str(row.get("severity") or "INFO"),
+            tags=[str(tag) for tag in tags],
+            meta=meta,
+            matched_data=matched,
+            row_pk=row.get("row_pk"),
+            table=str(row.get("table_name") or ""),
+            origin=str(row.get("origin") or "files"),
+            timestamp=when,
+        )
 
     def _match_file(
         self, path: Path, data: bytes
@@ -456,9 +587,9 @@ class FileScanner:
                     (tag.upper() for tag in tags if tag.upper() in _SEVERITIES),
                     "MEDIUM",
                 )
-                # I tag YARA scaricati raramente portano una severità: il default è MEDIUM.
-                # Una webshell su disco è un compromesso confermato: la severità va alzata
-                # a CRITICAL indipendentemente dal tag della regola esterna.
+                # Downloaded YARA tags rarely carry a severity: the default is MEDIUM.
+                # A webshell on disk is a confirmed compromise: raise severity to
+                # CRITICAL regardless of the external rule tag.
                 if severity in ("INFO", "LOW", "MEDIUM") and _is_webshell_rule(
                     rule_name, source
                 ):
@@ -597,10 +728,10 @@ def _ioc_type_from_rule_id(rule_id: str) -> str | None:
 def _is_cidr_ioc_on_config_file(path: Path, match: RuleMatch) -> bool:
     """True quando un match IOC tipo CIDR colpisce un file di configurazione.
 
-    I file ``.json``/``.php`` (composer metadata, language pack, configurazione
-    CMS) contengono stringhe di versione (es. ``"1.19.0"``) che un netblock
-    CIDR come ``1.19.0.0/16`` può leggere come indirizzo di rete. Questi file
-    non hanno contesto di rete: il match è un falso positivo.
+    I files ``.json``/``.php`` (composer metadata, language pack, CMS
+    configuration) contain version strings (e.g. ``"1.19.0"``) that a netblock
+    CIDR like ``1.19.0.0/16`` can read as a network address. These files have
+    no network context: the match is a false positive.
     """
     if path.suffix.lower() not in (".json", ".php"):
         return False

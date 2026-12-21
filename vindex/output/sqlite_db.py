@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-USER_VERSION = 1
+USER_VERSION = 2
 
 _SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS scans (
     status TEXT NOT NULL DEFAULT 'running',
     rule_pack TEXT,
     config_hash TEXT,
+    engine_version TEXT,
+    rules_version TEXT,
     total_files INTEGER DEFAULT 0,
     total_matches INTEGER DEFAULT 0,
     error_message TEXT,
@@ -112,6 +114,23 @@ CREATE TABLE IF NOT EXISTS scan_artifacts (
     created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS file_scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    engine_version TEXT NOT NULL,
+    rules_version TEXT NOT NULL,
+    reused_from_scan TEXT,
+    findings_count INTEGER DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(scan_id, path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_file_scans_lookup
+    ON file_scans(path, sha256, engine_version, rules_version);
+CREATE INDEX IF NOT EXISTS idx_file_scans_scan ON file_scans(scan_id);
+CREATE INDEX IF NOT EXISTS idx_file_scans_sha ON file_scans(sha256);
 CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS idx_findings_rule ON findings(rule_id);
 CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
@@ -139,12 +158,26 @@ class SQLiteOutputDB:
     def _init_schema(self) -> None:
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        self._migrate()
         try:
             current = self._conn.execute("PRAGMA user_version").fetchone()[0]
         except sqlite3.DatabaseError:
             current = 0
         if current < USER_VERSION:
             self._conn.execute(f"PRAGMA user_version = {USER_VERSION}")
+            self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Bring older databases up to the current schema in place."""
+        columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(scans)").fetchall()
+        }
+        added = False
+        for name in ("engine_version", "rules_version"):
+            if name not in columns:
+                self._conn.execute(f"ALTER TABLE scans ADD COLUMN {name} TEXT")
+                added = True
+        if added:
             self._conn.commit()
 
     @property
@@ -160,16 +193,29 @@ class SQLiteOutputDB:
         target_type: str,
         rule_pack: str | None = None,
         config_hash: str | None = None,
+        *,
+        engine_version: str | None = None,
+        rules_version: str | None = None,
     ) -> None:
         """Insert a new scan row in ``running`` state."""
         now = datetime.now(UTC).isoformat()
         self._conn.execute(
             """
             INSERT INTO scans
-                (id, started_at, target, target_type, status, rule_pack, config_hash)
-            VALUES (?, ?, ?, ?, 'running', ?, ?)
+                (id, started_at, target, target_type, status, rule_pack,
+                 config_hash, engine_version, rules_version)
+            VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)
             """,
-            (scan_id, now, target, target_type, rule_pack, config_hash),
+            (
+                scan_id,
+                now,
+                target,
+                target_type,
+                rule_pack,
+                config_hash,
+                engine_version,
+                rules_version,
+            ),
         )
         self._conn.commit()
 
@@ -199,8 +245,8 @@ class SQLiteOutputDB:
         rows = self._conn.execute(
             """
             SELECT id, started_at, finished_at, target, target_type, status,
-                   rule_pack, config_hash, total_files, total_matches,
-                   error_message, created_at
+                   rule_pack, config_hash, engine_version, rules_version,
+                   total_files, total_matches, error_message, created_at
             FROM scans
             ORDER BY started_at DESC
             """
@@ -212,8 +258,8 @@ class SQLiteOutputDB:
         row = self._conn.execute(
             """
             SELECT id, started_at, finished_at, target, target_type, status,
-                   rule_pack, config_hash, total_files, total_matches,
-                   error_message, created_at
+                   rule_pack, config_hash, engine_version, rules_version,
+                   total_files, total_matches, error_message, created_at
             FROM scans
             WHERE id = ?
             """,
@@ -244,6 +290,9 @@ class SQLiteOutputDB:
             )
             self._conn.execute(
                 "DELETE FROM scan_artifacts WHERE scan_id = ?", (scan_id,)
+            )
+            self._conn.execute(
+                "DELETE FROM file_scans WHERE scan_id = ?", (scan_id,)
             )
             self._conn.commit()
         return removed
@@ -345,6 +394,99 @@ class SQLiteOutputDB:
                 for r in rule_rows
             ],
         }
+
+    # -- file scan cache --------------------------------------------------
+
+    def record_file_scan(
+        self,
+        scan_id: str,
+        path: str,
+        sha256: str,
+        engine_version: str,
+        rules_version: str,
+        *,
+        reused_from_scan: str | None = None,
+        findings_count: int = 0,
+    ) -> None:
+        """Record the per-file scan result for a scan (or a cache reuse)."""
+        self._conn.execute(
+            """
+            INSERT INTO file_scans
+                (scan_id, path, sha256, engine_version, rules_version,
+                 reused_from_scan, findings_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scan_id, path) DO UPDATE SET
+                sha256 = excluded.sha256,
+                engine_version = excluded.engine_version,
+                rules_version = excluded.rules_version,
+                reused_from_scan = excluded.reused_from_scan,
+                findings_count = excluded.findings_count
+            """,
+            (
+                scan_id,
+                path,
+                sha256,
+                engine_version,
+                rules_version,
+                reused_from_scan,
+                findings_count,
+            ),
+        )
+        self._conn.commit()
+
+    def lookup_file_scan(
+        self, path: str, sha256: str, engine_version: str, rules_version: str
+    ) -> dict[str, Any] | None:
+        """Find a previous per-file scan with the same content and versions.
+
+        Prefers a row from a scan that actually scanned the file
+        (``reused_from_scan IS NULL``) over a row that itself reused it.
+        """
+        row = self._conn.execute(
+            """
+            SELECT fs.id, fs.scan_id, fs.path, fs.sha256, fs.engine_version,
+                   fs.rules_version, fs.reused_from_scan, fs.findings_count,
+                   fs.created_at
+            FROM file_scans AS fs
+            JOIN scans AS s ON s.id = fs.scan_id
+            WHERE fs.path = ? AND fs.sha256 = ?
+              AND fs.engine_version = ? AND fs.rules_version = ?
+              AND s.status = 'completed'
+            ORDER BY (fs.reused_from_scan IS NOT NULL), fs.id ASC
+            LIMIT 1
+            """,
+            (path, sha256, engine_version, rules_version),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_file_findings(self, scan_id: str, path: str) -> list[dict[str, Any]]:
+        """Return the file-origin findings for ``path`` recorded in ``scan_id``."""
+        rows = self._conn.execute(
+            """
+            SELECT id, scan_id, rule_id, rule_type, rule_name, severity, tags,
+                   meta, matched_data, row_pk, table_name, origin, timestamp,
+                   source_file, created_at
+            FROM findings
+            WHERE scan_id = ? AND table_name = ? AND origin = 'files'
+            ORDER BY id
+            """,
+            (scan_id, path),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_file_scans_by_scan(self, scan_id: str) -> list[dict[str, Any]]:
+        """Return all per-file scan cache rows for a scan."""
+        rows = self._conn.execute(
+            """
+            SELECT id, scan_id, path, sha256, engine_version, rules_version,
+                   reused_from_scan, findings_count, created_at
+            FROM file_scans
+            WHERE scan_id = ?
+            ORDER BY path
+            """,
+            (scan_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # -- iocs -------------------------------------------------------------
 
