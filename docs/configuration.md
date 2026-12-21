@@ -222,7 +222,10 @@ previous findings instead of rescanning the file (cached matches carry
 `meta.reused_from_scan`). The database schema version is stored in
 `PRAGMA user_version` and in the `schema_migrations` admin table
 (`version`, `description`, `app_version`, `applied_at`), so each migration can
-see exactly which schema version it is starting from.
+see exactly which schema version it is starting from. The version is verified
+every time the database is opened: older schemas are migrated step by step
+before any read/write and verified afterwards, while a database created by a
+newer vindex version is rejected instead of being modified.
 
 ## Modules
 

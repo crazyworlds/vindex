@@ -380,7 +380,9 @@ so one large log also parallelizes across workers.
   SQL table scans are not file-cached (they use checkpoints for resume). EVTX
   caching is skipped when a timeline/reconciliation pass needs the record
   stream. Changing a rule, IOC, relevant scan setting or engine code
-  invalidates the affected cache entries.
+  invalidates the affected cache entries. The unified DB schema version is
+  verified on open and pending schema migrations are applied automatically
+  before the scan starts.
 
 
 ## Scan a database

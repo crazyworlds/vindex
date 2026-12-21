@@ -504,6 +504,125 @@ def test_migration_rebuilds_v2_file_scans(tmp_path):
         db.close()
 
 
+def test_migration_from_v3_adds_app_version_and_records_v4(tmp_path):
+    import sqlite3
+
+    from vindex.branding import __version__
+
+    path = tmp_path / "v3.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE scans (
+            id TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            target TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            rule_pack TEXT,
+            config_hash TEXT,
+            engine_version TEXT,
+            rules_version TEXT,
+            total_files INTEGER DEFAULT 0,
+            total_matches INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE file_scans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scan_id TEXT NOT NULL,
+            module TEXT NOT NULL DEFAULT 'files',
+            path TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            engine_version TEXT NOT NULL,
+            rules_version TEXT NOT NULL,
+            reused_from_scan TEXT,
+            findings_count INTEGER DEFAULT 0,
+            rows_scanned INTEGER DEFAULT 0,
+            matches_blob BLOB,
+            created_at TEXT DEFAULT (datetime('now')),
+            UNIQUE(scan_id, module, path)
+        );
+        INSERT INTO scans (id, started_at, target, target_type, status)
+            VALUES ('s1', '2026-01-01T00:00:00+00:00', '/t', 'files', 'completed');
+        INSERT INTO file_scans
+            (scan_id, module, path, sha256, engine_version, rules_version)
+            VALUES ('s1', 'files', '/tmp/a', 'h', 'eng', 'rules');
+        PRAGMA user_version = 3;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = SQLiteOutputDB(path)
+    try:
+        assert db.schema_version == 4
+        assert db.get_file_scan("s1", "files", "/tmp/a") is not None
+        migrations = db.list_schema_migrations()
+        assert [row["version"] for row in migrations] == [1, 2, 3, 4]
+        assert migrations[3]["app_version"] == __version__
+        assert db.create_scan("s2", "/t", "files", app_version=__version__) is None
+        assert db.get_scan("s2")["app_version"] == __version__
+    finally:
+        db.close()
+
+
+def test_schema_version_newer_than_supported_is_rejected(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from vindex.exceptions import SchemaVersionError
+    from vindex.output.sqlite_db import USER_VERSION
+
+    path = tmp_path / "future.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(f"PRAGMA user_version = {USER_VERSION + 1}")
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(SchemaVersionError, match="newer than supported"):
+        SQLiteOutputDB(path)
+
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == USER_VERSION + 1
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"
+            ).fetchone()[0]
+            == 0
+        )
+    finally:
+        conn.close()
+
+
+def test_ensure_schema_repairs_pragma_from_admin_version(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "out.sqlite"
+    db = SQLiteOutputDB(path)
+    try:
+        assert db.ensure_schema() == 4
+        assert db.schema_upgraded_from is None
+    finally:
+        db.close()
+
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA user_version = 0")
+    conn.commit()
+    conn.close()
+
+    db = SQLiteOutputDB(path)
+    try:
+        assert db.schema_version == 4
+        assert db.schema_upgraded_from is None
+        assert [row["version"] for row in db.list_schema_migrations()] == [1, 2, 3, 4]
+    finally:
+        db.close()
+
+
 def test_file_scan_cache_is_per_module_with_payload(tmp_path):
     db = _make_db(tmp_path)
     try:

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from vindex.branding import __version__ as APP_VERSION
+from vindex.exceptions import SchemaVersionError
 
 USER_VERSION = 4
 
@@ -34,6 +35,22 @@ _SCHEMA_MIGRATIONS: tuple[tuple[int, str], ...] = (
     (3, "multi-module file scan payload and pseudo mappings"),
     (4, "schema migration tracking and scan app version"),
 )
+
+_REQUIRED_TABLES = (
+    "scans",
+    "findings",
+    "iocs",
+    "timeline_events",
+    "checkpoints",
+    "scan_artifacts",
+    "file_scans",
+    "pseudo_mappings",
+    "schema_migrations",
+)
+_REQUIRED_COLUMNS = {
+    "scans": {"engine_version", "rules_version", "app_version"},
+    "file_scans": {"module", "rows_scanned", "matches_blob"},
+}
 
 _FILE_SCANS_TABLE = """
 CREATE TABLE IF NOT EXISTS file_scans (
@@ -206,23 +223,96 @@ class SQLiteOutputDB:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA foreign_keys=ON")
-        self._init_schema()
+        self.schema_upgraded_from: int | None = None
+        self.ensure_schema()
 
-    def _init_schema(self) -> None:
-        previous = self._current_user_version()
-        self._migrate_existing()
+    def ensure_schema(self) -> int:
+        """Verify the schema version and apply pending migrations if needed.
+
+        The current version is read from both ``PRAGMA user_version`` and the
+        ``schema_migrations`` admin table (the highest value wins, with legacy
+        schema inference as fallback). Older schemas are migrated step by step
+        and every applied version is recorded. A database written by a newer
+        vindex version is rejected before any modification. Returns the schema
+        version found before verification/upgrade.
+        """
+
+        previous = self._detect_schema_version()
+        self.schema_upgraded_from = None
+        if previous > USER_VERSION:
+            raise SchemaVersionError(
+                f"Database schema version {previous} is newer than supported "
+                f"version {USER_VERSION}; upgrade vindex before opening this database"
+            )
+        if previous < USER_VERSION:
+            for version in range(previous + 1, USER_VERSION + 1):
+                if version == 1:
+                    # Version 1 is the base schema, created below by _SCHEMA.
+                    pass
+                elif version == 2:
+                    self._upgrade_to_v2()
+                elif version == 3:
+                    self._upgrade_to_v3()
+                elif version == 4:
+                    self._upgrade_to_v4()
+                else:  # pragma: no cover - every new USER_VERSION needs a step
+                    raise SchemaVersionError(
+                        f"No migration registered for schema version {version}"
+                    )
+            self.schema_upgraded_from = previous
+        # Idempotently create any missing table/index and ensure the admin
+        # table exists before recording the migration history.
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
-        if previous < USER_VERSION:
-            self._conn.execute(f"PRAGMA user_version = {USER_VERSION}")
+        self._conn.execute(f"PRAGMA user_version = {USER_VERSION}")
         self._record_schema_migrations(previous)
         self._conn.commit()
+        self._verify_schema()
+        return previous
 
     def _current_user_version(self) -> int:
         try:
             return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
         except sqlite3.DatabaseError:
             return 0
+
+    def _table_exists(self, table: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        return row is not None
+
+    def _detect_schema_version(self) -> int:
+        pragma = self._current_user_version()
+        admin = 0
+        if self._table_exists("schema_migrations"):
+            try:
+                row = self._conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+                ).fetchone()
+                admin = int(row[0] or 0)
+            except sqlite3.DatabaseError:
+                admin = 0
+        version = max(pragma, admin)
+        if version == 0:
+            version = self._infer_legacy_version()
+        return version
+
+    def _infer_legacy_version(self) -> int:
+        """Best-effort version detection for databases without version metadata."""
+
+        scan_columns = self._table_columns("scans")
+        if not scan_columns:
+            return 0
+        if not {"engine_version", "rules_version"} <= scan_columns:
+            return 1
+        file_columns = self._table_columns("file_scans")
+        if file_columns and "module" not in file_columns:
+            return 2
+        if "app_version" not in scan_columns or not self._table_exists("schema_migrations"):
+            return 3
+        return 4
 
     def _record_schema_migrations(self, previous_version: int) -> None:
         """Ensure the admin table lists every schema version up to USER_VERSION."""
@@ -254,40 +344,78 @@ class SQLiteOutputDB:
             return set()
         return {row[1] for row in rows}
 
-    def _migrate_existing(self) -> None:
-        """Bring tables created by older schema versions up to date."""
+    def _upgrade_to_v2(self) -> None:
         scan_columns = self._table_columns("scans")
-        if scan_columns:
-            added = False
-            for name in ("engine_version", "rules_version", "app_version"):
-                if name not in scan_columns:
-                    self._conn.execute(f"ALTER TABLE scans ADD COLUMN {name} TEXT")
-                    added = True
-            if added:
-                self._conn.commit()
-
-        file_columns = self._table_columns("file_scans")
-        if file_columns and "module" not in file_columns:
-            self._conn.execute("DROP TABLE IF EXISTS file_scans_new")
-            new_table = _FILE_SCANS_TABLE.replace(
-                "IF NOT EXISTS file_scans (", "IF NOT EXISTS file_scans_new ("
-            )
-            self._conn.execute(new_table)
-            self._conn.execute(
-                """
-                INSERT INTO file_scans_new
-                    (id, scan_id, module, path, sha256, engine_version,
-                     rules_version, reused_from_scan, findings_count,
-                     rows_scanned, matches_blob, created_at)
-                SELECT id, scan_id, 'files', path, sha256, engine_version,
-                       rules_version, reused_from_scan, findings_count,
-                       0, NULL, created_at
-                FROM file_scans
-                """
-            )
-            self._conn.execute("DROP TABLE file_scans")
-            self._conn.execute("ALTER TABLE file_scans_new RENAME TO file_scans")
+        if not scan_columns:
+            return
+        added = False
+        for name in ("engine_version", "rules_version"):
+            if name not in scan_columns:
+                self._conn.execute(f"ALTER TABLE scans ADD COLUMN {name} TEXT")
+                added = True
+        if added:
             self._conn.commit()
+
+    def _upgrade_to_v3(self) -> None:
+        file_columns = self._table_columns("file_scans")
+        if not file_columns or "module" in file_columns:
+            return
+        self._conn.execute("DROP TABLE IF EXISTS file_scans_new")
+        new_table = _FILE_SCANS_TABLE.replace(
+            "IF NOT EXISTS file_scans (", "IF NOT EXISTS file_scans_new ("
+        )
+        self._conn.execute(new_table)
+        self._conn.execute(
+            """
+            INSERT INTO file_scans_new
+                (id, scan_id, module, path, sha256, engine_version,
+                 rules_version, reused_from_scan, findings_count,
+                 rows_scanned, matches_blob, created_at)
+            SELECT id, scan_id, 'files', path, sha256, engine_version,
+                   rules_version, reused_from_scan, findings_count,
+                   0, NULL, created_at
+            FROM file_scans
+            """
+        )
+        self._conn.execute("DROP TABLE file_scans")
+        self._conn.execute("ALTER TABLE file_scans_new RENAME TO file_scans")
+        self._conn.commit()
+
+    def _upgrade_to_v4(self) -> None:
+        scan_columns = self._table_columns("scans")
+        if scan_columns and "app_version" not in scan_columns:
+            self._conn.execute("ALTER TABLE scans ADD COLUMN app_version TEXT")
+            self._conn.commit()
+
+    def _verify_schema(self) -> None:
+        missing_tables = [
+            table for table in _REQUIRED_TABLES if not self._table_exists(table)
+        ]
+        if missing_tables:
+            raise SchemaVersionError(
+                "Database schema verification failed: missing table(s): "
+                + ", ".join(missing_tables)
+            )
+        for table, required in _REQUIRED_COLUMNS.items():
+            missing = sorted(required - self._table_columns(table))
+            if missing:
+                raise SchemaVersionError(
+                    f"Database schema verification failed: table {table} "
+                    f"is missing column(s): {', '.join(missing)}"
+                )
+        pragma = self._current_user_version()
+        if pragma != USER_VERSION:
+            raise SchemaVersionError(
+                f"Database schema verification failed: PRAGMA user_version={pragma}, "
+                f"expected {USER_VERSION}"
+            )
+        migrations = self.list_schema_migrations()
+        admin_version = max((row["version"] for row in migrations), default=0)
+        if admin_version != USER_VERSION:
+            raise SchemaVersionError(
+                "Database schema verification failed: schema_migrations is at "
+                f"version {admin_version}, expected {USER_VERSION}"
+            )
 
     @property
     def user_version(self) -> int:

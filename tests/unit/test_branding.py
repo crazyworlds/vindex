@@ -65,7 +65,7 @@ def test_dev_version_is_displayed_as_is():
     from vindex import display_version as package_display_version
     from vindex.branding import __version__, display_version
 
-    assert __version__ == "0.2.0.dev002"  # Canonical PEP 440 version
-    assert display_version() == "0.2.0.dev002"  # Human-facing SemVer style
+    assert __version__ == "0.2.0.dev003"  # Canonical PEP 440 version
+    assert display_version() == "0.2.0.dev003"  # Human-facing SemVer style
     assert package_version == __version__
     assert package_display_version() == display_version()
