@@ -466,7 +466,7 @@ class OutputHandlerConfig(BaseModel):
     database_uri: str | None = None
     table: str | None = None
     # HTML only: cap rendered findings (sorted by severity). 0 = unlimited.
-    # Default (None) uses the handler default (5000). Full data stays in the
+    # Default (None) uses the handler default (2000). Full data stays in the
     # JSONL/SARIF handlers.
     max_findings: int | None = None
 

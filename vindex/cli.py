@@ -657,10 +657,10 @@ def scan(
         bool,
         typer.Option(
             "--persistent/--no-persistent",
-            help="Usa configurazione globale in ~/.config/vindex e definizioni "
-            "(regole/IOC) in ~/.local/vindex. Se mancano o sono obsolete, al "
-            "primo avvio chiede di scaricarle (installazione completa e "
-            "persistente). Attivo per default; passa --no-persistent per disabilitare.",
+            help="Use the global configuration in ~/.config/vindex and the "
+            "definitions (rules/IOC) in ~/.local/vindex. When they are missing or "
+            "stale, the first run asks whether to download them (full persistent "
+            "install). Enabled by default; pass --no-persistent to disable.",
             rich_help_panel="Generale",
         ),
     ] = True,
@@ -1029,11 +1029,11 @@ def scan(
         settings = load_config(config)
         # Persistent mode: global config in ~/.config/vindex and definitions
         # (rules/IOC) in ~/.local/vindex. Enabled by default.
-        # I persistent dirs vengono aggiunti in testa ai path locali esistenti
-        # (rules/external/...) senza mai sovrascriverli. Se le definizioni
-        # mancano o sono obsolete, su terminale interattivo viene chiesto di
-        # scaricarle prima della scansione; altrimenti si prosegue con un
-        # avviso e i percorsi locali.
+        # The persistent dirs are prepended to the existing local paths
+        # (rules/external/...) without ever overriding them. If the definitions
+        # are missing or stale, an interactive terminal is asked whether to
+        # download them before the scan; otherwise the scan continues with a
+        # warning and the local paths.
         if persistent:
             root = persistent_root(settings)
             status = component_status(settings)
@@ -1891,7 +1891,7 @@ def _perform_update(
             f"{settings.update.ioc_dir}"
         )
 
-    # Riepilogo regole interne bundle nel pacchetto (non scaricate, già presenti).
+    # Summary of the internal rule bundle shipped in the package (not downloaded, already present).
     try:
         yara_count = sum(
             1

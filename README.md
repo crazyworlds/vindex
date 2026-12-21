@@ -31,6 +31,8 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 - [IOC feeds and matching](#ioc-feeds)
 - [Updating rules from upstream](#updating-rules-from-upstream)
 - [Resume and checkpoints](#resume-and-checkpoints)
+- [Chain of custody and timelines](#chain-of-custody-and-timelines)
+- [Reports, scans and cleanup](#reports-scans-and-cleanup)
 - [Configuration](#configuration)
 - [Output formats](#output-formats)
 - [Environment variables](#environment-variables)
@@ -57,7 +59,8 @@ feeds (IOC), without wiping or "condemning" the evidence first.
 | Correlation | Read-only SQL scenarios join tables (recent WordPress/Joomla/Magento/PrestaShop/Moodle/Drupal admins), with custom inline or YAML hunts |
 | Scale | Per-table workers (one connection each), configurable batching, streamed rows and Sigma SQL push-down |
 | Resilience | SQLite checkpoints, `--resume` to continue an interrupted scan |
-| Output | JSONL, CSV, SARIF 2.1.0, HTML report, console and results-table writers, combinable |
+| Forensics | Chain-of-custody manifest + run record per scan, Timesketch / plaso timeline export, quarantine/eradication via `vindex clean` |
+| Output | JSONL, CSV, SARIF 2.1.0, HTML report, console and results-table writers, combinable; `vindex report` regenerates them from the output DB |
 | Safety | Parameterised DB access, restricted Python namespace, blob-size limits |
 
 ---
@@ -276,11 +279,11 @@ config file as shown above.
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update` | Update base rules, extra sources and IOC feeds (`--only base\|sources\|feeds\|emergency\|all`) |
 | `vindex scenarios` | List correlation scenarios (`--check` validates their SQL) |
-| `vindex scans list` / `show` / `rm` / `diff` | Inspect or manage scans recorded in the unified output DB |
+| `vindex scans list` / `show` / `rm` / `diff` | Inspect or manage scans recorded in the unified output DB (`--db-path`, `--scan-id`, `--format`) |
 | `vindex checkpoint list` / `rm <scan_id>` | List or clear resumable checkpoints |
 | `vindex clean list` | List quarantined items |
-| `vindex clean cleanup` | Remove old quarantine entries |
-| `vindex clean run` | Build and execute a cleanup plan from scan results |
+| `vindex clean cleanup` | Remove old quarantine entries (`--retention-days`) |
+| `vindex clean run` | Build and execute a cleanup plan from scan results (`--scan-id`, `--results`, `--action`, `--dry-run`, `--yes`, `--skip-backup`) |
 | `vindex ai decode <scan_id>` | Restore original values in an AI response using mappings in the unified output DB (legacy `--mapping` file still accepted) |
 | `vindex ai encode <scan_id>` | Pseudonymize a scan's findings using mappings in the unified output DB |
 | `vindex ai export <scan_id>` | Build a compact anonymized JSON/Markdown LLM triage packet (token-budgeted) from a scan |
@@ -300,19 +303,32 @@ Useful `scan` options:
 | Option | Description |
 |--------|-------------|
 | `-c, --config` | YAML configuration file |
+| `--persistent / --no-persistent` | Use `~/.config/vindex` + `~/.local/vindex` definitions (default on) |
 | `--db-uri` | Override `database.uri` |
 | `--modules` | `sql`, `files`, `logs`, `evtx` (comma-separated) |
-| `--internal CIDR` | Internal/NAT ranges treated as local by Sigma filters/exports (repeatable or comma-separated; overrides `network.internal`) |
-| `--files` / `--logs` / `--evtx` | Add file, log or EVTX paths (repeatable) and enable the module |
+| `--internal / --internal-network CIDR` | Internal/NAT ranges treated as local by Sigma filters/exports (repeatable or comma-separated; overrides `network.internal`) |
 | `--auto PATH` | Auto-classify files/directories into evtx, logs and files, enabling ransomware detection when indicators are found (repeatable; not for databases) |
 | `--tables` / `--exclude-tables` | Comma-separated table patterns |
+| `--files` / `--files-exclude` | File paths to scan / exclude globs |
+| `--logs` / `--logs-format` / `--logs-sigma-dirs` | Log paths, format override and Sigma dirs |
+| `--evtx` / `--evtx-since` / `--evtx-until` | EVTX paths and time window |
+| `--ransomware` | Directory tree to inspect for ransom notes/encrypted suffixes |
+| `--external-events` | Wazuh/Elastic/Hayabusa export to reconcile against EVTX |
+| `--timeline` / `--plaso` | Export a Timesketch / plaso timeline CSV |
+| `--no-custody` | Skip the chain-of-custody manifest and run record |
 | `--batch-size` | Rows per batch (default `10000`) |
-| `--workers` | Parallel table workers (default `4`) |
+| `--workers` | Parallel table workers (default auto = min(8, cpu_count)) |
 | `--resume / --no-resume` | Resume from the last checkpoint |
+| `--yara-engine` | `auto` \| `yara-python` \| `yara-x` |
 | `--output TYPE[:PATH]` | Repeatable output handler |
+| `--output-replace` | Replace configured handlers with the CLI ones |
+| `--ai-report / --no-ai-report` | Enable pseudonymized `.ai.*` dual output |
 | `--no-cache` | Ignore the compiled-rule cache |
 | `--dry-run` | Print the scan plan and exit |
 | `-v, --verbose` | Show per-rule skip details and one progress line per file |
+
+Global options accepted by every command: `--no-banner`, `--full-banner`,
+`--version / -V`.
 
 ---
 
@@ -668,6 +684,61 @@ vindex checkpoint rm case-2026-001
 
 ---
 
+## Chain of custody and timelines
+
+Every scan writes a chain-of-custody record by default: `scan_<ts>.manifest.csv`
+(each input file with its SHA-256, size, mtime and what the scan did with it)
+and `scan_<ts>.custody.json` (tool version, host, command line, configuration
+digest and the hash of every output). Skip it with `--no-custody`; set
+`custody.dir` to choose the directory.
+
+A chronological export of parsed events is available but off by default:
+
+```bash
+vindex scan --config config.yaml --evtx "/evidence/*.evtx" --timeline timeline.csv
+vindex scan --config config.yaml --evtx "/evidence/*.evtx" --plaso plaso.csv
+```
+
+The `timeline` CSV uses Timesketch-compatible columns; `plaso` exports the same
+timeline in the plaso log2timeline (L2T) format.
+
+---
+
+## Reports, scans and cleanup
+
+Post-scan reports and AI helpers read from the unified output DB:
+
+```bash
+vindex report html <scan_id> --output report.html
+vindex report csv <scan_id> --output findings.csv
+vindex report json <scan_id> --output findings.json
+vindex report timeline <scan_id> --output timeline.csv
+vindex report plaso <scan_id> --output plaso.csv
+vindex report ioc <scan_id> --format csv|stix2|firewall --output iocs.csv
+
+vindex ai encode <scan_id> --output findings.ai.jsonl
+vindex ai decode <scan_id> --input llm_response.json --output decoded.json
+vindex ai export <scan_id> --format json|markdown --max-tokens 8000 --output triage.json
+```
+
+Inspect or manage recorded scans, and quarantine/eradicate matched items:
+
+```bash
+vindex scans list                       # --scan-id, --format json
+vindex scans show <scan_id>
+vindex scans rm <scan_id> --yes
+vindex scans diff <id_a> <id_b>
+
+vindex clean list                       # --scan-id, --format json
+vindex clean cleanup --retention-days 30
+vindex clean run --scan-id <id> --action quarantine --dry-run
+```
+
+`clean run` backs up and hashes an item before any destructive action unless
+`--skip-backup` is set; settings live in the `clean` configuration section.
+
+---
+
 ## Configuration
 
 `config.example.yaml` documents every option. `database.uri` accepts:
@@ -711,7 +782,11 @@ Credentials are never logged. MySQL and PostgreSQL report authentication
 failures verbatim (for example *Access denied* or *password authentication
 failed*) and exit with status 1.
 
-See [`docs/configuration.md`](docs/configuration.md) for the full reference.
+Beyond connection and rule settings, the configuration covers the file/log/EVTX
+modules, `ransomware`, `custody` (chain-of-custody manifest), `timeline`/`plaso`
+(event exports), `exports`, `network`/`suppress` (client tuning), `clean`
+(quarantine and recovery) and `pseudonymization`. See
+[`docs/configuration.md`](docs/configuration.md) for the full reference.
 
 ---
 
@@ -724,9 +799,11 @@ soon as it is found.
 | Handler | `type` | Notes |
 |---------|--------|-------|
 | JSONL | `jsonl` | One JSON object per match, streamed and flushed per line |
+| CSV | `csv` | Complete, streamed one row per finding |
 | SARIF | `sarif` | SARIF 2.1.0 log written on completion |
 | Console | `console` | Rich-formatted matches and a per-table summary |
 | HTML | `html` | Self-contained, filterable report (offline, no external assets) |
+| SQLite | `sqlite` | Unified output DB: findings, IOCs, timeline, checkpoints, file cache, pseudo mappings and scan history (added automatically when absent) |
 | Table | `table` | Matches inserted into a `scan_results` table (SQLite only) |
 
 ### JSONL schema
@@ -879,25 +956,36 @@ vindex/
 │   ├── exceptions.py      # VindexError hierarchy
 │   ├── scenarios.py       # Read-only SQL correlation engine + loader
 │   ├── updater.py         # Unified `vindex update` runner
+│   ├── upgrade.py         # `vindex upgrade` reinstall helper
+│   ├── persistent.py      # Persistent install layout (~/.local/vindex)
+│   ├── branding.py        # Startup banner
+│   ├── progress.py        # Progress reporting
+│   ├── log.py             # Logging setup
 │   ├── core/
 │   │   ├── scanner.py     # Orchestration, batching, concurrency, push-down
 │   │   ├── file_scanner.py# Filesystem module (YARA, hashes, IOC)
 │   │   ├── log_scanner.py # Log module (Sigma in memory, IOC)
 │   │   ├── logparse.py    # Apache/Nginx/JSON/syslog/kv/raw parsers
+│   │   ├── autodetect.py  # `--auto` target classification
+│   │   ├── correlation.py # DB script references ↔ file-scan evidence
+│   │   ├── cleaner.py     # Quarantine/recovery for `vindex clean`
 │   │   └── paths.py       # Glob/path expansion with excludes
-│   ├── db/                # AbstractDatabase + SQLite/MySQL/PostgreSQL adapters
-│   ├── rules/             # YARA, Sigma, DSL, Python engines + cache/registry/updater
-│   ├── ioc/               # Loaders (CSV/MISP/STIX) + Aho-Corasick matcher + feeds
+│   ├── db/                # AbstractDatabase + SQLite/MySQL/PostgreSQL adapters + objects.py
+│   ├── rules/             # YARA, Sigma, DSL, Python engines + cache/registry/updater/prune
+│   ├── ioc/               # Loaders (CSV/MISP/STIX) + Aho-Corasick matcher + feeds + export
 │   ├── checkpoint/        # SQLite checkpoint store and manager
-│   ├── output/            # JSONL, SARIF, HTML, console, table handlers
+│   ├── output/            # JSONL, CSV, SARIF, HTML, console, table, sqlite handlers
+│   ├── pseudo/            # Pseudonymization store and generators
 │   └── utils/             # Sigma field mapping
 ├── rules/
 │   ├── internal/          # Curated, versioned rules + scenarios (tracked)
 │   │   ├── yara/          # Our own YARA signatures
+│   │   ├── scenarios/     # Read-only SQL hunts
 │   │   └── {generic,...}/ # Database Sigma/Python packs
 │   └── external/          # Everything `vindex update --only all` fetches (git-ignored)
 │       ├── yara/          # YARA rules
 │       ├── sigma/         # SigmaHQ rules
+│       ├── hayabusa/      # Hayabusa-rules trees (EVTX)
 │       ├── extra/         # Extra YARA/Sigma sources
 │       └── iocs/          # Normalized IOC feeds
 ├── tests/                 # Unit + SQLite/MySQL/PostgreSQL integration tests

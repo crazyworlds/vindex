@@ -394,16 +394,33 @@ vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 | Option | Description |
 |--------|-------------|
 | `-c, --config` | YAML config file |
+| `--persistent / --no-persistent` | Use `~/.config/vindex` + `~/.local/vindex` definitions (default on) |
 | `--db-uri` | Override the database URI |
+| `--modules` | `sql`, `files`, `logs`, `evtx` (comma-separated) |
+| `--internal / --internal-network CIDR` | Internal/NAT ranges treated as local (repeatable or comma-separated) |
+| `--auto PATH` | Auto-classify files/directories into evtx, logs and files (repeatable) |
 | `--tables` | Comma-separated table list (supports `schema.*`) |
 | `--exclude-tables` | Comma-separated table exclusions |
+| `--files` / `--files-exclude` | File paths to scan / exclude globs (repeatable) |
+| `--files-max-size` / `--follow-symlinks` / `--yara-fast` | File scan limits and YARA fast mode |
+| `--logs` / `--logs-exclude` / `--logs-format` / `--logs-sigma-dirs` | Log paths, excludes, format override and Sigma dirs |
+| `--evtx` / `--evtx-exclude` / `--evtx-since` / `--evtx-until` | EVTX paths and time window |
+| `--ransomware` | Directory tree to inspect for ransom notes/encrypted suffixes |
+| `--external-events` | Wazuh/Elastic/Hayabusa export to reconcile against EVTX |
+| `--timeline` / `--plaso` | Export a Timesketch / plaso timeline CSV |
+| `--no-custody` | Skip the chain-of-custody manifest and run record |
 | `--batch-size` | Rows per batch (default: from config, 10000) |
 | `--workers` | Parallel table workers (default: auto = min(8, cpu_count)) |
 | `--resume / --no-resume` | Resume from a checkpoint (defaults to config) |
-| `--output TYPE[:PATH]` | Output handler: jsonl, csv, sarif, console, table, html |
+| `--yara-engine` | `auto` \| `yara-python` \| `yara-x` |
+| `--output TYPE[:PATH]` | Output handler: jsonl, csv, sarif, console, table, html, sqlite |
+| `--output-replace` | Replace configured output handlers with the CLI ones || `--ai-report / --no-ai-report` | Enable pseudonymized `.ai.*` dual output |
 | `--no-cache` | Ignore the compiled-rule cache |
 | `--dry-run` | Show the scan plan without scanning |
 | `-v, --verbose` | Show per-rule skip details and one progress line per file |
+
+Global options accepted by every command: `--no-banner`, `--full-banner`,
+`--version / -V`.
 
 ## List tables
 
@@ -428,6 +445,64 @@ Scans and checkpoints live in the unified SQLite output DB (by default
 `~/.local/vindex/vindex_output.sqlite`, or the path configured on the `sqlite`
 output handler). To resume, keep the same `scan.scan_id` and set
 `scan.resume: true` (or pass `--resume`).
+
+## Manage scans
+
+Inspect and manage the scans recorded in the unified output DB:
+
+```bash
+vindex scans list                       # list recorded scans (--scan-id, --format json)
+vindex scans show <scan_id>             # scan details and aggregate statistics
+vindex scans rm <scan_id>               # delete a scan and dependent rows (--yes)
+vindex scans diff <id_a> <id_b>         # compare two scans
+```
+
+All `scans` subcommands accept `--db-path` to point at a different unified
+output database.
+
+## Reports and AI triage
+
+Post-scan reports and AI helpers read from the unified output DB:
+
+```bash
+vindex report html <scan_id> --output report.html
+vindex report csv <scan_id> --output findings.csv
+vindex report json <scan_id> --output findings.json
+vindex report timeline <scan_id> --output timeline.csv
+vindex report plaso <scan_id> --output plaso.csv
+vindex report ioc <scan_id> --format csv|stix2|firewall --output iocs.csv
+
+vindex ai encode <scan_id> --output findings.ai.jsonl
+vindex ai decode <scan_id> --input llm_response.json --output decoded.json
+vindex ai export <scan_id> --format json|markdown --max-tokens 8000 --output triage.json
+```
+
+## Cleanup and quarantine
+
+Eradication and recovery: quarantine, delete or restore matched items with a
+DFIR-compliant backup and hash before any destructive action.
+
+```bash
+vindex clean list                    # list quarantined items (--scan-id, --format json)
+vindex clean cleanup                 # remove old quarantine entries (--retention-days)
+vindex clean run --scan-id <id>      # build and execute a cleanup plan
+vindex clean run --results findings.jsonl --action quarantine --dry-run
+```
+
+`clean run` accepts `--action quarantine|delete|restore|ignore`, `--dry-run`,
+`--yes` and `--skip-backup`. Settings live in the `clean` section of the
+configuration (see `docs/configuration.md`).
+
+## Chain of custody and timelines
+
+Every scan writes a chain-of-custody manifest and run record by default. Use
+`--no-custody` to skip it, `--timeline` / `--plaso` to export a chronology:
+
+```bash
+vindex scan --config config.yaml --db-uri "sqlite:///target.db" --no-custody
+vindex scan --config config.yaml --evtx "/evidence/*.evtx" --timeline timeline.csv
+vindex scan --config config.yaml --evtx "/evidence/*.evtx" --plaso plaso.csv
+```
 
 ## Version
 

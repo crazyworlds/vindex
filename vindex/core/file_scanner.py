@@ -563,8 +563,8 @@ class FileScanner:
             for match in self.ioc_matcher.match_row(row, list(row)):
                 if match.rule_id in seen:
                     continue
-                # Su file .json/.php i netblock CIDR (es. "1.19.0.0/16") sono
-                # quasi sempre stringhe di versione lette come indirizzi di rete.
+                # In .json/.php files, CIDR netblocks (e.g. "1.19.0.0/16") are
+                # almost always version strings read as network addresses.
                 if _is_cidr_ioc_on_config_file(path, match):
                     continue
                 if _is_domain_ioc_on_blocklist_file(path, match):
@@ -590,8 +590,8 @@ class FileScanner:
                 for match in self.ioc_matcher.match_row({"content": chunk}, ["content"]):
                     if match.rule_id in seen:
                         continue
-                    # Su file .json/.php i netblock CIDR sono versioni lette come
-                    # indirizzi di rete: saltali.
+                    # In .json/.php files, CIDR netblocks are version strings read
+                    # as network addresses: skip them.
                     if _is_cidr_ioc_on_config_file(path, match):
                         continue
                     if _is_domain_ioc_on_blocklist_file(path, match):
@@ -622,7 +622,7 @@ def _ioc_type_from_rule_id(rule_id: str) -> str | None:
 
 
 def _is_cidr_ioc_on_config_file(path: Path, match: RuleMatch) -> bool:
-    """True quando un match IOC tipo CIDR colpisce un file di configurazione.
+    """True when a CIDR-type IOC match hits a configuration file.
 
     I files ``.json``/``.php`` (composer metadata, language pack, CMS
     configuration) contain version strings (e.g. ``"1.19.0"``) that a netblock

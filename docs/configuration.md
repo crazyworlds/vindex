@@ -31,6 +31,7 @@ database:
   # extra_params: {}
 
 scan:
+  modules: ["sql"]          # sql | files | logs | evtx
   tables: ["*"]
   exclude_tables: ["tmp_*"]
   batch_size: 10000
@@ -40,17 +41,87 @@ scan:
   scan_id: null
   yara_max_blob_size: 67108864
   yara_chunk_size: 1048576
+  yara_engine: "auto"       # auto | yara-python | yara-x
   aggregate_repeats: true
   aggregate_repeat_threshold: 5
 
+files:
+  paths: []
+  exclude: ["**/.git/**", "**/node_modules/**"]
+  max_file_size: 67108864
+  follow_symlinks: false
+  hash_matching: true
+  yara_fast: false          # true = faster, no string offsets in findings
+  yara_timeout: 0           # seconds per file, 0 = no limit
+
+logs:
+  paths: []
+  format: auto              # auto | apache | nginx | json | syslog | kv | raw | csv | ...
+  sigma_dirs: ["rules/internal/web-logs"]
+  max_line_length: 65536
+  csv_delimiter: auto
+  csv_quotechar: '"'
+  csv_escapechar: null
+  csv_skipinitialspace: false
+  csv_has_header: true
+  csv_columns: []
+  csv_encoding: utf-8-sig
+  csv_flatten_json: true
+  csv_auto_aliases: true
+  csv_aliases: {}
+  csv_mapping: {}
+  http_filter: true         # drop/aggregate unsucceeded web requests (4xx)
+  http_failed_statuses: [400, 401, 403, 404, 405, 501]   # 5xx never dropped
+  http_repeat_threshold: 5
+  firewall_filter: true
+  firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
+  firewall_blocked_actions: [blocked, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
+  firewall_repeat_threshold: 5
+  firewall_inbound_repeat_threshold: 15
+
+evtx:
+  paths: []
+  exclude: []
+  extra_sigma_dirs: []
+  hayabusa_dirs: ["rules/external/hayabusa"]
+  yara_dirs: []
+  auto_log_yara: true       # apply LOG_*/EVTX_* rules from rules.yara_dirs to EVTX XML
+  max_record_length: 65536
+  since: null               # ISO-8601; naive values are read as UTC
+  until: null
+  external_events: []       # Wazuh/Elastic/Hayabusa timelines for reconciliation
+
+ransomware:
+  paths: []                 # trees inspected for ransom notes / encrypted suffixes
+
+custody:
+  manifest: true            # write the chain-of-custody manifest + run record
+  dir: ""                   # empty means the output directory
+
+timeline:
+  enabled: false            # export a Timesketch-compatible timeline CSV
+  scope: "all"              # all | matches
+  path: ""                  # empty means <output_dir>/scan_<ts>_timeline.csv
+  work_dir: ""              # scratch dir for per-worker shards; set at run time
+
+plaso:
+  enabled: false            # export the timeline as plaso log2timeline (L2T) CSV
+  path: ""                  # empty means <output_dir>/scan_<ts>_plaso.csv
+
+exports:
+  paths: []                 # CSV / key=value network-auth exports (informational)
+  internal: []              # legacy; prefer network.internal
+  timezone: "UTC"           # IANA tz for exports without a numeric offset
+
 rules:
   yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
-  yara_db_dirs: []          # YARA on database cells (empty: packs cover the DB)
-  yara_exclude: ["**/utils/**", "**/deprecated/**", "**/includes/**", "**/index*.yar"]
+  yara_db_dirs: []          # YARA on database cells when yara_db_full is false
+  yara_db_full: true        # apply the whole yara_dirs set to database cells
+  yara_exclude: ["**/utils/**", "**/deprecated/**", "**/includes/**", "**/index*.yar", "**/*_index.yar"]
   sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
   sigma_mode: "sql"
   dsl_dirs: []
-  python_dirs: []
+  python_dirs: []           # defaults to the bundled internal database packs
   cache_dir: "~/.cache/vindex/rules"
 
 iocs:
@@ -82,6 +153,7 @@ suppress:
     reason: "Entra Connect service account"
 
 output:
+  output_dir: "~/.local/vindex/results"   # default report directory
   handlers:
     - type: jsonl
       path: "results/scan.jsonl"
@@ -98,7 +170,7 @@ pseudonymization:
   enabled: false
   ai_output: true
   ai_suffix: ".ai"
-  mapping_dir: "~/.cache/vindex/pseudonymization"
+  mapping_dir: "~/.local/vindex/pseudonymization"   # legacy mapping dir (compat only)
   preserve_fields:
     - "timestamp"
     - "hash_md5"
@@ -113,6 +185,16 @@ pseudonymization:
 logging:
   level: "INFO"
   format: "json"
+
+clean:
+  quarantine_dir: "~/.local/vindex/quarantine"
+  backup_dir: "~/.local/vindex/backups"
+  skip_backup: false
+  require_confirmation: true
+  dry_run: false
+  default_action: "quarantine"   # quarantine | delete | restore | ignore
+  max_quarantine_size: 1073741824
+  quarantine_retention_days: 30
 ```
 
 ## Sections
@@ -120,19 +202,26 @@ logging:
 | Section | Purpose |
 |---------|---------|
 | `database` | Connection URI and/or structured settings (SQLite, MySQL, PostgreSQL) |
-| `scan` | Enabled modules (`sql`, `files`, `logs`, `evtx`), table selection, batching, parallelism, YARA limits, repeat aggregation |
-| `files` | File paths, excludes, size limit, YARA dirs, IOC/hash matching |
-| `logs` | Log paths, line format, Sigma dirs, line length, IOC matching |
-| `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), cache dir |
-| `iocs` | IOC sources: directories, MISP, STIX2, CSV |
+| `scan` | Enabled modules (`sql`, `files`, `logs`, `evtx`), table selection, batching, parallelism, YARA limits/engine, repeat aggregation |
+| `files` | File paths, excludes, size limit, YARA dirs, IOC/hash matching, fast mode/timeout |
+| `logs` | Log paths, line format, Sigma dirs, line length, CSV schema, HTTP/firewall noise filtering, IOC matching |
+| `evtx` | EVTX paths, Sigma/Hayabusa dirs, YARA on record XML, time window, reconciliation |
+| `ransomware` | Directory trees inspected for ransom notes and encrypted-file suffixes |
+| `custody` | Chain-of-custody manifest and run record written next to every scan |
+| `timeline` | Chronological Timesketch-compatible event export |
+| `plaso` | Timeline export in the plaso log2timeline (L2T) CSV format |
+| `exports` | CSV / key=value network-auth exports analysed as informational context |
+| `rules` | Rule directories per engine, `sigma_mode` (`memory`\|`sql`\|`auto`), YARA-on-DB scope, cache dir |
+| `iocs` | IOC sources: directories, MISP, STIX2, CSV, reverse IOCs (allowlist) |
 | `network` | Client internal/NAT CIDRs used by Sigma local-IP filters and export analysis |
 | `suppress` | Generic client allowlist/tuning rules applied to findings before output |
-| `update` | Base rule URLs, extra Sigma/YARA/IOC sources, IOC feeds |
+| `update` | Base rule URLs, extra Sigma/YARA/IOC sources, IOC feeds, persistent install |
 | `scenarios` | Read-only SQL hunts for cross-table correlation (bundled + inline) |
-| `output` | Enabled output handlers (jsonl, csv, sarif, console, table, html) |
+| `output` | Default report directory and enabled output handlers (jsonl, csv, sarif, console, table, html, sqlite) |
 | `sigma_mapping` | Sigma field → column overrides and auto-discovery |
 | `pseudonymization` | Reversible, semantic pseudonymization for AI-safe reports (dual `.ai.*` output) |
 | `logging` | Log level and format |
+| `clean` | Eradication and recovery: quarantine directory, backups, retention, default action |
 
 CLI flags override config values where applicable.
 
@@ -197,6 +286,10 @@ output:
 | `max_findings` | html | Cap rendered findings (most severe kept); `0` = unlimited (default 2000) |
 | `database_uri` | table | SQLite target database for results |
 | `table` | table | Results table name (default `scan_results`) |
+
+`output.output_dir` sets the directory used for report files when a handler has
+no explicit `path`; it defaults to `~/.local/vindex/results` and is expanded
+with `~`. Handlers configured with an explicit `path` are unaffected.
 
 The `table` handler writes `id`, `scan_id`, `rule_id`, `rule_type`,
 `rule_name`, `severity`, `tags`, `matched_data`, `row_pk`, `table_name`,
@@ -266,6 +359,9 @@ logs:
   csv_auto_aliases: true      # built-in leaf/canonical aliases; false = raw fields
   csv_aliases: {}             # canonical -> source names, e.g. {src_ip: [saddr]}
   csv_mapping: {}             # header -> canonical field, e.g. {srcip: src_ip}
+  http_filter: true           # drop/aggregate unsucceeded web requests (see below)
+  http_failed_statuses: [400, 401, 403, 404, 405, 501]  # 5xx is never dropped
+  http_repeat_threshold: 5    # min repeated failed requests to emit an aggregate
   firewall_filter: true       # direction-aware IOC firewall handling (outbound vs inbound)
   firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
   firewall_blocked_actions: [blocked, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
@@ -278,7 +374,11 @@ evtx:
   extra_sigma_dirs: []        # added to rules.sigma_dirs for EVTX only
   hayabusa_dirs: ["rules/external/hayabusa"]  # curated Hayabusa-rules trees
   yara_dirs: []               # opt-in YARA rules on each record's XML bytes (default off)
+  auto_log_yara: true         # apply LOG_*/EVTX_* rules from rules.yara_dirs
   max_record_length: 65536
+  since: null                 # ISO-8601 lower bound (naive = UTC)
+  until: null                 # ISO-8601 upper bound (naive = UTC)
+  external_events: []         # Wazuh/Elastic/Hayabusa timelines for reconciliation
 ```
 
 Files are checked with YARA (the `yara-python` dependency is installed by default), sha256/sha1/md5,
@@ -357,6 +457,47 @@ With `use_processes: true` the files are scanned by worker processes, which is
 what makes the full SigmaHQ set practical on multi-million-line logs. Keep
 `sigma_dirs` limited to `rules/internal/web-logs` for a fast web-log profile,
 and add the external Sigma sets when full coverage is needed.
+
+### YARA engine and performance
+
+`scan.yara_engine` selects how `.yar`/`.yara` files are compiled and matched:
+
+| Value | Behaviour |
+|---|---|
+| `auto` | Default. Hybrid: YARA-X compiles the rules it accepts; files it rejects are compiled with `yara-python`, so no rule is lost. Falls back to `yara-python` when `yara-x` is not installed. |
+| `yara-python` | The legacy C engine only. |
+| `yara-x` | VirusTotal's Rust engine only (stricter syntax; an unsupported rule is an error). |
+
+`files.yara_fast: true` runs YARA in fast mode (about 1.5–2× faster) at the cost
+of string offsets in findings; `files.yara_timeout` caps the time spent on a
+single pathological file (`0` = no limit).
+
+For database cells, `rules.yara_db_full: true` (default) applies the whole
+`rules.yara_dirs` set to BINARY/TEXT/JSON columns; set it to `false` and list a
+smaller subset in `rules.yara_db_dirs` when full coverage is too expensive for
+large schemas. `rules.python_dirs` defaults to the bundled internal database
+packs (`db`, `generic`, `joomla`, `wordpress`, `drupal`, `magento`, `moodle`,
+`phpmyadmin`, `prestashop`); add external directories to extend it.
+
+### HTTP and firewall noise filters
+
+`logs.http_filter` reduces noise from failed web requests in access logs. A
+match that carries an HTTP `status` meaning the request did **not** succeed is
+handled like a 404: a few are dropped, and many repeated ones (same rule, same
+client, same status — fuzzing or reconnaissance) collapse into one aggregated
+finding once `http_repeat_threshold` is reached. `5xx` is never dropped (a
+server error often means the exploit worked); statuses not in
+`http_failed_statuses` are kept unchanged. Set `http_filter: false` or
+`http_failed_statuses: []` to disable.
+
+`logs.firewall_filter` applies direction-aware IOC handling to firewall rows:
+outbound traffic to an IOC keeps its severity (potential C2/lateral movement),
+while a single inbound IOC hit from the internet is internet noise below
+`firewall_inbound_repeat_threshold` occurrences and is dropped; above it,
+allowed traffic keeps its severity while blocked/failed traffic is downgraded
+one level. `firewall_allowed_actions`/`firewall_blocked_actions` map the
+`action` field to "succeeded"/"blocked", and `firewall_repeat_threshold` is the
+generic blocked-IOC repeat threshold.
 
 ## Database authentication
 
@@ -518,6 +659,73 @@ The aggregated finding keeps the original rule metadata and a representative
 event, adds `meta.occurrences`, `meta.first_seen`, `meta.last_seen` and
 `meta.sample_locations` for evidence navigation. Clusters below the threshold
 stay one finding per event. Set `aggregate_repeats: false` to disable.
+
+## Ransomware inspection
+
+`ransomware.paths` lists directory trees inspected for ransom notes and
+encrypted-file suffixes. It is also enabled automatically on the target trees
+of `--auto` scans when those indicators are found.
+
+```yaml
+ransomware:
+  paths: ["/evidence/host1"]
+```
+
+## Chain of custody and timelines
+
+Every scan writes a chain-of-custody record by default. `custody.manifest: true`
+produces `scan_<ts>.manifest.csv` (each input file with its SHA-256, size, mtime
+and what the scan did with it — scanned, duplicate, skipped) plus
+`scan_<ts>.custody.json` (tool version, host, command line, configuration digest
+and the hash of every output). `custody.dir` sets where they are written; empty
+means the output directory. Disable with `--no-custody` or
+`custody.manifest: false`.
+
+A chronological export of parsed events is available but off by default because
+a full timeline of large event logs is big:
+
+```yaml
+timeline:
+  enabled: true
+  scope: "all"            # all | matches (only records with a finding)
+  path: ""               # empty: <output_dir>/scan_<ts>_timeline.csv
+
+plaso:
+  enabled: true
+  path: ""               # empty: <output_dir>/scan_<ts>_plaso.csv
+```
+
+The `timeline` CSV uses Timesketch-compatible `datetime`/`message`/
+`timestamp_desc` columns and can be imported as-is. `plaso` exports the same
+timeline in the plaso log2timeline (L2T) CSV format, so it is usable without
+installing plaso.
+
+## Exports (informational context)
+
+`exports.paths` lists CSV or `key=value` network/auth exports derived from logs
+(for example firewall or auth dumps). They are not native logs: anomalies and
+IOCs from them are tagged `extract` and rated `LOW`. `exports.timezone` is the
+IANA zone used for timestamps that carry no numeric offset (default `UTC`, no
+locale assumption). `exports.internal` is kept for backward compatibility;
+prefer `network.internal`.
+
+## Cleanup and quarantine
+
+The `clean` section configures eradication and recovery (`vindex clean …`):
+quarantine directory, backup directory and retention. Destructive operations
+back up and hash the item first unless `skip_backup` is set, and ask for
+confirmation unless `require_confirmation` is false (the CLI also exposes
+`--yes`, `--dry-run` and `--skip-backup`).
+
+```yaml
+clean:
+  quarantine_dir: "~/.local/vindex/quarantine"
+  backup_dir: "~/.local/vindex/backups"
+  require_confirmation: true
+  default_action: "quarantine"   # quarantine | delete | restore | ignore
+  max_quarantine_size: 1073741824
+  quarantine_retention_days: 30
+```
 
 ## Internal networks and finding suppressions
 
