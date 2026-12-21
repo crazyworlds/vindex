@@ -460,7 +460,7 @@ class IOCConfig(BaseModel):
 
 
 class OutputHandlerConfig(BaseModel):
-    type: str  # jsonl | sarif | console | table | html
+    type: str  # jsonl | sarif | console | table | html | sqlite
     path: str | None = None
     level: str = "info"
     database_uri: str | None = None
@@ -505,7 +505,7 @@ class PseudonymizationConfig(BaseModel):
     enabled: bool = False  # master switch
     ai_output: bool = True  # also emit .ai.* files for file-based handlers
     ai_suffix: str = ".ai"  # suffix inserted before the file extension
-    mapping_dir: str = "~/.cache/vindex/pseudonymization"  # SQLite DB location
+    mapping_dir: str = "~/.local/vindex/pseudonymization"  # SQLite DB location
     preserve_fields: list[str] = Field(
         default_factory=lambda: [
             "timestamp",
@@ -535,10 +535,10 @@ class CleanConfig(BaseModel):
     """Eradication and recovery settings (DFIR-compliant)."""
 
     # Quarantine directory for moved/deleted items
-    quarantine_dir: str = "~/.cache/vindex/quarantine"
+    quarantine_dir: str = "~/.local/vindex/quarantine"
     # Skip backup before destructive operations (DFIR requires backup+hashing by default)
     skip_backup: bool = False
-    backup_dir: str = "~/.cache/vindex/backups"
+    backup_dir: str = "~/.local/vindex/backups"
     # Require explicit confirmation for destructive actions
     require_confirmation: bool = True
     # Dry-run mode (show what would be done without doing it)

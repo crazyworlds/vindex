@@ -38,6 +38,7 @@ from vindex.output.csv import CSVHandler
 from vindex.output.html import HTMLHandler
 from vindex.output.jsonl import JSONLHandler
 from vindex.output.sarif import SARIFHandler
+from vindex.output.sqlite_handler import SQLiteOutputHandler
 from vindex.output.table import TableHandler
 from vindex.progress import ScanProgress
 from vindex.rules import create_yara_engine
@@ -641,6 +642,18 @@ class Scanner:
                         scan_id=scan_id,
                     )
                 )
+            elif handler.type == "sqlite":
+                sqlite_handler = SQLiteOutputHandler(
+                    path or "vindex_output.sqlite",
+                    scan_id,
+                    target=self._scan_target(),
+                    target_type=",".join(self.settings.scan.modules),
+                )
+                concrete.append(sqlite_handler)
+                # Share the unified output DB with the checkpoint store so both
+                # live in the same SQLite file partitioned by scan_id.
+                if self.checkpoint is not None:
+                    self.checkpoint.store.repoint(str(sqlite_handler.path))
             else:
                 raise VindexError(f"Unknown output handler type: {handler.type}")
 

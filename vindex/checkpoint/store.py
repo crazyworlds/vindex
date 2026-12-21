@@ -1,7 +1,9 @@
-"""SQLite-based checkpoint store.
+"""SQLite-based checkpoint store backed by the unified output database.
 
-Stores per-table scan progress so a scan can be resumed after interruption.
-Database file: ``~/.cache/vindex/checkpoints.db``
+The store now lives in the same SQLite file used for scan output (passed via
+``--output``) instead of a hardcoded ``~/.local/vindex/checkpoints.db``. All
+tables are logically partitioned by ``scan_id``. WAL mode and a busy timeout
+keep the single DFIR writer from blocking.
 """
 
 from __future__ import annotations
@@ -12,24 +14,30 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+# Default unified output database. The scanner repoints the store to the actual
+# --output path during setup_output, so this is only a fallback for standalone
+# / checkpoint-only use.
+DEFAULT_DB_PATH = "~/.local/vindex/vindex_output.sqlite"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS checkpoints (
+    scan_id TEXT NOT NULL,
+    table_name TEXT NOT NULL,
+    schema_name TEXT NOT NULL DEFAULT '',
+    last_pk TEXT,
+    last_offset INTEGER DEFAULT 0,
+    rows_processed INTEGER DEFAULT 0,
+    updated_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (scan_id, table_name, schema_name)
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_scan ON checkpoints(scan_id);
+"""
+
 
 class CheckpointStore:
-    """Persistent checkpoint store backed by SQLite."""
+    """Persistent checkpoint store backed by the unified SQLite output DB."""
 
-    SCHEMA = """
-    CREATE TABLE IF NOT EXISTS checkpoints (
-        scan_id TEXT NOT NULL,
-        table_name TEXT NOT NULL,
-        schema_name TEXT NOT NULL DEFAULT '',
-        last_pk TEXT,
-        last_offset INTEGER DEFAULT 0,
-        rows_processed INTEGER DEFAULT 0,
-        updated_at TIMESTAMP NOT NULL,
-        PRIMARY KEY (scan_id, table_name, schema_name)
-    );
-    """
-
-    def __init__(self, db_path: str = "~/.cache/vindex/checkpoints.db") -> None:
+    def __init__(self, db_path: str = DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path).expanduser()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: sqlite3.Connection | None = None
@@ -41,11 +49,25 @@ class CheckpointStore:
             conn.row_factory = sqlite3.Row
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=5000")
                 conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA foreign_keys=ON")
             except sqlite3.OperationalError:
                 pass
             self._conn = conn
         return self._conn
+
+    def repoint(self, db_path: str) -> None:
+        """Close the current connection and reopen against a new database file.
+
+        Used by the scanner to share the unified ``--output`` database with the
+        checkpoint store once the output path is known.
+        """
+
+        self.close()
+        self.db_path = Path(db_path).expanduser()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
 
     def close(self) -> None:
         """Close the underlying SQLite connection, if open."""
@@ -56,7 +78,7 @@ class CheckpointStore:
 
     def _init_db(self) -> None:
         conn = self._connect()
-        conn.executescript(self.SCHEMA)
+        conn.executescript(_SCHEMA)
         conn.commit()
 
     def save(
@@ -152,5 +174,13 @@ class CheckpointStore:
 
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM checkpoints WHERE scan_id = ?", (scan_id,))
+            conn.commit()
+            return cur.rowcount
+
+    def delete_all(self) -> int:
+        """Delete every checkpoint row. Returns number of deleted rows."""
+
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM checkpoints")
             conn.commit()
             return cur.rowcount

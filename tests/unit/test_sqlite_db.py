@@ -1,0 +1,298 @@
+"""Unit tests for the unified SQLite output database (SQLiteOutputDB)."""
+
+from __future__ import annotations
+
+from vindex.output.sqlite_db import SQLiteOutputDB
+
+
+def _make_db(tmp_path):
+    return SQLiteOutputDB(tmp_path / "out.sqlite")
+
+
+def test_create_and_get_scan(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files", rule_pack="rp", config_hash="ch")
+        scan = db.get_scan("s1")
+        assert scan is not None
+        assert scan["id"] == "s1"
+        assert scan["target"] == "/tmp/target"
+        assert scan["target_type"] == "files"
+        assert scan["status"] == "running"
+        assert scan["rule_pack"] == "rp"
+        assert scan["config_hash"] == "ch"
+    finally:
+        db.close()
+
+
+def test_get_scan_missing(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        assert db.get_scan("nope") is None
+    finally:
+        db.close()
+
+
+def test_finalize_and_list_scans(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        db.create_scan("s2", "/tmp/target2", "db")
+        db.finalize_scan("s1", status="completed", total_files=10, total_matches=3)
+        db.finalize_scan("s2", status="failed", total_files=1, total_matches=0,
+                         error_message="boom")
+
+        scans = db.list_scans()
+        assert len(scans) == 2
+        assert scans[0]["id"] == "s2"  # started later -> first in DESC order? not guaranteed equal times
+        ids = {s["id"] for s in scans}
+        assert ids == {"s1", "s2"}
+
+        s1 = db.get_scan("s1")
+        assert s1["status"] == "completed"
+        assert s1["total_files"] == 10
+        assert s1["total_matches"] == 3
+        assert s1["finished_at"] is not None
+
+        s2 = db.get_scan("s2")
+        assert s2["status"] == "failed"
+        assert s2["error_message"] == "boom"
+    finally:
+        db.close()
+
+
+def test_insert_and_get_findings(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        findings = [
+            {
+                "rule_id": "r1",
+                "rule_type": "DSL",
+                "rule_name": "sensitive_col",
+                "severity": "HIGH",
+                "tags": ["pii"],
+                "meta": {"db": "m"},
+                "matched_data": {"col": "ssn"},
+                "row_pk": 42,
+                "table_name": "users",
+                "origin": "db",
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "source_file": "",
+            },
+            {
+                "rule_id": "r2",
+                "rule_type": "DSL",
+                "rule_name": "weak_pw",
+                "severity": "MEDIUM",
+                "tags": [],
+                "meta": {},
+                "matched_data": {},
+                "row_pk": None,
+                "table_name": "users",
+                "origin": "db",
+                "timestamp": None,
+                "source_file": "",
+            },
+        ]
+        n = db.insert_findings("s1", findings)
+        assert n == 2
+
+        rows = db.get_findings_by_scan("s1")
+        assert len(rows) == 2
+        assert rows[0]["rule_id"] == "r1"
+        assert rows[0]["severity"] == "HIGH"
+        assert rows[0]["table_name"] == "users"
+        assert rows[0]["row_pk"] == "42"
+        assert rows[1]["rule_id"] == "r2"
+        assert rows[1]["row_pk"] is None
+
+    finally:
+        db.close()
+
+
+def test_get_findings_filters(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        db.insert_findings("s1", [
+            {"rule_id": "r1", "rule_type": "DSL", "rule_name": "a", "severity": "HIGH",
+             "tags": [], "meta": {}, "matched_data": {}, "row_pk": 1, "table_name": "t",
+             "origin": "db", "timestamp": None, "source_file": ""},
+            {"rule_id": "r2", "rule_type": "DSL", "rule_name": "b", "severity": "LOW",
+             "tags": [], "meta": {}, "matched_data": {}, "row_pk": 2, "table_name": "t",
+             "origin": "db", "timestamp": None, "source_file": ""},
+        ])
+        high = db.get_findings_by_scan("s1", severity="HIGH")
+        assert len(high) == 1
+        assert high[0]["rule_id"] == "r1"
+
+        by_rule = db.get_findings_by_scan("s1", rule_id="r2")
+        assert len(by_rule) == 1
+        assert by_rule[0]["rule_id"] == "r2"
+
+        limited = db.get_findings_by_scan("s1", limit=1)
+        assert len(limited) == 1
+    finally:
+        db.close()
+
+
+def test_get_scan_stats(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        db.insert_findings("s1", [
+            {"rule_id": "r1", "rule_type": "DSL", "rule_name": "a", "severity": "HIGH",
+             "tags": [], "meta": {}, "matched_data": {}, "row_pk": 1, "table_name": "t",
+             "origin": "db", "timestamp": None, "source_file": ""},
+            {"rule_id": "r2", "rule_type": "DSL", "rule_name": "b", "severity": "LOW",
+             "tags": [], "meta": {}, "matched_data": {}, "row_pk": 2, "table_name": "t",
+             "origin": "db", "timestamp": None, "source_file": ""},
+            {"rule_id": "r3", "rule_type": "YARA", "rule_name": "c", "severity": "HIGH",
+             "tags": [], "meta": {}, "matched_data": {}, "row_pk": 3, "table_name": "t",
+             "origin": "db", "timestamp": None, "source_file": ""},
+        ])
+        stats = db.get_scan_stats("s1")
+        assert stats["total"] == 3
+        assert stats["by_severity"] == {"HIGH": 2, "LOW": 1}
+        assert len(stats["by_rule"]) == 3
+    finally:
+        db.close()
+
+
+def test_iocs_insert_and_get(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        iocs = [
+            {"ioc_type": "ipv4", "value": "1.2.3.4", "source": "net",
+             "tags": ["c2"], "severity": "HIGH", "meta": {"port": 443}},
+            {"ioc_type": "hash_sha256", "value": "abc123", "source": "file",
+             "tags": [], "severity": "MEDIUM", "meta": {}},
+            {"ioc_type": "ipv4", "value": "1.2.3.4", "source": "net",
+             "tags": ["c2"], "severity": "HIGH", "meta": {"port": 443}},  # dup
+        ]
+        n = db.insert_iocs("s1", iocs)
+        assert n == 2  # deduped
+
+        rows = db.get_iocs_by_scan("s1")
+        assert len(rows) == 2
+        vals = {r["value"] for r in rows}
+        assert vals == {"1.2.3.4", "abc123"}
+    finally:
+        db.close()
+
+
+def test_timeline_insert_and_get(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        events = [
+            {"datetime": "2026-01-01T00:00:00Z", "message": "login",
+             "host": "h1", "user": "alice", "source_file": "/var/log/auth.log"},
+            {"datetime": "2026-01-01T00:01:00Z", "message": "logout",
+             "host": "h1", "user": "alice", "source_file": "/var/log/auth.log"},
+        ]
+        n = db.insert_timeline_events("s1", events)
+        assert n == 2
+
+        rows = db.get_timeline_by_scan("s1")
+        assert len(rows) == 2
+        assert rows[0]["message"] == "login"
+        assert rows[1]["message"] == "logout"
+    finally:
+        db.close()
+
+
+def test_artifacts_insert_and_get(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        db.insert_artifact("s1", "report", "/tmp/report.html", "html")
+        db.insert_artifact("s1", "ioc", "/tmp/iocs.csv", "csv")
+
+        rows = db.get_artifacts_by_scan("s1")
+        assert len(rows) == 2
+        kinds = {r["kind"] for r in rows}
+        assert kinds == {"report", "ioc"}
+    finally:
+        db.close()
+
+
+def test_checkpoint_save_load_list_delete(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        db.create_scan("s2", "/tmp/target2", "files")
+        db.save_checkpoint("s1", "users", None, {"id": 42}, 100, 100)
+        db.save_checkpoint("s1", "orders", None, None, 0, 5)
+        db.save_checkpoint("s2", "users", None, {"id": 1}, 10, 10)
+
+        row = db.load_checkpoint("s1", "users", None)
+        assert row is not None
+        assert row["last_pk"] == {"id": 42}
+        assert row["rows_processed"] == 100
+
+        assert db.load_checkpoint("s1", "missing", None) is None
+
+        all_cps = db.list_checkpoints()
+        assert len(all_cps) == 3
+        s1_cps = db.list_checkpoints("s1")
+        assert len(s1_cps) == 2
+
+        removed = db.delete_checkpoints("s1")
+        assert removed == 2
+        assert db.load_checkpoint("s1", "users", None) is None
+        assert db.load_checkpoint("s2", "users", None) is not None
+    finally:
+        db.close()
+
+
+def test_delete_scan_cascade(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/tmp/target", "files")
+        db.insert_findings("s1", [
+            {"rule_id": "r1", "rule_type": "DSL", "rule_name": "a", "severity": "HIGH",
+             "tags": [], "meta": {}, "matched_data": {}, "row_pk": 1, "table_name": "t",
+             "origin": "db", "timestamp": None, "source_file": ""},
+        ])
+        db.insert_iocs("s1", [
+            {"ioc_type": "ipv4", "value": "1.2.3.4", "source": "net",
+             "tags": [], "severity": "HIGH", "meta": {}},
+        ])
+        db.insert_timeline_events("s1", [
+            {"datetime": "2026-01-01T00:00:00Z", "message": "m",
+             "host": "h", "user": "u", "source_file": ""},
+        ])
+        db.insert_artifact("s1", "report", "/tmp/r.html", "html")
+        db.save_checkpoint("s1", "users", None, None, 0, 1)
+
+        assert len(db.get_findings_by_scan("s1")) == 1
+        assert len(db.get_iocs_by_scan("s1")) == 1
+        assert len(db.get_timeline_by_scan("s1")) == 1
+        assert len(db.get_artifacts_by_scan("s1")) == 1
+        assert db.load_checkpoint("s1", "users", None) is not None
+
+        removed = db.delete_scan("s1")
+        assert removed == 1
+
+        assert db.get_scan("s1") is None
+        assert len(db.get_findings_by_scan("s1")) == 0
+        assert len(db.get_iocs_by_scan("s1")) == 0
+        assert len(db.get_timeline_by_scan("s1")) == 0
+        assert len(db.get_artifacts_by_scan("s1")) == 0
+        assert db.load_checkpoint("s1", "users", None) is None
+
+        # deleting missing returns 0
+        assert db.delete_scan("s1") == 0
+    finally:
+        db.close()
+
+
+def test_user_version(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        assert db.user_version == 1
+    finally:
+        db.close()

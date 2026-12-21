@@ -4,27 +4,32 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import json
 import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
 
 from vindex import display_version
 from vindex.branding import print_banner
-from vindex.checkpoint.store import CheckpointStore
+from vindex.checkpoint.store import CheckpointStore, DEFAULT_DB_PATH
 from vindex.config import _INTERNAL_RULES_ROOT, OutputHandlerConfig, load_config
 from vindex.core.cleaner import Cleaner
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
+from vindex.ioc.export import extract_iocs_from_findings, load_findings, write_export
 from vindex.ioc.feeds import FEEDS
 from vindex.models import RuleMatch, ScanResult
+from vindex.output.sqlite_db import SQLiteOutputDB
+from vindex.pseudo.bundle import anonymize_findings, build_ai_bundle, render_ai_bundle
+from vindex.pseudo.store import MappingStore
 from vindex.persistent import (
     component_status,
     extra_dir,
@@ -130,211 +135,592 @@ def _consume_help_value(
     return value  # type: ignore[no-any-return]
 
 
+def _interactive_terminal() -> bool:
+    """True when stdin is a TTY (safe to prompt the user)."""
+
+    import sys
+
+    return sys.stdin.isatty()
+
+
 @app.command()
-def version() -> None:
-    """Show the Vindex version."""
-
-    console.print(f"[bold #F59E0B]Vindex[/] [dim]v{display_version()}[/]")
-
-
-@app.command(
-    help="Reinstall Vindex from its install source (PyPI, git or a local checkout)."
-)
-def upgrade(
-    # --- Origine -----------------------------------------------------------
-    source: Annotated[
-        str | None,
-        typer.Option(
-            "--source",
-            help="Install source: local path, git+URL, or pip spec. When omitted, "
-            "Vindex auto-detects how it was installed (pip direct_url.json).",
+def ai_decode(
+    mapping: Annotated[str, typer.Option(
+        "--mapping",
+        help="SQLite mapping DB",
+        callback=_consume_help_value,
+    )],
+    input: Annotated[str, typer.Option(
+        "--input",
+        help="LLM response file (JSON/JSONL/text)",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[
+        str | None, typer.Option(
+            "--output",
+            help="Decoded output path (default: stdout)",
             callback=_consume_help_value,
-            rich_help_panel="Origine",
-        ),
+        )
     ] = None,
-    branch: Annotated[
-        str | None,
-        typer.Option(
-            "--branch",
-            help="Git branch to check out and pull before reinstalling (default: main).",
+    fuzzy: Annotated[
+        bool, typer.Option("--fuzzy/--no-fuzzy", help="Tolerate LLM-mutated tokens")
+    ] = True,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
             callback=_consume_help_value,
-            rich_help_panel="Origine",
-        ),
-    ] = None,
-    # --- Comportamento -----------------------------------------------------
-    check: Annotated[
-        bool,
-        typer.Option(
-            "--check",
-            "--dry-run",
-            help="Show the exact command that would run, then exit without changing anything.",
-            rich_help_panel="Comportamento",
-        ),
-    ] = False,
-    pull: Annotated[
-        bool | None,
-        typer.Option(
-            "--pull/--no-pull",
-            help="Run git pull before reinstalling (default: automatic for git checkouts).",
-            rich_help_panel="Comportamento",
-        ),
-    ] = None,
-    no_deps: Annotated[
-        bool,
-        typer.Option(
-            "--no-deps",
-            help="Reinstall Vindex only, leave its dependencies untouched.",
-            rich_help_panel="Comportamento",
-        ),
-    ] = False,
-    editable: Annotated[
-        bool | None,
-        typer.Option(
-            "--editable/--no-editable",
-            help="Install Vindex in editable mode (changes take effect immediately).",
-            rich_help_panel="Comportamento",
-        ),
-    ] = None,
-    python: Annotated[
-        str | None,
-        typer.Option(
-            "--python",
-            help="Interpreter to install into (e.g. .venv/bin/python); default: the current one.",
-            callback=_consume_help_value,
-            rich_help_panel="Comportamento",
-        ),
-    ] = None,
-    break_system: Annotated[
-        bool,
-        typer.Option(
-            "--break-system-packages",
-            help="Allow pip to modify an externally-managed Python (PEP 668).",
-            rich_help_panel="Comportamento",
-        ),
-    ] = False,
-    no_venv: Annotated[
-        bool,
-        typer.Option(
-            "--no-venv",
-            help="Do not auto-detect and use a project .venv when run outside one.",
-            rich_help_panel="Comportamento",
-        ),
-    ] = False,
-    yes: Annotated[
-        bool, typer.Option("--yes", "-y", help="Do not ask for confirmation before reinstalling")
-    ] = False,
+        )
+    ] = "text",
 ) -> None:
-    """Reinstall Vindex from its install source (PyPI, git or a local checkout).
+    """Restore original values in an AI response using a scan's mapping DB."""
 
-    Detects how Vindex was installed (pip's ``direct_url.json``), can
-    ``git pull`` a local checkout first (on ``main`` unless ``--branch`` is
-    given), then reruns ``pip install``. Use ``--check`` to see the exact
-    command without running it.
+    from vindex.pseudo import MappingStore
 
-    Examples:
+    mapping_path = Path(mapping).expanduser()
+    if not mapping_path.exists():
+        console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+        raise typer.Exit(code=1)
 
-      vindex upgrade --check
-      vindex upgrade --source git+https://github.com/crazyworlds/vindex.git --branch main
-      vindex upgrade --python .venv/bin/python --yes
+    store = MappingStore.from_path(mapping_path)
+    try:
+        pairs = store.pairs()
+        text = Path(input).expanduser().read_text(encoding="utf-8")
+        decoded = _decode_exact(text, pairs)
+        if fuzzy:
+            decoded = _decode_fuzzy(decoded, pairs)
+    finally:
+        store.close()
+
+    if output_format == "json":
+        import json
+        result = {"decoded": decoded, "mappings_used": len(pairs)}
+        if output:
+            Path(output).expanduser().write_text(json.dumps(result, indent=2), encoding="utf-8")
+        else:
+            console.print(json.dumps(result, indent=2))
+    else:
+        if output:
+            Path(output).expanduser().write_text(decoded, encoding="utf-8")
+            console.print(f"[green]Decoded[/green] {len(pairs)} mapping(s) -> {output}")
+        else:
+            console.print(decoded)
+
+
+@app.command()
+def ai_encode(
+    input: Annotated[str, typer.Option(
+        "--input",
+        help="Scan results file (JSONL/JSON)",
+        callback=_consume_help_value,
+    )],
+    mapping: Annotated[str, typer.Option(
+        "--mapping",
+        help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[
+        str | None, typer.Option(
+            "--output",
+            "-o",
+            help="Output path (default: stdout)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+) -> None:
+    """Pseudonymize an already-executed scan's results using a mapping DB."""
+
+    from vindex.ioc.export import load_findings
+    from vindex.pseudo.bundle import anonymize_findings
+    from vindex.pseudo.store import MappingStore
+
+    input_path = Path(input).expanduser()
+    if not input_path.exists():
+        console.print(f"[red]Scan results not found: {input_path}[/red]")
+        raise typer.Exit(code=1)
+
+    mapping_path = Path(mapping).expanduser()
+    if not mapping_path.exists():
+        console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+        raise typer.Exit(code=1)
+
+    findings = load_findings(input_path)
+    store = MappingStore.from_path(mapping_path)
+    try:
+        anon = anonymize_findings(findings, store)
+    finally:
+        store.close()
+
+    text = "".join(json.dumps(f, ensure_ascii=False, default=str) + "\n" for f in anon)
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.write_text(text, encoding="utf-8")
+        console.print(f"[green]Anonymized[/green] {len(anon)} finding(s) -> {out_path}")
+    else:
+        console.print(text, end="")
+
+
+@app.command()
+def ai_export(
+    input: Annotated[str | None, typer.Option(
+        "--input",
+        help="Scan results file (JSONL/JSON)",
+        callback=_consume_help_value,
+    )] = None,
+    mapping: Annotated[
+        str | None, typer.Option(
+            "--mapping",
+            help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    output: Annotated[
+        str | None, typer.Option(
+            "--output",
+            "-o",
+            help="Output path (default: stdout)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Output format: json, markdown",
+            callback=_consume_help_value,
+        )
+    ] = "json",
+    scan_id: Annotated[
+        str | None, typer.Option("--scan-id", help="Scan id to stamp on the packet / load findings from DB")
+    ] = None,
+    title: Annotated[str | None, typer.Option("--title", help="Packet title")] = None,
+    max_tokens: Annotated[
+        int, typer.Option("--max-tokens", help="Token budget for the packet")
+    ] = 8000,
+    db_path: Annotated[
+        str | None, typer.Option(
+            "--db-path",
+            help="Unified output database path (used with --scan-id)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+) -> None:
+    """Build a compact anonymized LLM triage packet from scan results.
+
+    When ``--scan-id`` is given, findings are read from the unified output
+    database (default ``--db-path``) instead of ``--input``.
     """
 
-    from vindex.upgrade import (
-        _externally_managed,
-        _in_venv,
-        find_venv_python,
-        plan_upgrade,
-        run_upgrade,
-        venv_project,
-    )
+    from vindex.ioc.export import load_findings
+    from vindex.pseudo.bundle import build_ai_bundle
+    from vindex.pseudo.store import MappingStore
 
-    python_to_use = python
-    if python_to_use is None and not no_venv and not _in_venv():
-        detected = find_venv_python()
-        if not detected:
-            # Editable installs keep their venv next to the project source,
-            # so also look in the directory where the vindex package itself
-            # lives (cwd may be an unrelated checkout).
-            try:
-                import vindex as _vindex_pkg
+    if scan_id:
+        if input:
+            console.print("[yellow]--input ignored when --scan-id is set[/yellow]")
+        db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
+        try:
+            findings = db.get_findings_by_scan(scan_id)
+        finally:
+            db.close()
+    else:
+        if not input:
+            console.print("[red]--input is required unless --scan-id is set[/red]")
+            raise typer.Exit(code=1)
+        findings = load_findings(Path(input).expanduser())
 
-                _vindex_dir = Path(_vindex_pkg.__file__).resolve().parent.parent
-                detected = find_venv_python(_vindex_dir)
-            except Exception:  # noqa: BLE001 - best effort
-                pass
-        if not detected and _externally_managed():
-            # No venv found and system Python is externally managed (PEP 668):
-            # create a project venv under the persistent install dir so the
-            # upgrade can proceed without --break-system-packages.
-            try:
-                import vindex as _vindex_pkg
-
-                _vindex_dir = Path(_vindex_pkg.__file__).resolve().parent.parent
-                detected = find_venv_python(_vindex_dir) or str(
-                    Path.home() / ".local" / "vindex" / ".venv" / "bin" / "python"
-                )
-                _venv_dir = Path(detected).resolve().parent.parent
-                if not _venv_dir.exists():
-                    console.print(
-                        f"Creating project venv at [dim]{_venv_dir}[/] ..."
-                    )
-                    subprocess.run(
-                        [sys.executable, "-m", "venv", str(_venv_dir)], check=True
-                    )
-                console.print(f"Using project venv: [dim]{detected}[/]")
-            except Exception as exc:  # noqa: BLE001
-                console.print(f"[red]Cannot auto-create venv: {exc}[/red]")
-        if detected:
-            python_to_use = detected
-            if source is None:
-                project = venv_project(detected)
-                if project is not None:
-                    source = str(project)
-
-    plan = plan_upgrade(
-        source,
-        no_deps=no_deps,
-        editable=editable,
-        pull=pull,
-        python=python_to_use,
-        break_system=break_system,
-        branch=branch,
-    )
-    console.print(f"[bold]Vindex[/] current version: [cyan]{plan.version}[/]")
-    console.print(f"Install source: {plan.describe()}")
-    console.print(f"Interpreter: [dim]{plan.interpreter}[/]")
-    if plan.pull and plan.source:
-        if plan.branch:
-            console.print(
-                f"git checkout: [dim]git -C {plan.source} checkout {plan.branch}[/]"
-            )
-        console.print(f"git pull: [dim]git -C {plan.source} pull --ff-only[/]")
-    console.print(f"Command: [dim]{' '.join(plan.pip_args)}[/]")
-    if plan.blocked_reason:
-        style = "yellow" if check else "red"
-        console.print(f"[{style}]{plan.blocked_reason}[/{style}]")
-        if not check:
-            raise typer.Exit(1)
-    if check:
-        return
-    if not yes and console.is_terminal:
-        typer.confirm("Proceed with reinstall?", abort=True)
-    code = run_upgrade(plan)
-    if code != 0:
-        raise typer.Exit(code)
-    console.print(
-        "[green]Upgrade complete.[/] Restart the shell if the `vindex` "
-        "script was in use."
-    )
-
-
-def _interactive_terminal() -> bool:
-    """True when stdin/stdout are attached to a real terminal."""
+    store = None
+    if mapping:
+        mapping_path = Path(mapping).expanduser()
+        if not mapping_path.exists():
+            console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+            raise typer.Exit(code=1)
+        store = MappingStore.from_path(mapping_path)
 
     try:
-        return sys.stdin.isatty() and sys.stdout.isatty()
-    except Exception:
-        return False
+        rendered, packet = build_ai_bundle(
+            findings,
+            output_format=output_format,
+            max_tokens=max_tokens,
+            scan_id=scan_id,
+            title=title,
+            mapping=store,
+        )
+    finally:
+        if store is not None:
+            store.close()
 
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.write_text(rendered, encoding="utf-8")
+        console.print(f"[green]Bundle written[/green] {len(packet.get('findings') or [])} finding(s) -> {out_path}")
+    else:
+        console.print(rendered)
+
+
+@app.command()
+def timeline_export(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose timeline events to export",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output timeline CSV path (default: stdout)",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str | None, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    scope: Annotated[
+        str, typer.Option(
+            "--scope",
+            help="Export scope: all or matches (only rows with a finding)",
+            callback=_consume_help_value,
+        )
+    ] = "all",
+) -> None:
+    """Export a scan's timeline events as a Timesketch-compatible CSV.
+
+    Reads ``timeline_events`` from the unified output database (default
+    ``--db-path``). ``--scope matches`` keeps only rows carrying a sigma/ioc/yara
+    finding, mirroring :class:`vindex.config.TimelineConfig`.
+    """
+
+    import csv
+    import sys
+
+    from vindex.core.timeline import TIMELINE_COLUMNS, has_finding
+
+    if scope not in ("all", "matches"):
+        console.print("[red]--scope must be 'all' or 'matches'[/red]")
+        raise typer.Exit(code=2)
+
+    db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
+    try:
+        rows = db.get_timeline_by_scan(scan_id)
+    finally:
+        db.close()
+
+    if not rows:
+        console.print("[yellow]No timeline events found[/yellow]")
+        return
+
+    def _iter():
+        for row in rows:
+            values = [row.get(name, "") for name in TIMELINE_COLUMNS]
+            if scope == "matches" and not has_finding(values):
+                continue
+            yield {name: row.get(name, "") for name in TIMELINE_COLUMNS}
+
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=TIMELINE_COLUMNS)
+            writer.writeheader()
+            count = 0
+            for row in _iter():
+                writer.writerow(row)
+                count += 1
+        console.print(f"[green]Timeline export[/green] {count} event(s) -> {out_path}")
+    else:
+        writer = csv.DictWriter(sys.stdout, fieldnames=TIMELINE_COLUMNS)
+        writer.writeheader()
+        count = 0
+        for row in _iter():
+            writer.writerow(row)
+            count += 1
+        console.print(f"[green]Timeline export[/green] {count} event(s) -> stdout", file=sys.stderr)
+
+
+@app.command()
+def plaso_export(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose timeline events to export",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output plaso L2T CSV path",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str | None, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    scope: Annotated[
+        str, typer.Option(
+            "--scope",
+            help="Export scope: all or matches (only rows with a finding)",
+            callback=_consume_help_value,
+        )
+    ] = "all",
+) -> None:
+    """Export a scan's timeline events as a plaso log2timeline (L2T) CSV.
+
+    Reads ``timeline_events`` from the unified output database (default
+    ``--db-path``) and reuses :mod:`vindex.output.plaso`. ``--scope matches``
+    keeps only rows carrying a sigma/ioc/yara finding, mirroring
+    :class:`vindex.config.PlasoConfig`.
+    """
+
+    if scope not in ("all", "matches"):
+        console.print("[red]--scope must be 'all' or 'matches'[/red]")
+        raise typer.Exit(code=2)
+
+    if output is None:
+        console.print("[red]--output is required for plaso export[/red]")
+        raise typer.Exit(code=1)
+
+    from vindex.output.plaso import write_plaso_csv_from_rows
+
+    db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
+    try:
+        rows = db.get_timeline_by_scan(scan_id)
+    finally:
+        db.close()
+
+    if not rows:
+        console.print("[yellow]No timeline events found[/yellow]")
+        return
+
+    def _iter():
+        for row in rows:
+            values = [row.get(name, "") for name in TIMELINE_COLUMNS]
+            if scope == "matches" and not has_finding(values):
+                continue
+            yield {name: row.get(name, "") for name in TIMELINE_COLUMNS}
+
+    count = write_plaso_csv_from_rows(_iter(), Path(output).expanduser(),
+                                       only_findings=(scope == "matches"))
+    console.print(f"[green]Plaso export[/green] {count} event(s) -> {output}")
+
+
+@app.command()
+def init_config(
+    out: Annotated[str, typer.Option(
+        "--out",
+        "-o",
+        help="Output config path",
+        callback=_consume_help_value,
+    )] = "config.yaml",
+    preset: Annotated[
+        str | None, typer.Option(
+            "--preset",
+            help="Preset: minimal, full (default: full)",
+            callback=_consume_help_value,
+        )
+    ] = "full",
+) -> None:
+    """Generate a starter configuration file.
+
+    Presets:
+      full      All sections with commented examples (from config.example.yaml)
+      minimal   Essential sections only, uncommented for quick start
+    """
+
+    if preset == "minimal":
+        config_text = MINIMAL_CONFIG
+    elif preset == "full":
+        source = Path("config.example.yaml")
+        if not source.exists():
+            console.print("[red]config.example.yaml not found[/red]")
+            raise typer.Exit(code=1)
+        config_text = source.read_text(encoding="utf-8")
+    else:
+        console.print(f"[red]Unknown preset: {preset}. Use 'minimal' or 'full'[/red]")
+        raise typer.Exit(code=2)
+
+    Path(out).write_text(config_text, encoding="utf-8")
+    console.print(f"[green]Config written to {out}[/green] (preset: {preset})")
+
+
+@app.command()
+def ioc_export(
+    input: Annotated[str | None, typer.Option(
+        "--input",
+        help="Scan results file (JSONL/JSON)",
+        callback=_consume_help_value,
+    )] = None,
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output IOC feed path",
+        callback=_consume_help_value,
+    )] = None,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Export format: csv, stix2, firewall",
+            callback=_consume_help_value,
+        )
+    ] = "csv",
+    scan_id: Annotated[
+        str | None, typer.Option(
+            "--scan-id",
+            help="Load findings from the unified output DB for this scan id",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    db_path: Annotated[
+        str | None, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = None,
+) -> None:
+    """Export containment IOCs (attacker IPs, webshell hashes, C2 domains).
+
+    When ``--scan-id`` is given, findings are read from the unified output
+    database (default ``--db-path``) instead of ``--input``. This requires
+    ``--output`` to be provided.
+    """
+
+    from vindex.ioc.export import extract_iocs_from_findings, load_findings, write_export
+
+    if scan_id:
+        if input:
+            console.print("[yellow]--input ignored when --scan-id is set[/yellow]")
+        db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
+        try:
+            findings = db.get_findings_by_scan(scan_id)
+        finally:
+            db.close()
+    else:
+        if not input:
+            console.print("[red]--input is required unless --scan-id is set[/red]")
+            raise typer.Exit(code=1)
+        findings = load_findings(Path(input).expanduser())
+
+    entries = extract_iocs_from_findings(findings)
+    if output is None:
+        console.print("[red]--output is required[/red]")
+        raise typer.Exit(code=1)
+    destination = write_export(entries, Path(output).expanduser(), output_format)
+    console.print(f"[green]IOC export[/green] {len(entries)} indicator(s) -> {destination}")
+
+
+@app.command(hidden=True)
+def list_tables(
+    db_uri: Annotated[
+        str | None, typer.Option("--db-uri", help="Database URI", callback=_consume_help_value)
+    ] = None,
+    config: Annotated[
+        str | None, typer.Option(
+            "--config",
+            "-c",
+            help="Config file (YAML)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    tables: Annotated[
+        str | None, typer.Option(
+            "--tables",
+            help="Comma-separated table patterns to include",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    exclude_tables: Annotated[
+        str | None,
+        typer.Option(
+            "--exclude-tables",
+            help="Comma-separated table patterns to exclude",
+            callback=_consume_help_value
+        )
+    ] = None,
+    schema: Annotated[
+        str | None, typer.Option(
+            "--schema",
+            help="Database schema to inspect",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
+    ] = "text",
+) -> None:
+    """Show tables and columns in a database."""
+
+    async def _list() -> None:
+        db_config = load_config(config).database if config else None
+        database = create_database(db_uri, db_config)
+        connection = await database.connect(db_uri, db_config)
+        try:
+            table_list = await database.list_tables(connection, schema)
+            if not table_list:
+                if output_format == "json":
+                    console.print("[]")
+                else:
+                    console.print("[yellow]No tables found[/yellow]")
+                return
+
+            include_patterns = (
+                [t.strip() for t in tables.split(",") if t.strip()] if tables else None
+            )
+            exclude_patterns = (
+                [t.strip() for t in exclude_tables.split(",") if t.strip()]
+                if exclude_tables
+                else None
+            )
+
+            import fnmatch
+            def matches(name: str) -> bool:
+                if include_patterns and not any(fnmatch.fnmatch(name, p) for p in include_patterns):
+                    return False
+                if exclude_patterns and any(fnmatch.fnmatch(name, p) for p in exclude_patterns):
+                    return False
+                return True
+
+            filtered = [t for t in table_list if matches(t)]
+
+            if output_format == "json":
+                import json
+                result = []
+                for table in filtered:
+                    columns = await database.get_columns(connection, table, schema)
+                    result.append({
+                        "table": table,
+                        "schema": schema,
+                        "columns": [
+                            {
+                                "name": c.name,
+                                "type": c.type,
+                                "is_primary_key": c.is_primary_key,
+                                "is_nullable": c.is_nullable,
+                            }
+                            for c in columns
+                        ]
+                    })
+                console.print(json.dumps(result, indent=2))
+            else:
+                for table in filtered:
+                    columns = await database.get_columns(connection, table, schema)
+                    console.print(f"\n[bold]{table}[/bold] ({len(columns)} column(s))")
+                    for column in columns:
+                        flags = ""
+                        if column.is_primary_key:
+                            flags += " [PK]"
+                        if column.is_nullable:
+                            flags += " NULL"
+                        console.print(f"  {column.name} ({column.type}){flags}")
+        finally:
+            await connection.close()
+
+    _run_async(_list())
 
 @app.command(help="Scan database, files, and/or logs against configured rules and IOCs.")
 def scan(
@@ -377,7 +763,7 @@ def scan(
             "--internal-network",
             help="Internal/NAT CIDR treated as local by Sigma local-IP filters and "
             "export anomaly analysis (repeatable or comma-separated, e.g. "
-            "--internal 193.94.10.0/24). Overrides network.internal from config.",
+            "--internal 10.0.0.0/8). Overrides network.internal from config.",
             rich_help_panel="Generale",
         ),
     ] = None,
@@ -400,7 +786,8 @@ def scan(
         typer.Option(
             "--db-uri",
             help="Override the database URI (e.g. sqlite:///target.db, "
-            "postgresql://user:pass@host/db, mysql://...). Enables the sql module.",
+            "postgresql://user:pass@host/db, "
+            "mysql+pymysql://user:pass@host:3306/db). Enables the sql module.",
             callback=_consume_help_value,
             rich_help_panel="Database",
         ),
@@ -613,7 +1000,7 @@ def scan(
         typer.Option(
             "--batch-size",
             help="Rows per database batch (default: from config).",
-            rich_help_panel="Comportamento",
+            rich_help_panel="Behavior",
         ),
     ] = None,
     workers: Annotated[
@@ -621,7 +1008,7 @@ def scan(
         typer.Option(
             "--workers",
             help="Parallel workers (default: from config).",
-            rich_help_panel="Comportamento",
+            rich_help_panel="Behavior",
         ),
     ] = None,
     resume: Annotated[
@@ -629,7 +1016,7 @@ def scan(
         typer.Option(
             "--resume/--no-resume",
             help="Resume from the last checkpoint if a previous scan was interrupted.",
-            rich_help_panel="Comportamento",
+            rich_help_panel="Behavior",
         ),
     ] = None,
     yara_engine: Annotated[
@@ -640,7 +1027,7 @@ def scan(
                 "YARA engine: auto (default; hybrid yara-x + yara-python fallback), "
                 "yara-python (legacy only), yara-x (Rust only)."
             ),
-            rich_help_panel="Comportamento",
+            rich_help_panel="Behavior",
         ),
     ] = None,
     output: Annotated[
@@ -666,7 +1053,7 @@ def scan(
         typer.Option(
             "--no-cache",
             help="Ignore the compiled-rule cache and recompile rules.",
-            rich_help_panel="Comportamento",
+            rich_help_panel="Behavior",
         ),
     ] = False,
     ai_report: Annotated[
@@ -690,7 +1077,7 @@ def scan(
         typer.Option(
             "--dry-run",
             help="Show the scan plan (modules, tables, paths) without scanning.",
-            rich_help_panel="Comportamento",
+            rich_help_panel="Behavior",
         ),
     ] = False,
     verbose: Annotated[
@@ -699,7 +1086,7 @@ def scan(
             "--verbose",
             "-v",
             help="Show per-rule skip details and progress while scanning.",
-            rich_help_panel="Comportamento",
+            rich_help_panel="Behavior",
         ),
     ] = False,
 ) -> None:
@@ -722,8 +1109,8 @@ def scan(
 
     async def _scan() -> None:
         settings = load_config(config)
-        # Modalità persistente: conf globale in ~/.config/vindex e definizioni
-        # (regole/IOC) in ~/.local/vindex. Attiva per default.
+        # Persistent mode: global config in ~/.config/vindex and definitions
+        # (rules/IOC) in ~/.local/vindex. Enabled by default.
         # I persistent dirs vengono aggiunti in testa ai path locali esistenti
         # (rules/external/...) senza mai sovrascriverli. Se le definizioni
         # mancano o sono obsolete, su terminale interattivo viene chiesto di
@@ -736,11 +1123,11 @@ def scan(
             if not_ok and _interactive_terminal():
                 parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
                 if typer.confirm(
-                    f"Dati persistenti non disponibili: {parts}. "
-                    f"Scaricarli ora in {root} (installazione completa)?",
+                    f"Persistent data not available: {parts}. "
+                    f"Download now into {root} (full installation)?",
                     default=True,
                 ):
-                    console.print("[bold]Download delle regole in corso...[/]")
+                    console.print("[bold]Downloading rules...[/]")
                     results = install_persistent(settings, only="all")
                     for result in results:
                         if result.ok:
@@ -756,15 +1143,15 @@ def scan(
                     if not_ok:
                         parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
                         console.print(
-                            f"[yellow]Ancora non disponibili dopo il download: {parts}[/yellow]"
+                            f"[yellow]Still not available after download: {parts}[/yellow]"
                         )
             if not_ok:
                 parts = ", ".join(f"{k} ({v})" for k, v in not_ok.items())
                 console.print(
-                    f"[yellow]Dati persistenti non disponibili: {parts}.[/yellow] "
-                    f"Uso i percorsi locali (rules/external/). Esegui "
-                    f"`vindex update` per scaricare le definizioni "
-                    f"in {root}."
+                    f"[yellow]Persistent data not available: {parts}.[/yellow] "
+                    f"Using local paths (rules/external/). Run "
+                    f"`vindex update` to download the definitions "
+                    f"into {root}."
                 )
             if yara_dir(settings).exists():
                 settings.rules.yara_dirs = [str(yara_dir(settings)), *settings.rules.yara_dirs]
@@ -824,7 +1211,7 @@ def scan(
                 settings.evtx.yara_dirs = remap_internal_paths(
                     settings.evtx.yara_dirs, settings
                 )
-            console.print(f"[dim]Modalità persistente: {root}[/dim]")
+            console.print(f"[dim]Persistent mode: {root}[/dim]")
         if ai_report is not None:
             settings.pseudonymization.enabled = ai_report
         if ai_suffix:
@@ -1169,67 +1556,34 @@ def scan(
 
     _run_async(_scan())
 
-
-_PSEUDO_TOKEN_RE = re.compile(r"[A-Za-z0-9_@.\-:/]+")
-_FUZZY_CUTOFF = 0.9
-_FUZZY_MIN_LEN = 6
-
-
-def _decode_exact(text: str, pairs: list[tuple[str, str]]) -> str:
-    """Replace exact pseudonym tokens with originals, longest token first."""
-
-    for pseudo, original in sorted(pairs, key=lambda pair: -len(pair[0])):
-        if pseudo and pseudo in text:
-            text = text.replace(pseudo, original)
-    return text
-
-
-def _decode_fuzzy(text: str, pairs: list[tuple[str, str]]) -> str:
-    """Best-effort restore of LLM-mutated tokens (casing/punctuation drift)."""
-
-    pseudo_map = {pseudo: original for pseudo, original in pairs if pseudo}
-    if not pseudo_map:
-        return text
-    # Case-insensitive candidate map: an LLM frequently upper/lowercases tokens.
-    lowered_map = {pseudo.lower(): pseudo for pseudo in pseudo_map}
-
-    def _restore(match: re.Match[str]) -> str:
-        token = match.group(0)
-        if token in pseudo_map:
-            return pseudo_map[token]
-        lowered = token.lower()
-        if lowered in lowered_map:
-            return pseudo_map[lowered_map[lowered]]
-        if len(token) < _FUZZY_MIN_LEN:
-            return token
-        close = difflib.get_close_matches(lowered, list(lowered_map), n=1, cutoff=_FUZZY_CUTOFF)
-        return pseudo_map[lowered_map[close[0]]] if close else token
-
-    return _PSEUDO_TOKEN_RE.sub(_restore, text)
-
-
 @app.command()
-def ai_decode(
-    mapping: Annotated[str, typer.Option(
-        "--mapping",
-        help="SQLite mapping DB",
-        callback=_consume_help_value,
-    )],
-    input: Annotated[str, typer.Option(
-        "--input",
-        help="LLM response file (JSON/JSONL/text)",
-        callback=_consume_help_value,
-    )],
-    output: Annotated[
+def scenarios(
+    config: Annotated[
         str | None, typer.Option(
-            "--output",
-            help="Decoded output path (default: stdout)",
+            "--config",
+            "-c",
+            help="Config file (YAML)",
             callback=_consume_help_value,
         )
     ] = None,
-    fuzzy: Annotated[
-        bool, typer.Option("--fuzzy/--no-fuzzy", help="Tolerate LLM-mutated tokens")
+    check: Annotated[
+        bool, typer.Option("--check", help="Validate every scenario query")
+    ] = False,
+    severity: Annotated[
+        str | None,
+        typer.Option(
+            "--severity", help="Filter by severity: LOW, MEDIUM, HIGH, CRITICAL"
+        )
+    ] = None,
+    tags: Annotated[
+        str | None, typer.Option("--tags", help="Comma-separated tags to filter (AND match)")
+    ] = None,
+    enabled_only: Annotated[
+        bool, typer.Option("--enabled-only/--all", help="Show only enabled scenarios")
     ] = True,
+    names_only: Annotated[
+        bool, typer.Option("--names-only", help="Output only scenario names (for scripting)")
+    ] = False,
     output_format: Annotated[
         str, typer.Option(
             "--format",
@@ -1238,134 +1592,96 @@ def ai_decode(
         )
     ] = "text",
 ) -> None:
-    """Restore original values in an AI response using a scan's mapping DB."""
+    """List the read-only SQL correlation scenarios and optionally validate them."""
 
-    from vindex.pseudo import MappingStore
-
-    mapping_path = Path(mapping).expanduser()
-    if not mapping_path.exists():
-        console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
-        raise typer.Exit(code=1)
-
-    store = MappingStore.from_path(mapping_path)
     try:
-        pairs = store.pairs()
-        text = Path(input).expanduser().read_text(encoding="utf-8")
-        decoded = _decode_exact(text, pairs)
-        if fuzzy:
-            decoded = _decode_fuzzy(decoded, pairs)
-    finally:
-        store.close()
+        settings = load_config(config)
+        loaded = ScenarioLoader.load(settings)
+    except (OSError, ValueError, VindexError) as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1) from None
+
+    if not loaded:
+        if output_format == "json":
+            console.print("[]")
+        else:
+            console.print("[yellow]No scenarios configured.[/yellow]")
+        return
+
+    # Filter
+    if severity:
+        loaded = [s for s in loaded if s.severity.upper() == severity.upper()]
+    if tags:
+        tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+        loaded = [s for s in loaded if all(t in s.tags for t in tag_list)]
+    if enabled_only:
+        loaded = [s for s in loaded if s.enabled]
+
+    failures = 0
+    results = []
+
+    for scenario in loaded:
+        tables = ", ".join(f"{alias}={suffix}" for alias, suffix in scenario.tables.items())
+        scenario_result = {
+            "name": scenario.name,
+            "description": scenario.description,
+            "severity": scenario.severity,
+            "tags": scenario.tags,
+            "enabled": scenario.enabled,
+            "tables": dict(scenario.tables),
+            "source": scenario.source or "config",
+            "queries": {
+                "query": scenario.query,
+                "mysql": scenario.mysql,
+                "postgresql": scenario.postgresql,
+                "sqlite": scenario.sqlite,
+            },
+            "limit": scenario.limit,
+            "validation": {}
+        }
+
+        if names_only:
+            if output_format == "text":
+                console.print(scenario.name)
+            continue
+
+        if check:
+            queries = {
+                "query": scenario.query,
+                "mysql": scenario.mysql,
+                "postgresql": scenario.postgresql,
+                "sqlite": scenario.sqlite,
+            }
+            for dialect, sql in queries.items():
+                if not sql:
+                    continue
+                try:
+                    validate_query(sql)
+                    scenario_result["validation"][dialect] = {"valid": True}
+                except VindexError as exc:
+                    failures += 1
+                    scenario_result["validation"][dialect] = {"valid": False, "error": str(exc)}
+                    if output_format == "text":
+                        console.print(f"  [red]{dialect}: {exc}[/red]")
+
+        if output_format == "text" and not names_only:
+            console.print(
+                f"[bold]{scenario.name}[/bold] ({scenario.severity}) "
+                f"tables: {tables or '-'} source: {scenario.source or 'config'}"
+            )
+
+        results.append(scenario_result)
 
     if output_format == "json":
         import json
-        result = {"decoded": decoded, "mappings_used": len(pairs)}
-        if output:
-            Path(output).expanduser().write_text(json.dumps(result, indent=2), encoding="utf-8")
-        else:
-            console.print(json.dumps(result, indent=2))
-    else:
-        if output:
-            Path(output).expanduser().write_text(decoded, encoding="utf-8")
-            console.print(f"[green]Decoded[/green] {len(pairs)} mapping(s) -> {output}")
-        else:
-            console.print(decoded)
+        console.print(json.dumps({
+            "scenarios": results,
+            "total": len(results),
+            "validation_failures": failures if check else 0
+        }, indent=2))
 
-
-@app.command()
-def init_config(
-    out: Annotated[str, typer.Option(
-        "--out",
-        "-o",
-        help="Output config path",
-        callback=_consume_help_value,
-    )] = "config.yaml",
-    preset: Annotated[
-        str | None, typer.Option(
-            "--preset",
-            help="Preset: minimal, full (default: full)",
-            callback=_consume_help_value,
-        )
-    ] = "full",
-) -> None:
-    """Generate a starter configuration file.
-
-    Presets:
-      full      All sections with commented examples (from config.example.yaml)
-      minimal   Essential sections only, uncommented for quick start
-    """
-
-    if preset == "minimal":
-        config_text = MINIMAL_CONFIG
-    elif preset == "full":
-        source = Path("config.example.yaml")
-        if not source.exists():
-            console.print("[red]config.example.yaml not found[/red]")
-            raise typer.Exit(code=1)
-        config_text = source.read_text(encoding="utf-8")
-    else:
-        console.print(f"[red]Unknown preset: {preset}. Use 'minimal' or 'full'[/red]")
-        raise typer.Exit(code=2)
-
-    Path(out).write_text(config_text, encoding="utf-8")
-    console.print(f"[green]Config written to {out}[/green] (preset: {preset})")
-
-
-MINIMAL_CONFIG = """
-# Vindex minimal configuration — uncomment and adjust as needed
-scan:
-  modules: ["sql"]          # sql, files, logs, evtx
-  # tables: ["*"]
-  # batch_size: 10000
-
-database:
-  uri: "sqlite:///target.db"
-  # type: postgresql
-  # host: localhost
-  # username: vindex
-  # password: ${ENV:DB_PASSWORD}
-  # database: app
-
-files:
-  paths: []                 # e.g. ["/var/www", "/tmp/uploads"]
-  exclude: ["**/.git/**", "**/node_modules/**"]
-  max_file_size: 67108864
-
-logs:
-  paths: []                 # e.g. ["/var/log/nginx/*.log"]
-  format: auto
-  sigma_dirs: ["rules/external/sigma", "rules/internal/web-logs"]
-
-rules:
-  yara_dirs: ["rules/internal/yara", "rules/external/yara"]
-  sigma_dirs: ["rules/external/sigma"]
-  cache_dir: "~/.cache/vindex/rules"
-
-iocs:
-  dirs: ["rules/external/iocs"]
-
-update:
-  sigma_dest: "rules/external/sigma"
-  yara_dest: "rules/external/yara"
-  hayabusa_dest: "rules/external/hayabusa"
-  extra_rules_dir: "rules/external/extra"
-  ioc_dir: "rules/external/iocs"
-  feeds:
-    - tweetfeed
-    - c2intel-domains
-    - c2intel-ips
-    - et-compromised
-    - spamhaus-drop
-    - openphish
-  standard_sources: true
-
-output:
-  handlers:
-    - type: console
-    - type: html
-      path: "results/scan_${TIMESTAMP}.html"
-""".strip() + "\n"
-
+    if check and failures:
+        raise typer.Exit(code=1)
 
 @app.command()
 def test_rules(
@@ -1500,436 +1816,6 @@ def test_rules(
 
     _run_async(_test())
 
-
-@app.command()
-def list_tables(
-    db_uri: Annotated[
-        str | None, typer.Option("--db-uri", help="Database URI", callback=_consume_help_value)
-    ] = None,
-    config: Annotated[
-        str | None, typer.Option(
-            "--config",
-            "-c",
-            help="Config file (YAML)",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    tables: Annotated[
-        str | None, typer.Option(
-            "--tables",
-            help="Comma-separated table patterns to include",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    exclude_tables: Annotated[
-        str | None,
-        typer.Option(
-            "--exclude-tables",
-            help="Comma-separated table patterns to exclude",
-            callback=_consume_help_value
-        )
-    ] = None,
-    schema: Annotated[
-        str | None, typer.Option(
-            "--schema",
-            help="Database schema to inspect",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    output_format: Annotated[
-        str, typer.Option(
-            "--format",
-            help="Output format: text, json",
-            callback=_consume_help_value,
-        )
-    ] = "text",
-) -> None:
-    """Show tables and columns in a database."""
-
-    async def _list() -> None:
-        db_config = load_config(config).database if config else None
-        database = create_database(db_uri, db_config)
-        connection = await database.connect(db_uri, db_config)
-        try:
-            table_list = await database.list_tables(connection, schema)
-            if not table_list:
-                if output_format == "json":
-                    console.print("[]")
-                else:
-                    console.print("[yellow]No tables found[/yellow]")
-                return
-
-            include_patterns = (
-                [t.strip() for t in tables.split(",") if t.strip()] if tables else None
-            )
-            exclude_patterns = (
-                [t.strip() for t in exclude_tables.split(",") if t.strip()]
-                if exclude_tables
-                else None
-            )
-
-            import fnmatch
-            def matches(name: str) -> bool:
-                if include_patterns and not any(fnmatch.fnmatch(name, p) for p in include_patterns):
-                    return False
-                if exclude_patterns and any(fnmatch.fnmatch(name, p) for p in exclude_patterns):
-                    return False
-                return True
-
-            filtered = [t for t in table_list if matches(t)]
-
-            if output_format == "json":
-                import json
-                result = []
-                for table in filtered:
-                    columns = await database.get_columns(connection, table, schema)
-                    result.append({
-                        "table": table,
-                        "schema": schema,
-                        "columns": [
-                            {
-                                "name": c.name,
-                                "type": c.type,
-                                "is_primary_key": c.is_primary_key,
-                                "is_nullable": c.is_nullable,
-                            }
-                            for c in columns
-                        ]
-                    })
-                console.print(json.dumps(result, indent=2))
-            else:
-                for table in filtered:
-                    columns = await database.get_columns(connection, table, schema)
-                    console.print(f"\n[bold]{table}[/bold] ({len(columns)} column(s))")
-                    for column in columns:
-                        flags = ""
-                        if column.is_primary_key:
-                            flags += " [PK]"
-                        if column.is_nullable:
-                            flags += " NULL"
-                        console.print(f"  {column.name} ({column.type}){flags}")
-        finally:
-            await connection.close()
-
-    _run_async(_list())
-
-
-@app.command()
-def scenarios(
-    config: Annotated[
-        str | None, typer.Option(
-            "--config",
-            "-c",
-            help="Config file (YAML)",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    check: Annotated[
-        bool, typer.Option("--check", help="Validate every scenario query")
-    ] = False,
-    severity: Annotated[
-        str | None,
-        typer.Option(
-            "--severity", help="Filter by severity: LOW, MEDIUM, HIGH, CRITICAL"
-        )
-    ] = None,
-    tags: Annotated[
-        str | None, typer.Option("--tags", help="Comma-separated tags to filter (AND match)")
-    ] = None,
-    enabled_only: Annotated[
-        bool, typer.Option("--enabled-only/--all", help="Show only enabled scenarios")
-    ] = True,
-    names_only: Annotated[
-        bool, typer.Option("--names-only", help="Output only scenario names (for scripting)")
-    ] = False,
-    output_format: Annotated[
-        str, typer.Option(
-            "--format",
-            help="Output format: text, json",
-            callback=_consume_help_value,
-        )
-    ] = "text",
-) -> None:
-    """List the read-only SQL correlation scenarios and optionally validate them."""
-
-    try:
-        settings = load_config(config)
-        loaded = ScenarioLoader.load(settings)
-    except (OSError, ValueError, VindexError) as exc:
-        console.print(f"[red]Error: {exc}[/red]")
-        raise typer.Exit(code=1) from None
-
-    if not loaded:
-        if output_format == "json":
-            console.print("[]")
-        else:
-            console.print("[yellow]No scenarios configured.[/yellow]")
-        return
-
-    # Filter
-    if severity:
-        loaded = [s for s in loaded if s.severity.upper() == severity.upper()]
-    if tags:
-        tag_list = [t.strip() for t in tags.split(",") if t.strip()]
-        loaded = [s for s in loaded if all(t in s.tags for t in tag_list)]
-    if enabled_only:
-        loaded = [s for s in loaded if s.enabled]
-
-    failures = 0
-    results = []
-
-    for scenario in loaded:
-        tables = ", ".join(f"{alias}={suffix}" for alias, suffix in scenario.tables.items())
-        scenario_result = {
-            "name": scenario.name,
-            "description": scenario.description,
-            "severity": scenario.severity,
-            "tags": scenario.tags,
-            "enabled": scenario.enabled,
-            "tables": dict(scenario.tables),
-            "source": scenario.source or "config",
-            "queries": {
-                "query": scenario.query,
-                "mysql": scenario.mysql,
-                "postgresql": scenario.postgresql,
-                "sqlite": scenario.sqlite,
-            },
-            "limit": scenario.limit,
-            "validation": {}
-        }
-
-        if names_only:
-            if output_format == "text":
-                console.print(scenario.name)
-            continue
-
-        if check:
-            queries = {
-                "query": scenario.query,
-                "mysql": scenario.mysql,
-                "postgresql": scenario.postgresql,
-                "sqlite": scenario.sqlite,
-            }
-            for dialect, sql in queries.items():
-                if not sql:
-                    continue
-                try:
-                    validate_query(sql)
-                    scenario_result["validation"][dialect] = {"valid": True}
-                except VindexError as exc:
-                    failures += 1
-                    scenario_result["validation"][dialect] = {"valid": False, "error": str(exc)}
-                    if output_format == "text":
-                        console.print(f"  [red]{dialect}: {exc}[/red]")
-
-        if output_format == "text" and not names_only:
-            console.print(
-                f"[bold]{scenario.name}[/bold] ({scenario.severity}) "
-                f"tables: {tables or '-'} source: {scenario.source or 'config'}"
-            )
-
-        results.append(scenario_result)
-
-    if output_format == "json":
-        import json
-        console.print(json.dumps({
-            "scenarios": results,
-            "total": len(results),
-            "validation_failures": failures if check else 0
-        }, indent=2))
-
-    if check and failures:
-        raise typer.Exit(code=1)
-
-
-def _perform_update(
-    config: str | None,
-    only: str,
-    abusech_key: str | None,
-    list_sources: bool,
-    dry_run: bool = False,
-    output_format: str = "text",
-) -> None:
-    """Shared implementation for ``update`` and ``update-all``."""
-
-    try:
-        settings = load_config(config)
-    except (OSError, ValueError, VindexError) as exc:
-        console.print(f"[red]Error: {exc}[/red]")
-        raise typer.Exit(code=1) from None
-
-    if only not in ("all", "base", "sources", "feeds", "emergency"):
-        console.print(
-            "[red]--only must be one of: base, sources, feeds, emergency, all[/red]"
-        )
-        raise typer.Exit(code=2)
-
-    runner = UpdateRunner(settings)
-
-    if list_sources:
-        update_config = settings.update
-        if output_format == "json":
-            import json
-            sources_list = []
-            for source in runner.sources():
-                sources_list.append({
-                    "name": source.name,
-                    "kind": source.kind,
-                    "url": source.url,
-                    "enabled": source.enabled,
-                })
-            console.print(json.dumps({
-                "base": {
-                    "sigma_dest": update_config.sigma_dest,
-                    "yara_dest": update_config.yara_dest,
-                    "hayabusa_dest": update_config.hayabusa_dest,
-                },
-                "extra_rules_dir": update_config.extra_rules_dir,
-                "ioc_dir": update_config.ioc_dir,
-                "feeds": update_config.feeds,
-                "sources": sources_list,
-            }, indent=2))
-        else:
-            console.print(
-                f"[bold]base[/bold] sigma={update_config.sigma_dest} "
-                f"yara={update_config.yara_dest} "
-                f"hayabusa={update_config.hayabusa_dest}"
-            )
-            console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
-            console.print(f"[bold]IOC dir[/bold] {update_config.ioc_dir}")
-            console.print(f"[bold]feeds[/bold] {', '.join(update_config.feeds) or '(none)'}")
-            for source in runner.sources():
-                state = "on" if source.enabled else "off"
-                console.print(
-                    f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
-                )
-        return
-
-    if dry_run:
-        # Show what would be updated without actually doing it
-        if output_format == "json":
-            import json
-            sources_list = []
-            if only in ("all", "sources", "emergency"):
-                for source in runner.sources():
-                    sources_list.append({
-                        "name": source.name,
-                        "kind": source.kind,
-                        "url": source.url,
-                        "enabled": source.enabled,
-                    })
-            
-            feeds_list = []
-            if only in ("all", "feeds", "emergency"):
-                update_config = settings.update
-                for feed_name in update_config.feeds:
-                    if feed_name in FEEDS:
-                        spec = FEEDS[feed_name]
-                        feeds_list.append({
-                            "name": feed_name,
-                            "requires_key": spec.requires_key,
-                            "description": spec.description,
-                        })
-                    else:
-                        feeds_list.append({
-                            "name": feed_name,
-                            "requires_key": False,
-                            "description": "Not configured",
-                        })
-            
-            console.print(json.dumps({
-                "scope": only,
-                "base_rules": only in ("all", "base", "emergency"),
-                "extra_sources": only in ("all", "sources", "emergency"),
-                "ioc_feeds": only in ("all", "feeds", "emergency"),
-                "sources": sources_list,
-                "feeds": feeds_list,
-            }, indent=2))
-        else:
-            console.print(f"[bold]Dry run:[/bold] would update '{only}'")
-            base = "yes" if only in ("all", "base", "emergency") else "no"
-            console.print(f"  Base rules (YARA/Sigma/Hayabusa): {base}")
-            sources = "yes" if only in ("all", "sources", "emergency") else "no"
-            console.print(f"  Extra sources: {sources}")
-            feeds = "yes" if only in ("all", "feeds", "emergency") else "no"
-            console.print(f"  IOC feeds: {feeds}")
-            
-            # Show source details
-            if only in ("all", "sources", "emergency"):
-                console.print("\n[bold]Extra sources:[/bold]")
-                for source in runner.sources():
-                    state = "on" if source.enabled else "off"
-                    console.print(
-                        f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
-                    )
-            
-            # Show feed details
-            if only in ("all", "feeds", "emergency"):
-                console.print("\n[bold]IOC feeds:[/bold]")
-                update_config = settings.update
-                for feed_name in update_config.feeds:
-                    if feed_name in FEEDS:
-                        spec = FEEDS[feed_name]
-                        marker = "key" if spec.requires_key else "free"
-                        console.print(f"  {feed_name:16} [{marker}] {spec.description}")
-                    else:
-                        console.print(f"  {feed_name:16} [unknown] Not configured")
-            
-            console.print("\n[yellow]Use without --dry-run to perform the update[/yellow]")
-        return
-
-    results = runner.run(only=only, auth_key=abusech_key)
-    failures = 0
-    indicators = 0
-    for result in results:
-        if result.ok:
-            detail = f"{result.count} item(s)" if result.count else "done"
-            if result.kind in ("ioc", "feed"):
-                indicators += result.count
-            console.print(
-                f"[green]{result.name}[/green] ({result.kind}): {detail} → {result.path}"
-            )
-        else:
-            failures += 1
-            console.print(f"[yellow]skip[/yellow] {result.name}: {result.error}")
-
-    if results:
-        console.print(
-            f"[bold]IOC indicators loaded:[/bold] {indicators} → "
-            f"{settings.update.ioc_dir}"
-        )
-
-    # Riepilogo regole interne bundle nel pacchetto (non scaricate, già presenti).
-    try:
-        yara_count = sum(
-            1
-            for p in _INTERNAL_RULES_ROOT.rglob("*")
-            if p.is_file() and p.suffix.lower() in (".yar", ".yara")
-        )
-        sigma_count = sum(
-            1
-            for p in _INTERNAL_RULES_ROOT.rglob("*")
-            if p.is_file() and p.suffix.lower() in (".yml", ".yaml")
-        )
-        python_count = sum(
-            1
-            for p in _INTERNAL_RULES_ROOT.rglob("*")
-            if p.is_file() and p.suffix.lower() == ".py"
-        )
-        console.print(
-            f"[bold]Regole interne bundle[/bold] → {_INTERNAL_RULES_ROOT}"
-        )
-        console.print(
-            f"  YARA: {yara_count}  Sigma: {sigma_count}  Python: {python_count}"
-        )
-    except OSError:
-        pass
-
-    if results and failures == len(results):
-        console.print("[red]Nothing could be updated.[/red]")
-        raise typer.Exit(code=1)
-
-
 @app.command()
 def update(
     config: Annotated[
@@ -2011,9 +1897,9 @@ def update(
         bool,
         typer.Option(
             "--persistent/--no-persistent",
-            help="Installa regole e IOC nella directory persistente (~/.local/vindex) "
-            "invece che nelle directory del repository (rules/external). "
-            "Attivo per default; usa --no-persistent per il comportamento legacy.",
+            help="Install rules and IOCs into the persistent directory (~/.local/vindex) "
+            "instead of the repository directories (rules/external). "
+            "Enabled by default; use --no-persistent for legacy behavior.",
         ),
     ] = True,
 ) -> None:
@@ -2066,7 +1952,7 @@ def update(
             console.print(f"[red]Error: {exc}[/red]")
             raise typer.Exit(code=1) from None
         results = install_persistent(settings, only=only, auth_key=abusech_key)
-        console.print(f"[bold]Installazione persistente[/bold] -> {persistent_root(settings)}")
+        console.print(f"[bold]Persistent installation[/bold] -> {persistent_root(settings)}")
         for result in results:
             if result.ok:
                 console.print(
@@ -2077,6 +1963,202 @@ def update(
         raise typer.Exit(code=0 if all(r.ok for r in results) else 1)
 
     _perform_update(config, only, abusech_key, list_sources, dry_run, output_format)
+
+@app.command(
+    help="Reinstall Vindex from its install source (PyPI, git or a local checkout)."
+)
+def upgrade(
+    # --- Origine -----------------------------------------------------------
+    source: Annotated[
+        str | None,
+        typer.Option(
+            "--source",
+            help="Install source: local path, git+URL, or pip spec. When omitted, "
+            "Vindex auto-detects how it was installed (pip direct_url.json).",
+            callback=_consume_help_value,
+            rich_help_panel="Origine",
+        ),
+    ] = None,
+    branch: Annotated[
+        str | None,
+        typer.Option(
+            "--branch",
+            help="Git branch to check out and pull before reinstalling (default: main).",
+            callback=_consume_help_value,
+            rich_help_panel="Origine",
+        ),
+    ] = None,
+    # --- Behavior ----------------------------------------------------------
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            "--dry-run",
+            help="Show the exact command that would run, then exit without changing anything.",
+            rich_help_panel="Behavior",
+        ),
+    ] = False,
+    pull: Annotated[
+        bool | None,
+        typer.Option(
+            "--pull/--no-pull",
+            help="Run git pull before reinstalling (default: automatic for git checkouts).",
+            rich_help_panel="Behavior",
+        ),
+    ] = None,
+    no_deps: Annotated[
+        bool,
+        typer.Option(
+            "--no-deps",
+            help="Reinstall Vindex only, leave its dependencies untouched.",
+            rich_help_panel="Behavior",
+        ),
+    ] = False,
+    editable: Annotated[
+        bool | None,
+        typer.Option(
+            "--editable/--no-editable",
+            help="Install Vindex in editable mode (changes take effect immediately).",
+            rich_help_panel="Behavior",
+        ),
+    ] = None,
+    python: Annotated[
+        str | None,
+        typer.Option(
+            "--python",
+            help="Interpreter to install into (e.g. .venv/bin/python); default: the current one.",
+            callback=_consume_help_value,
+            rich_help_panel="Behavior",
+        ),
+    ] = None,
+    break_system: Annotated[
+        bool,
+        typer.Option(
+            "--break-system-packages",
+            help="Allow pip to modify an externally-managed Python (PEP 668).",
+            rich_help_panel="Behavior",
+        ),
+    ] = False,
+    no_venv: Annotated[
+        bool,
+        typer.Option(
+            "--no-venv",
+            help="Do not auto-detect and use a project .venv when run outside one.",
+            rich_help_panel="Behavior",
+        ),
+    ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Do not ask for confirmation before reinstalling")
+    ] = False,
+) -> None:
+    """Reinstall Vindex from its install source (PyPI, git or a local checkout).
+
+    Detects how Vindex was installed (pip's ``direct_url.json``), can
+    ``git pull`` a local checkout first (on ``main`` unless ``--branch`` is
+    given), then reruns ``pip install``. Use ``--check`` to see the exact
+    command without running it.
+
+    Examples:
+
+      vindex upgrade --check
+      vindex upgrade --source git+https://github.com/crazyworlds/vindex.git --branch main
+      vindex upgrade --python .venv/bin/python --yes
+    """
+
+    from vindex.upgrade import (
+        _externally_managed,
+        _in_venv,
+        find_venv_python,
+        plan_upgrade,
+        run_upgrade,
+        venv_project,
+    )
+
+    python_to_use = python
+    if python_to_use is None and not no_venv and not _in_venv():
+        detected = find_venv_python()
+        if not detected:
+            # Editable installs keep their venv next to the project source,
+            # so also look in the directory where the vindex package itself
+            # lives (cwd may be an unrelated checkout).
+            try:
+                import vindex as _vindex_pkg
+
+                _vindex_dir = Path(_vindex_pkg.__file__).resolve().parent.parent
+                detected = find_venv_python(_vindex_dir)
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+        if not detected and _externally_managed():
+            # No venv found and system Python is externally managed (PEP 668):
+            # create a project venv under the persistent install dir so the
+            # upgrade can proceed without --break-system-packages.
+            try:
+                import vindex as _vindex_pkg
+
+                _vindex_dir = Path(_vindex_pkg.__file__).resolve().parent.parent
+                detected = find_venv_python(_vindex_dir) or str(
+                    Path.home() / ".local" / "vindex" / ".venv" / "bin" / "python"
+                )
+                _venv_dir = Path(detected).resolve().parent.parent
+                if not _venv_dir.exists():
+                    console.print(
+                        f"Creating project venv at [dim]{_venv_dir}[/] ..."
+                    )
+                    subprocess.run(
+                        [sys.executable, "-m", "venv", str(_venv_dir)], check=True
+                    )
+                console.print(f"Using project venv: [dim]{detected}[/]")
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"[red]Cannot auto-create venv: {exc}[/red]")
+        if detected:
+            python_to_use = detected
+            if source is None:
+                project = venv_project(detected)
+                if project is not None:
+                    source = str(project)
+
+    plan = plan_upgrade(
+        source,
+        no_deps=no_deps,
+        editable=editable,
+        pull=pull,
+        python=python_to_use,
+        break_system=break_system,
+        branch=branch,
+    )
+    console.print(f"[bold]Vindex[/] current version: [cyan]{plan.version}[/]")
+    console.print(f"Install source: {plan.describe()}")
+    console.print(f"Interpreter: [dim]{plan.interpreter}[/]")
+    if plan.pull and plan.source:
+        if plan.branch:
+            console.print(
+                f"git checkout: [dim]git -C {plan.source} checkout {plan.branch}[/]"
+            )
+        console.print(f"git pull: [dim]git -C {plan.source} pull --ff-only[/]")
+    console.print(f"Command: [dim]{' '.join(plan.pip_args)}[/]")
+    if plan.blocked_reason:
+        style = "yellow" if check else "red"
+        console.print(f"[{style}]{plan.blocked_reason}[/{style}]")
+        if not check:
+            raise typer.Exit(1)
+    if check:
+        return
+    if not yes and console.is_terminal:
+        typer.confirm("Proceed with reinstall?", abort=True)
+    code = run_upgrade(plan)
+    if code != 0:
+        raise typer.Exit(code)
+    console.print(
+        "[green]Upgrade complete.[/] Restart the shell if the `vindex` "
+        "script was in use."
+    )
+
+@app.command()
+def version() -> None:
+    """Show the Vindex version."""
+
+    console.print(f"[bold #F59E0B]Vindex[/] [dim]v{display_version()}[/]")
+
 
 
 scan_app = typer.Typer(help="Manage resumable scan checkpoints.")
@@ -2093,10 +2175,10 @@ def scans_list(
     db_path: Annotated[
         str, typer.Option(
             "--db-path",
-            help="Checkpoint database path",
+            help="Unified output database path",
             callback=_consume_help_value,
         )
-    ] = "~/.cache/vindex/checkpoints.db",
+    ] = DEFAULT_DB_PATH,
     output_format: Annotated[
         str, typer.Option(
             "--format",
@@ -2105,56 +2187,244 @@ def scans_list(
         )
     ] = "text",
 ) -> None:
-    """List resumable scan checkpoints."""
+    """List scans recorded in the unified output database."""
 
-    store = CheckpointStore(db_path)
-    rows = store.list_scans(scan_id)
-    if not rows:
+    db = SQLiteOutputDB(db_path)
+    try:
+        rows = db.list_scans()
+        if scan_id:
+            rows = [r for r in rows if r["id"] == scan_id]
+        if not rows:
+            if output_format == "json":
+                console.print("[]")
+            else:
+                console.print("[yellow]No scans found[/yellow]")
+            return
         if output_format == "json":
-            console.print("[]")
+            console.print(json.dumps(rows, indent=2, default=str))
         else:
-            console.print("[yellow]No checkpoints found[/yellow]")
-        return
-
-    if output_format == "json":
-        import json
-        console.print(json.dumps(rows, indent=2, default=str))
-    else:
-        for row in rows:
-            schema = f"{row['schema_name']}." if row["schema_name"] else ""
-            console.print(
-                f"{row['scan_id']}  {schema}{row['table_name']}  "
-                f"offset={row['last_offset']}  rows={row['rows_processed']}  "
-                f"updated={row['updated_at']}"
-            )
+            for row in rows:
+                console.print(
+                    f"{row['id']}  {row['started_at']}  {row['status']}  "
+                    f"{row['target_type']}:{row['target']}  "
+                    f"files={row['total_files']} matches={row['total_matches']}"
+                )
+    finally:
+        db.close()
 
 
-@scan_app.command("clear")
-def scans_clear(
-    scan_id: Annotated[str, typer.Option(
-        "--scan-id",
-        help="Scan ID to delete checkpoints for",
+@scan_app.command("show")
+def scans_show(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id to show",
         callback=_consume_help_value,
     )],
     db_path: Annotated[
         str, typer.Option(
             "--db-path",
-            help="Checkpoint database path",
+            help="Unified output database path",
             callback=_consume_help_value,
         )
-    ] = "~/.cache/vindex/checkpoints.db",
+    ] = DEFAULT_DB_PATH,
 ) -> None:
-    """Delete checkpoints for a scan."""
+    """Show a scan's details and aggregate statistics."""
 
-    store = CheckpointStore(db_path)
-    removed = store.delete(scan_id)
-    console.print(f"[green]Deleted {removed} checkpoint row(s) for {scan_id}[/green]")
+    db = SQLiteOutputDB(db_path)
+    try:
+        scan = db.get_scan(scan_id)
+        if scan is None:
+            console.print(f"[red]Scan not found: {scan_id}[/red]")
+            raise typer.Exit(code=1)
+        stats = db.get_scan_stats(scan_id)
+        iocs = db.get_iocs_by_scan(scan_id)
+        checkpoints = db.list_checkpoints(scan_id)
+        console.print(f"[bold]Scan[/bold] {scan['id']}")
+        console.print(f"  target: {scan['target_type']}:{scan['target']}")
+        console.print(f"  status: {scan['status']}")
+        console.print(f"  started: {scan['started_at']}")
+        console.print(f"  finished: {scan['finished_at'] or '-'}")
+        console.print(f"  files scanned: {scan['total_files']}")
+        console.print(f"  total matches: {scan['total_matches']}")
+        console.print(f"  by severity: {stats['by_severity'] or {}}")
+        console.print(f"  iocs: {len(iocs)}")
+        console.print(f"  checkpoints: {len(checkpoints)}")
+        if scan["error_message"]:
+            console.print(f"  [red]error:[/red] {scan['error_message']}")
+    finally:
+        db.close()
+
+
+@scan_app.command("rm")
+def scans_rm(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id to delete (cascade)",
+        callback=_consume_help_value,
+    )],
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    yes: Annotated[
+        bool, typer.Option(
+            "--yes",
+            help="Skip confirmation prompt",
+            callback=_consume_help_value,
+        )
+    ] = False,
+) -> None:
+    """Delete a scan and every dependent row (findings, IOCs, timeline, checkpoints, artifacts)."""
+
+    if not yes and _interactive_terminal() and not typer.confirm(
+        f"Delete scan {scan_id} and all dependent rows?", default=False
+    ):
+        console.print("[yellow]Aborted[/yellow]")
+        return
+    db = SQLiteOutputDB(db_path)
+    try:
+        removed = db.delete_scan(scan_id)
+        if removed:
+            console.print(
+                f"[green]Deleted scan {scan_id} and all dependent rows[/green]"
+            )
+        else:
+            console.print(f"[yellow]Scan not found: {scan_id}[/yellow]")
+    finally:
+        db.close()
+
+
+@scan_app.command("diff")
+def scans_diff(
+    id_a: Annotated[str, typer.Argument(help="First scan id", callback=_consume_help_value)],
+    id_b: Annotated[str, typer.Argument(help="Second scan id", callback=_consume_help_value)],
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+) -> None:
+    """Compare the findings of two scans."""
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        findings_a = db.get_findings_by_scan(id_a)
+        findings_b = db.get_findings_by_scan(id_b)
+
+        def key(f: dict[str, Any]) -> tuple[str, ...]:
+            return (
+                f["rule_id"],
+                f["rule_name"],
+                str(f["row_pk"]) if f["row_pk"] is not None else "",
+                f["table_name"],
+            )
+
+        keys_a = {key(f) for f in findings_a}
+        keys_b = {key(f) for f in findings_b}
+        only_a = [f for f in findings_a if key(f) not in keys_b]
+        only_b = [f for f in findings_b if key(f) not in keys_a]
+
+        console.print(f"[bold]Diff[/bold] {id_a} vs {id_b}")
+        console.print(f"  findings in {id_a}: {len(findings_a)}")
+        console.print(f"  findings in {id_b}: {len(findings_b)}")
+        console.print(f"  common: {len(keys_a & keys_b)}")
+        console.print(f"  only in {id_a}: {len(only_a)}")
+        console.print(f"  only in {id_b}: {len(only_b)}")
+        for f in only_a[:25]:
+            console.print(
+                f"  -{id_a} {f['rule_id']} {f['rule_name']} "
+                f"{f['table_name']} pk={f['row_pk']} sev={f['severity']}"
+            )
+        for f in only_b[:25]:
+            console.print(
+                f"  +{id_b} {f['rule_id']} {f['rule_name']} "
+                f"{f['table_name']} pk={f['row_pk']} sev={f['severity']}"
+            )
+    finally:
+        db.close()
+
+
+checkpoint_app = typer.Typer(help="Manage scan checkpoints.")
+app.add_typer(checkpoint_app, name="checkpoint")
+
+
+@checkpoint_app.command("list")
+def checkpoint_list(
+    scan_id: Annotated[str | None, typer.Option(
+        "--scan-id",
+        help="Filter by scan id",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Output format: text, json",
+            callback=_consume_help_value,
+        )
+    ] = "text",
+) -> None:
+    """List checkpoints recorded in the unified output database."""
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        rows = db.list_checkpoints(scan_id)
+        if not rows:
+            if output_format == "json":
+                console.print("[]")
+            else:
+                console.print("[yellow]No checkpoints found[/yellow]")
+            return
+        if output_format == "json":
+            console.print(json.dumps(rows, indent=2, default=str))
+        else:
+            for row in rows:
+                console.print(
+                    f"{row['scan_id']}  {row['table_name']}  "
+                    f"offset={row['last_offset']}  rows={row['rows_processed']}  "
+                    f"updated={row['updated_at']}"
+                )
+    finally:
+        db.close()
+
+
+@checkpoint_app.command("rm")
+def checkpoint_rm(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose checkpoints to delete",
+        callback=_consume_help_value,
+    )],
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+) -> None:
+    """Delete only the checkpoint rows for a scan (findings/IOCs are kept)."""
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        removed = db.delete_checkpoints(scan_id)
+        console.print(f"[green]Deleted {removed} checkpoint row(s) for {scan_id}[/green]")
+    finally:
+        db.close()
 
 
 clean_app = typer.Typer(
     help="Eradication and recovery: quarantine, delete, or restore matched items."
 )
-app.add_typer(clean_app, name="clean")
+app.add_typer(clean_app, name="clean", hidden=True)
 
 
 @clean_app.command("list")
