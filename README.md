@@ -101,6 +101,12 @@ Install (every backend is included by default: SQLite, YARA with both
 pip install .
 ```
 
+Releases are published to PyPI as `vindex-dfir`. Install a released version:
+
+```bash
+pip install vindex-dfir
+```
+
 For development (editable install plus pytest, ruff and mypy):
 
 ```bash
