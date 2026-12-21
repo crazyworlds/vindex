@@ -8,6 +8,7 @@ is rendered with Rich markup by :func:`print_banner`.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -27,13 +28,21 @@ __all__ = [
 ]
 
 # Canonical PEP 440 version, also used by package metadata in pyproject.toml.
-__version__ = "0.2.0.dev003"
+__version__ = "0.2.0"
+
+_VERSION_RE = re.compile(r"^(?P<base>\d+\.\d+\.\d+).*$")
 
 
 def display_version() -> str:
-    """Return a human-friendly SemVer-style version for CLI/report display."""
+    """Return a human-friendly SemVer-style version for CLI/report display.
 
-    return __version__.replace("rc", "-rc", 1) if "rc" in __version__ else __version__
+    Strips any pre-release/dev/+local suffix from the canonical PEP 440
+    ``__version__`` so the display shows a clean ``X.Y.Z``. If the version
+    does not match the expected shape it is returned unchanged.
+    """
+
+    match = _VERSION_RE.match(__version__)
+    return match.group("base") if match else __version__
 
 
 # Brand palette (Roman bronze + DFIR cyan).

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 
 from rich.console import Console
 
@@ -60,12 +61,30 @@ def test_icon_and_logo_are_self_contained_svgs():
         assert 'xmlns="http://www.w3.org/2000/svg"' in svg
         assert "src=" not in svg and "href=" not in svg
 
-def test_dev_version_is_displayed_as_is():
+def test_version_is_clean_semver():
+    """__version__ is a clean X.Y.Z and display_version() mirrors it."""
     from vindex import __version__ as package_version
     from vindex import display_version as package_display_version
     from vindex.branding import __version__, display_version
 
-    assert __version__ == "0.2.0.dev003"  # Canonical PEP 440 version
-    assert display_version() == "0.2.0.dev003"  # Human-facing SemVer style
+    # Canonical PEP 440 version has no dev/pre-release/+local suffix.
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
+    # Display mirrors the canonical version once any suffix is stripped.
+    assert display_version() == __version__
+    # Package metadata exposes the same canonical version.
     assert package_version == __version__
     assert package_display_version() == display_version()
+
+
+def test_display_version_strips_prerelease_suffix(monkeypatch):
+    """display_version() strips dev/pre-release/+local suffixes from any version."""
+    import vindex.branding as branding
+
+    for suffixed, expected in [
+        ("0.2.0.dev003", "0.2.0"),
+        ("0.3.0b1", "0.3.0"),
+        ("0.3.0rc1", "0.3.0"),
+        ("1.2.3+local", "1.2.3"),
+    ]:
+        monkeypatch.setattr(branding, "__version__", suffixed)
+        assert branding.display_version() == expected
