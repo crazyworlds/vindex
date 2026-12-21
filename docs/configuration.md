@@ -618,3 +618,26 @@ vindex ai-decode \
 `ai-decode` accepts JSON, JSONL or plain text and restores exact tokens first,
 then (by default) tolerates LLM-mutated tokens (casing/punctuation drift) with
 `--fuzzy`; unknown tokens are left as-is.
+
+```bash
+# Build a compact, anonymized triage packet for an LLM from a scan in the output DB
+vindex report ai scan_20261115_143207 \
+  --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
+  --output triage.json \
+  --format json --max-tokens 8000
+
+# Same packet as Markdown
+vindex report ai scan_20261115_143207 --format markdown
+
+# Export containment IOCs from scan findings in the output DB
+vindex report ioc scan_20261115_143207 --format csv --output iocs.csv
+vindex report ioc scan_20261115_143207 --format stix2 --output iocs.stix
+vindex report ioc scan_20261115_143207 --format firewall --output blocklist.txt
+
+# Post-scan reports
+vindex report html scan_20261115_143207 --output report.html
+vindex report csv scan_20261115_143207 --output findings.csv
+vindex report json scan_20261115_143207 --output findings.json
+vindex report timeline scan_20261115_143207 --output timeline.csv
+vindex report plaso scan_20261115_143207 --output plaso.csv
+```

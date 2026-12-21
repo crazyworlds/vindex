@@ -261,251 +261,6 @@ def ai_encode(
 
 
 @app.command()
-def ai_export(
-    input: Annotated[str | None, typer.Option(
-        "--input",
-        help="Scan results file (JSONL/JSON)",
-        callback=_consume_help_value,
-    )] = None,
-    mapping: Annotated[
-        str | None, typer.Option(
-            "--mapping",
-            help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    output: Annotated[
-        str | None, typer.Option(
-            "--output",
-            "-o",
-            help="Output path (default: stdout)",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    output_format: Annotated[
-        str, typer.Option(
-            "--format",
-            help="Output format: json, markdown",
-            callback=_consume_help_value,
-        )
-    ] = "json",
-    scan_id: Annotated[
-        str | None, typer.Option("--scan-id", help="Scan id to stamp on the packet / load findings from DB")
-    ] = None,
-    title: Annotated[str | None, typer.Option("--title", help="Packet title")] = None,
-    max_tokens: Annotated[
-        int, typer.Option("--max-tokens", help="Token budget for the packet")
-    ] = 8000,
-    db_path: Annotated[
-        str | None, typer.Option(
-            "--db-path",
-            help="Unified output database path (used with --scan-id)",
-            callback=_consume_help_value,
-        )
-    ] = None,
-) -> None:
-    """Build a compact anonymized LLM triage packet from scan results.
-
-    When ``--scan-id`` is given, findings are read from the unified output
-    database (default ``--db-path``) instead of ``--input``.
-    """
-
-    from vindex.ioc.export import load_findings
-    from vindex.pseudo.bundle import build_ai_bundle
-    from vindex.pseudo.store import MappingStore
-
-    if scan_id:
-        if input:
-            console.print("[yellow]--input ignored when --scan-id is set[/yellow]")
-        db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
-        try:
-            findings = db.get_findings_by_scan(scan_id)
-        finally:
-            db.close()
-    else:
-        if not input:
-            console.print("[red]--input is required unless --scan-id is set[/red]")
-            raise typer.Exit(code=1)
-        findings = load_findings(Path(input).expanduser())
-
-    store = None
-    if mapping:
-        mapping_path = Path(mapping).expanduser()
-        if not mapping_path.exists():
-            console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
-            raise typer.Exit(code=1)
-        store = MappingStore.from_path(mapping_path)
-
-    try:
-        rendered, packet = build_ai_bundle(
-            findings,
-            output_format=output_format,
-            max_tokens=max_tokens,
-            scan_id=scan_id,
-            title=title,
-            mapping=store,
-        )
-    finally:
-        if store is not None:
-            store.close()
-
-    if output:
-        out_path = Path(output).expanduser()
-        out_path.write_text(rendered, encoding="utf-8")
-        console.print(f"[green]Bundle written[/green] {len(packet.get('findings') or [])} finding(s) -> {out_path}")
-    else:
-        console.print(rendered)
-
-
-@app.command()
-def timeline_export(
-    scan_id: Annotated[str, typer.Argument(
-        help="Scan id whose timeline events to export",
-        callback=_consume_help_value,
-    )],
-    output: Annotated[str | None, typer.Option(
-        "--output",
-        "-o",
-        help="Output timeline CSV path (default: stdout)",
-        callback=_consume_help_value,
-    )] = None,
-    db_path: Annotated[
-        str | None, typer.Option(
-            "--db-path",
-            help="Unified output database path",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    scope: Annotated[
-        str, typer.Option(
-            "--scope",
-            help="Export scope: all or matches (only rows with a finding)",
-            callback=_consume_help_value,
-        )
-    ] = "all",
-) -> None:
-    """Export a scan's timeline events as a Timesketch-compatible CSV.
-
-    Reads ``timeline_events`` from the unified output database (default
-    ``--db-path``). ``--scope matches`` keeps only rows carrying a sigma/ioc/yara
-    finding, mirroring :class:`vindex.config.TimelineConfig`.
-    """
-
-    import csv
-    import sys
-
-    from vindex.core.timeline import TIMELINE_COLUMNS, has_finding
-
-    if scope not in ("all", "matches"):
-        console.print("[red]--scope must be 'all' or 'matches'[/red]")
-        raise typer.Exit(code=2)
-
-    db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
-    try:
-        rows = db.get_timeline_by_scan(scan_id)
-    finally:
-        db.close()
-
-    if not rows:
-        console.print("[yellow]No timeline events found[/yellow]")
-        return
-
-    def _iter():
-        for row in rows:
-            values = [row.get(name, "") for name in TIMELINE_COLUMNS]
-            if scope == "matches" and not has_finding(values):
-                continue
-            yield {name: row.get(name, "") for name in TIMELINE_COLUMNS}
-
-    if output:
-        out_path = Path(output).expanduser()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with out_path.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=TIMELINE_COLUMNS)
-            writer.writeheader()
-            count = 0
-            for row in _iter():
-                writer.writerow(row)
-                count += 1
-        console.print(f"[green]Timeline export[/green] {count} event(s) -> {out_path}")
-    else:
-        writer = csv.DictWriter(sys.stdout, fieldnames=TIMELINE_COLUMNS)
-        writer.writeheader()
-        count = 0
-        for row in _iter():
-            writer.writerow(row)
-            count += 1
-        console.print(f"[green]Timeline export[/green] {count} event(s) -> stdout", file=sys.stderr)
-
-
-@app.command()
-def plaso_export(
-    scan_id: Annotated[str, typer.Argument(
-        help="Scan id whose timeline events to export",
-        callback=_consume_help_value,
-    )],
-    output: Annotated[str | None, typer.Option(
-        "--output",
-        "-o",
-        help="Output plaso L2T CSV path",
-        callback=_consume_help_value,
-    )] = None,
-    db_path: Annotated[
-        str | None, typer.Option(
-            "--db-path",
-            help="Unified output database path",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    scope: Annotated[
-        str, typer.Option(
-            "--scope",
-            help="Export scope: all or matches (only rows with a finding)",
-            callback=_consume_help_value,
-        )
-    ] = "all",
-) -> None:
-    """Export a scan's timeline events as a plaso log2timeline (L2T) CSV.
-
-    Reads ``timeline_events`` from the unified output database (default
-    ``--db-path``) and reuses :mod:`vindex.output.plaso`. ``--scope matches``
-    keeps only rows carrying a sigma/ioc/yara finding, mirroring
-    :class:`vindex.config.PlasoConfig`.
-    """
-
-    if scope not in ("all", "matches"):
-        console.print("[red]--scope must be 'all' or 'matches'[/red]")
-        raise typer.Exit(code=2)
-
-    if output is None:
-        console.print("[red]--output is required for plaso export[/red]")
-        raise typer.Exit(code=1)
-
-    from vindex.output.plaso import write_plaso_csv_from_rows
-
-    db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
-    try:
-        rows = db.get_timeline_by_scan(scan_id)
-    finally:
-        db.close()
-
-    if not rows:
-        console.print("[yellow]No timeline events found[/yellow]")
-        return
-
-    def _iter():
-        for row in rows:
-            values = [row.get(name, "") for name in TIMELINE_COLUMNS]
-            if scope == "matches" and not has_finding(values):
-                continue
-            yield {name: row.get(name, "") for name in TIMELINE_COLUMNS}
-
-    count = write_plaso_csv_from_rows(_iter(), Path(output).expanduser(),
-                                       only_findings=(scope == "matches"))
-    console.print(f"[green]Plaso export[/green] {count} event(s) -> {output}")
-
-
-@app.command()
 def init_config(
     out: Annotated[str, typer.Option(
         "--out",
@@ -542,72 +297,6 @@ def init_config(
 
     Path(out).write_text(config_text, encoding="utf-8")
     console.print(f"[green]Config written to {out}[/green] (preset: {preset})")
-
-
-@app.command()
-def ioc_export(
-    input: Annotated[str | None, typer.Option(
-        "--input",
-        help="Scan results file (JSONL/JSON)",
-        callback=_consume_help_value,
-    )] = None,
-    output: Annotated[str | None, typer.Option(
-        "--output",
-        "-o",
-        help="Output IOC feed path",
-        callback=_consume_help_value,
-    )] = None,
-    output_format: Annotated[
-        str, typer.Option(
-            "--format",
-            help="Export format: csv, stix2, firewall",
-            callback=_consume_help_value,
-        )
-    ] = "csv",
-    scan_id: Annotated[
-        str | None, typer.Option(
-            "--scan-id",
-            help="Load findings from the unified output DB for this scan id",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    db_path: Annotated[
-        str | None, typer.Option(
-            "--db-path",
-            help="Unified output database path",
-            callback=_consume_help_value,
-        )
-    ] = None,
-) -> None:
-    """Export containment IOCs (attacker IPs, webshell hashes, C2 domains).
-
-    When ``--scan-id`` is given, findings are read from the unified output
-    database (default ``--db-path``) instead of ``--input``. This requires
-    ``--output`` to be provided.
-    """
-
-    from vindex.ioc.export import extract_iocs_from_findings, load_findings, write_export
-
-    if scan_id:
-        if input:
-            console.print("[yellow]--input ignored when --scan-id is set[/yellow]")
-        db = SQLiteOutputDB(db_path or DEFAULT_DB_PATH)
-        try:
-            findings = db.get_findings_by_scan(scan_id)
-        finally:
-            db.close()
-    else:
-        if not input:
-            console.print("[red]--input is required unless --scan-id is set[/red]")
-            raise typer.Exit(code=1)
-        findings = load_findings(Path(input).expanduser())
-
-    entries = extract_iocs_from_findings(findings)
-    if output is None:
-        console.print("[red]--output is required[/red]")
-        raise typer.Exit(code=1)
-    destination = write_export(entries, Path(output).expanduser(), output_format)
-    console.print(f"[green]IOC export[/green] {len(entries)} indicator(s) -> {destination}")
 
 
 @app.command(hidden=True)
@@ -2159,6 +1848,474 @@ def version() -> None:
 
     console.print(f"[bold #F59E0B]Vindex[/] [dim]v{display_version()}[/]")
 
+
+report_app = typer.Typer(
+    help="Generate post-scan reports and exports from the unified output database."
+)
+app.add_typer(report_app, name="report")
+
+
+def _load_scan_findings(
+    scan_id: str,
+    db_path: str,
+    severity: str | None = None,
+    rule_id: str | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], dict[str, Any]]:
+    """Load a scan row, findings and stats from the unified output DB."""
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        scan = db.get_scan(scan_id)
+        findings = db.get_findings_by_scan(scan_id, severity=severity, rule_id=rule_id)
+        stats = db.get_scan_stats(scan_id)
+    finally:
+        db.close()
+    return scan, findings, stats
+
+
+@report_app.command("html")
+def report_html(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id to render",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output HTML path (default: report_<scan_id>.html)",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    severity: Annotated[str | None, typer.Option(
+        "--severity",
+        help="Only include findings with this severity",
+        callback=_consume_help_value,
+    )] = None,
+    rule_id: Annotated[str | None, typer.Option(
+        "--rule-id",
+        help="Only include findings for this rule id",
+        callback=_consume_help_value,
+    )] = None,
+    title: Annotated[str | None, typer.Option(
+        "--title",
+        help="Report title",
+        callback=_consume_help_value,
+    )] = None,
+    max_findings: Annotated[int | None, typer.Option(
+        "--max-findings",
+        help="Cap rendered findings (most severe first); 0 = unlimited",
+        callback=_consume_help_value,
+    )] = None,
+) -> None:
+    """Render a self-contained filterable HTML report from the output DB."""
+
+    from vindex.output.html_report import generate_html_report
+
+    scan, findings, _stats = _load_scan_findings(
+        scan_id, db_path, severity=severity, rule_id=rule_id
+    )
+    target = (scan or {}).get("target") or ""
+    out_path = (
+        Path(output).expanduser()
+        if output
+        else Path(f"report_{scan_id}.html")
+    )
+    written = generate_html_report(
+        findings,
+        scan_id,
+        target,
+        out_path,
+        title=title,
+        max_findings=max_findings if max_findings else None,
+    )
+    console.print(
+        f"[green]HTML report[/green] {len(findings)} finding(s) -> {written}"
+    )
+
+
+@report_app.command("csv")
+def report_csv(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose findings to export",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output CSV path (default: stdout)",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    severity: Annotated[str | None, typer.Option(
+        "--severity",
+        help="Only include findings with this severity",
+        callback=_consume_help_value,
+    )] = None,
+    rule_id: Annotated[str | None, typer.Option(
+        "--rule-id",
+        help="Only include findings for this rule id",
+        callback=_consume_help_value,
+    )] = None,
+) -> None:
+    """Export a scan's findings as CSV from the output DB."""
+
+    from vindex.output.report import render_findings_csv
+
+    _scan, findings, _stats = _load_scan_findings(
+        scan_id, db_path, severity=severity, rule_id=rule_id
+    )
+    text = render_findings_csv(findings)
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+        console.print(
+            f"[green]CSV report[/green] {len(findings)} finding(s) -> {out_path}"
+        )
+    else:
+        sys.stdout.write(text)
+
+
+@report_app.command("json")
+def report_json(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose findings to export",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output JSON path (default: stdout)",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    severity: Annotated[str | None, typer.Option(
+        "--severity",
+        help="Only include findings with this severity",
+        callback=_consume_help_value,
+    )] = None,
+    rule_id: Annotated[str | None, typer.Option(
+        "--rule-id",
+        help="Only include findings for this rule id",
+        callback=_consume_help_value,
+    )] = None,
+) -> None:
+    """Export a scan's findings as a structured JSON report from the output DB."""
+
+    from vindex.output.report import render_findings_json
+
+    scan, findings, stats = _load_scan_findings(
+        scan_id, db_path, severity=severity, rule_id=rule_id
+    )
+    text = render_findings_json(findings, scan=scan, stats=stats)
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text + "\n", encoding="utf-8")
+        console.print(
+            f"[green]JSON report[/green] {len(findings)} finding(s) -> {out_path}"
+        )
+    else:
+        sys.stdout.write(text + "\n")
+
+
+@report_app.command("timeline")
+def report_timeline(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose timeline events to export",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output timeline CSV path (default: stdout)",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    scope: Annotated[
+        str, typer.Option(
+            "--scope",
+            help="Export scope: all or matches (only rows with a finding)",
+            callback=_consume_help_value,
+        )
+    ] = "all",
+) -> None:
+    """Export a scan's timeline events as a Timesketch-compatible CSV.
+
+    Reads ``timeline_events`` from the unified output database. ``--scope
+    matches`` keeps only rows carrying a sigma/ioc/yara finding, mirroring
+    :class:`vindex.config.TimelineConfig`.
+    """
+
+    import csv
+
+    from vindex.core.timeline import TIMELINE_COLUMNS, has_finding
+
+    if scope not in ("all", "matches"):
+        console.print("[red]--scope must be 'all' or 'matches'[/red]")
+        raise typer.Exit(code=2)
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        rows = db.get_timeline_by_scan(scan_id)
+    finally:
+        db.close()
+
+    if not rows:
+        console.print("[yellow]No timeline events found[/yellow]")
+        return
+
+    def _iter():
+        for row in rows:
+            values = [row.get(name, "") for name in TIMELINE_COLUMNS]
+            if scope == "matches" and not has_finding(values):
+                continue
+            yield {name: row.get(name, "") for name in TIMELINE_COLUMNS}
+
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=TIMELINE_COLUMNS)
+            writer.writeheader()
+            count = 0
+            for row in _iter():
+                writer.writerow(row)
+                count += 1
+        console.print(f"[green]Timeline export[/green] {count} event(s) -> {out_path}")
+    else:
+        writer = csv.DictWriter(sys.stdout, fieldnames=TIMELINE_COLUMNS)
+        writer.writeheader()
+        count = 0
+        for row in _iter():
+            writer.writerow(row)
+            count += 1
+        console.print(
+            f"[green]Timeline export[/green] {count} event(s) -> stdout",
+            file=sys.stderr,
+        )
+
+
+@report_app.command("plaso")
+def report_plaso(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose timeline events to export",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output plaso L2T CSV path",
+        callback=_consume_help_value,
+    )] = None,
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    scope: Annotated[
+        str, typer.Option(
+            "--scope",
+            help="Export scope: all or matches (only rows with a finding)",
+            callback=_consume_help_value,
+        )
+    ] = "all",
+) -> None:
+    """Export a scan's timeline events as a plaso log2timeline (L2T) CSV.
+
+    Reads ``timeline_events`` from the unified output database and reuses
+    :mod:`vindex.output.plaso`. ``--scope matches`` keeps only rows carrying a
+    sigma/ioc/yara finding, mirroring :class:`vindex.config.PlasoConfig`.
+    """
+
+    from vindex.core.timeline import TIMELINE_COLUMNS, has_finding
+    from vindex.output.plaso import write_plaso_csv_from_rows
+
+    if scope not in ("all", "matches"):
+        console.print("[red]--scope must be 'all' or 'matches'[/red]")
+        raise typer.Exit(code=2)
+
+    if output is None:
+        console.print("[red]--output is required for plaso export[/red]")
+        raise typer.Exit(code=1)
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        rows = db.get_timeline_by_scan(scan_id)
+    finally:
+        db.close()
+
+    if not rows:
+        console.print("[yellow]No timeline events found[/yellow]")
+        return
+
+    def _iter():
+        for row in rows:
+            values = [row.get(name, "") for name in TIMELINE_COLUMNS]
+            if scope == "matches" and not has_finding(values):
+                continue
+            yield {name: row.get(name, "") for name in TIMELINE_COLUMNS}
+
+    count = write_plaso_csv_from_rows(
+        _iter(), Path(output).expanduser(), only_findings=(scope == "matches")
+    )
+    console.print(f"[green]Plaso export[/green] {count} event(s) -> {output}")
+
+
+@report_app.command("ioc")
+def report_ioc(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose findings to extract IOCs from",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[str | None, typer.Option(
+        "--output",
+        "-o",
+        help="Output IOC feed path",
+        callback=_consume_help_value,
+    )] = None,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Export format: csv, stix2, firewall",
+            callback=_consume_help_value,
+        )
+    ] = "csv",
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+) -> None:
+    """Export containment IOCs (attacker IPs, webshell hashes, C2 domains).
+
+    Findings are read from the unified output database for ``scan_id``.
+    """
+
+    if output is None:
+        console.print("[red]--output is required[/red]")
+        raise typer.Exit(code=1)
+
+    from vindex.output.report import normalize_finding
+
+    _scan, findings, _stats = _load_scan_findings(scan_id, db_path)
+    entries = extract_iocs_from_findings([normalize_finding(f) for f in findings])
+    destination = write_export(entries, Path(output).expanduser(), output_format)
+    console.print(f"[green]IOC export[/green] {len(entries)} indicator(s) -> {destination}")
+
+
+@report_app.command("ai")
+def report_ai(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose findings to package",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[
+        str | None, typer.Option(
+            "--output",
+            "-o",
+            help="Output path (default: stdout)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Output format: json, markdown",
+            callback=_consume_help_value,
+        )
+    ] = "json",
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    mapping: Annotated[
+        str | None, typer.Option(
+            "--mapping",
+            help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    title: Annotated[str | None, typer.Option(
+        "--title",
+        help="Packet title",
+        callback=_consume_help_value,
+    )] = None,
+    max_tokens: Annotated[
+        int, typer.Option("--max-tokens", help="Token budget for the packet")
+    ] = 8000,
+) -> None:
+    """Build a compact anonymized LLM triage packet from a scan's findings."""
+
+    from vindex.output.report import normalize_finding
+    from vindex.pseudo.bundle import build_ai_bundle
+    from vindex.pseudo.store import MappingStore
+
+    _scan, findings, _stats = _load_scan_findings(scan_id, db_path)
+    findings = [normalize_finding(f) for f in findings]
+
+    store = None
+    if mapping:
+        mapping_path = Path(mapping).expanduser()
+        if not mapping_path.exists():
+            console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+            raise typer.Exit(code=1)
+        store = MappingStore.from_path(mapping_path)
+
+    try:
+        rendered, packet = build_ai_bundle(
+            findings,
+            output_format=output_format,
+            max_tokens=max_tokens,
+            scan_id=scan_id,
+            title=title,
+            mapping=store,
+        )
+    finally:
+        if store is not None:
+            store.close()
+
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        console.print(
+            f"[green]Bundle written[/green] {len(packet.get('findings') or [])} "
+            f"finding(s) -> {out_path}"
+        )
+    else:
+        console.print(rendered)
 
 
 scan_app = typer.Typer(help="Manage resumable scan checkpoints.")

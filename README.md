@@ -282,6 +282,12 @@ config file as shown above.
 | `vindex clean cleanup` | Remove old quarantine entries |
 | `vindex clean run` | Build and execute a cleanup plan from scan results |
 | `vindex ai-decode` | Restore original values in an AI response using a scan's mapping DB |
+| `vindex report html <scan_id>` | Render a self-contained, filterable HTML report from the output DB |
+| `vindex report csv <scan_id>` / `vindex report json <scan_id>` | Export scan findings as CSV / structured JSON report |
+| `vindex report timeline <scan_id>` | Export timeline events as a Timesketch-compatible CSV |
+| `vindex report plaso <scan_id>` | Export timeline events as a plaso log2timeline (L2T) CSV |
+| `vindex report ioc <scan_id>` | Export containment IOCs (attackers, webshell hashes, C2 domains) as CSV, STIX2 or firewall blocklist |
+| `vindex report ai <scan_id>` | Build a compact anonymized JSON/Markdown LLM triage packet (token-budgeted) from a scan |
 | `vindex init-config` | Write a starter configuration file |
 | `vindex upgrade` | Reinstall Vindex from its install source (PyPI, git or local checkout) |
 | `vindex version` | Print the version |
