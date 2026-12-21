@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "vindex-dfir"
 # This is the sole version source; setuptools reads it for package metadata.
 dynamic = ["version"]
-description = "Database scanner with Sigma, YARA, and IOC support for incident response"
+description = "DFIR scanner with Sigma, YARA, and IOC support for incident response"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"

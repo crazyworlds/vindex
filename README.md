@@ -1,12 +1,12 @@
 # Vindex
 
 <p align="center">
-  <img src="assets/vindex-logo.svg" alt="Vindex — Database, Files and Logs DFIR Scanner" width="420">
+  <img src="assets/vindex-logo.svg" alt="Vindex — DFIR scanner with Sigma, YARA, and IOC support" width="420">
 </p>
 
 > ⚠️ **Work in Progress** — This project is under active development. APIs, CLI, configuration, and rule sets may change between releases. Use with caution in production environments.
 
-**Database scanner for incident response** — inspect database contents against
+**DFIR scanner for incident response** — inspect database contents against
 YARA rules, Sigma rules, custom DSL rules, Python callables and indicator
 feeds (IOC), without wiping or "condemning" the evidence first.
 

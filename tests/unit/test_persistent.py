@@ -270,9 +270,9 @@ def test_scan_persistent_uses_local_paths_when_data_missing(tmp_path, monkeypatc
     output = re.sub(r"\s+", "", result.output)
     assert not called["flag"], "install_persistent must not be invoked by scan"
     assert result.exit_code == 0, result.output
-    assert "Datipersistentinondisponibili" in output
+    assert "Persistentdatanotavailable" in output
     assert "vindexupdate" in output
-    assert "Modalitàpersistente" in output
+    assert "Persistentmode" in output
 
 
 def test_scan_persistent_prompts_and_installs_when_confirmed(tmp_path, monkeypatch):
@@ -314,7 +314,7 @@ def test_scan_persistent_prompts_and_installs_when_confirmed(tmp_path, monkeypat
     )
     assert result.exit_code == 0, result.output
     assert calls == ["all"]
-    assert "Download delle regole" in result.output
+    assert "Downloading rules..." in result.output
 
 
 def test_scan_persistent_prompt_declined_keeps_local_paths(tmp_path, monkeypatch):
@@ -346,7 +346,7 @@ def test_scan_persistent_prompt_declined_keeps_local_paths(tmp_path, monkeypatch
     )
     assert result.exit_code == 0, result.output
     assert called["n"] == 0
-    assert "Dati persistenti non disponibili" in result.output
+    assert "Persistent data not available" in result.output
 
 
 def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
@@ -380,7 +380,7 @@ def test_scan_persistent_proceeds_when_data_fresh(tmp_path, monkeypatch):
         app, ["scan", "--persistent", "--dry-run", "--files", str(target)]
     )
     assert result.exit_code == 0, result.output
-    assert "Modalità persistente" in result.output
+    assert "Persistent mode" in result.output
 
 
 def test_persistent_flag_defaults_to_true():

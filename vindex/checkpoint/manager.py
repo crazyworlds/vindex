@@ -59,3 +59,11 @@ class CheckpointManager:
             return self.store.delete(target)
         except Exception as exc:
             raise CheckpointError(f"Failed to clear checkpoints: {exc}") from exc
+
+    def clear_all(self) -> int:
+        """Clear every checkpoint row. Returns number of deleted rows."""
+
+        try:
+            return self.store.delete_all()
+        except Exception as exc:
+            raise CheckpointError(f"Failed to clear all checkpoints: {exc}") from exc

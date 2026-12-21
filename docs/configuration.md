@@ -527,7 +527,7 @@ The same list can be passed on the command line with `vindex scan --internal`,
 which overrides the configured `network.internal`:
 
 ```bash
-vindex scan --logs /var/log/auth.log --internal 193.94.10.0/24,10.0.0.0/8
+vindex scan --logs /var/log/auth.log --internal 198.51.100.0/24,10.0.0.0/8
 ```
 
 Sigma rules that exclude local IPs in `filter*` selections (for example

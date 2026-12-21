@@ -69,11 +69,11 @@ def test_internal_networks_can_be_passed_from_cli(tmp_path):
             "--files",
             str(target),
             "--internal",
-            "193.94.10.0/24,10.0.0.0/8",
+            "198.51.100.0/24,10.0.0.0/8",
             "--internal",
             "192.168.1.0/24",
             "--dry-run",
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "internal networks: 193.94.10.0/24, 10.0.0.0/8, 192.168.1.0/24" in result.output
+    assert "internal networks: 198.51.100.0/24, 10.0.0.0/8, 192.168.1.0/24" in result.output

@@ -301,7 +301,7 @@ vindex scan --config config.yaml --modules evtx --evtx "/evidence/*.evtx"
 vindex scan --config config.yaml --modules sql,files,logs,evtx
 vindex scan --config config.yaml --auto /evidence
 # Treat a client's public NAT range as internal without editing the config
-vindex scan --config config.yaml --evtx "/evidence/*.evtx" --internal 193.94.10.0/24
+vindex scan --config config.yaml --evtx "/evidence/*.evtx" --internal 198.51.100.0/24
 ```
 
 ```yaml

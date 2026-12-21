@@ -26,7 +26,9 @@ memory), like the SARIF handler.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
+import re
 from collections import Counter
 from datetime import UTC, datetime
 from html import escape
@@ -1148,7 +1150,7 @@ def _asset_group_html(entry: dict[str, Any]) -> str:
     )
     label = _asset_label(entry)
     return f"""
-<article class="finding group asset" data-sev="{_esc(sev)}" data-origin="{_esc(origin)}" data-count="{count}" data-rule="{_esc(rule_names)}">
+<article class="finding group asset" data-sev="{_esc(sev)}" data-origin="{_esc(origin)}" data-module="{_esc(origin)}" data-count="{count}" data-rule="{_esc(rule_names)}">
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(label)}</span>
@@ -1205,7 +1207,7 @@ def _db_summary_html(entry: dict[str, Any]) -> str:
         rows, rule_id, first.get("rule_type"), count
     )
     return f"""
-<article class="finding group" data-sev="{_esc(sev)}" data-origin="{_esc(entry['origin'])}" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}"{ioc_attrs}>
+<article class="finding group" data-sev="{_esc(sev)}" data-origin="{_esc(entry['origin'])}" data-module="{_esc(entry['origin'])}" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}"{ioc_attrs}>
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
@@ -1310,7 +1312,7 @@ def _logs_group_html(entry: dict[str, Any]) -> str:
         rows, rule_id, entry.get("rule_type"), count
     )
     return f"""
-<article class="finding group" data-sev="{_esc(sev)}" data-origin="{_esc(entry['origin'])}" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}"{ioc_attrs}>
+<article class="finding group" data-sev="{_esc(sev)}" data-origin="{_esc(entry['origin'])}" data-module="{_esc(entry['origin'])}" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}"{ioc_attrs}>
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
@@ -1357,7 +1359,7 @@ def _files_group_html(entry: dict[str, Any]) -> str:
         rows, rule_id, entry.get("rule_type"), count
     )
     return f"""
-<article class="finding group" data-sev="{_esc(sev)}" data-origin="files" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}"{ioc_attrs}>
+<article class="finding group" data-sev="{_esc(sev)}" data-origin="files" data-module="files" data-count="{count}" data-rule="{_esc(rule_name or rule_id)}"{ioc_attrs}>
   <div class="fhead">
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
@@ -1452,7 +1454,7 @@ def _finding_html(row: dict[str, Any]) -> str:
     rule_key = row.get("rule_name") or row.get("rule_id") or ""
     ioc_attr = f' data-ioc-key="{_esc(_ioc_key(row))}"' if _is_ioc_row(row) else ""
     return f"""
-<article class="finding" data-sev="{_esc(row['severity'])}" data-origin="{_esc(row['origin'])}" data-rule-type="{_esc(row.get('rule_type') or '')}" data-count="1" data-rule="{_esc(rule_key)}"{ioc_attr}>
+<article class="finding" data-sev="{_esc(row['severity'])}" data-origin="{_esc(row['origin'])}" data-module="{_esc(row['origin'])}" data-rule-type="{_esc(row.get('rule_type') or '')}" data-count="1" data-rule="{_esc(rule_key)}"{ioc_attr}>
   {_finding_body(row)}
 </article>"""
 
@@ -1535,6 +1537,402 @@ def _entry_html(entry: dict[str, Any]) -> str:
     return _finding_html(entry)
 
 
+# -- entity grouping (IP / file / table / user) -----------------------------
+
+_ENTITY_LABELS = {"ip": "IP", "file": "File", "table": "Table", "user": "User"}
+_ENTITY_LIMIT = 300
+_ENTITY_ITEM_LIMIT = 50
+
+_ENTITY_IP_KEYS = frozenset(
+    {
+        "ip",
+        "ipaddress",
+        "ipaddr",
+        "ipv4",
+        "ipv6",
+        "cidr",
+        "remoteaddr",
+        "remoteip",
+        "remoteaddress",
+        "clientip",
+        "clientaddr",
+        "srcip",
+        "sourceip",
+        "srcaddr",
+        "saddr",
+        "sourceaddress",
+        "attackerip",
+        "attackeraddr",
+        "dstip",
+        "destip",
+        "destinationip",
+        "dstaddr",
+        "daddr",
+        "destinationaddress",
+        "serverip",
+        "peerip",
+        "hostip",
+        "ipsrc",
+        "ipdst",
+    }
+)
+_ENTITY_FILE_KEYS = frozenset(
+    {
+        "file",
+        "filepath",
+        "filename",
+        "path",
+        "targetpath",
+        "sourcepath",
+        "filepathname",
+        "targetfilename",
+        "sourcefilename",
+        "fullpath",
+        "image",
+        "parentimage",
+    }
+)
+_ENTITY_USER_KEYS = frozenset(
+    {
+        "user",
+        "username",
+        "account",
+        "accountname",
+        "samaccountname",
+        "subjectusername",
+        "targetusername",
+        "userid",
+        "uid",
+        "login",
+        "loginname",
+        "owner",
+        "email",
+        "mail",
+        "principal",
+        "principalname",
+        "userprincipalname",
+        "displayname",
+        "fullname",
+        "actor",
+        "actoruser",
+        "processuser",
+        "runas",
+        "effectiveuser",
+        "createdby",
+        "modifiedby",
+    }
+)
+_ENTITY_IPV4_RE = re.compile(
+    r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}"
+    r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])"
+)
+_ENTITY_IPV6_RE = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4}(?![\w:])")
+
+
+def _entity_key(key: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(key).lower())
+
+
+def _walk_entity_pairs(obj: Any, depth: int = 0):
+    if depth > 5:
+        return
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if isinstance(value, (dict, list, tuple)):
+                yield _entity_key(key), None
+                yield from _walk_entity_pairs(value, depth + 1)
+            else:
+                yield _entity_key(key), value
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _walk_entity_pairs(item, depth + 1)
+
+
+def _walk_entity_strings(obj: Any, depth: int = 0):
+    if depth > 5:
+        return
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for value in obj.values():
+            yield from _walk_entity_strings(value, depth + 1)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _walk_entity_strings(item, depth + 1)
+
+
+def _entity_text(value: Any) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, (str, int)):
+        return str(value).strip().strip("\"'").strip()
+    return ""
+
+
+def _entity_ip(value: Any) -> str | None:
+    text = _entity_text(value)
+    if not text:
+        return None
+    if text.startswith("[") and "]" in text:
+        text = text[1 : text.index("]")]
+    elif text.count(":") == 1 and "." in text:
+        host, port = text.rsplit(":", 1)
+        if port.isdigit():
+            text = host
+    if "/" in text:
+        try:
+            network = ipaddress.ip_network(text, strict=False)
+        except ValueError:
+            return None
+        return str(network) if network.num_addresses > 1 else None
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if address.is_unspecified or str(address) == "255.255.255.255":
+        return None
+    return str(address)
+
+
+def _entity_file(value: Any, key: str) -> str | None:
+    text = _entity_text(value)
+    if not text or len(text) > 500:
+        return None
+    if "\n" in text or "\r" in text or text.lower().startswith(("http://", "https://")):
+        return None
+    if "/" in text or "\\" in text or "." in text:
+        return text
+    if key.endswith("filename"):
+        return None
+    return text if key in ("file", "path", "filepath", "targetpath", "sourcepath") else None
+
+
+def _entity_user(value: Any) -> str | None:
+    text = _entity_text(value)
+    if not text or len(text) > 200:
+        return None
+    if "\n" in text or "\r" in text:
+        return None
+    return text
+
+
+def _row_entity_refs(row: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return ``(entity_type, value, matched_field)`` references for a row."""
+
+    refs: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(entity_type: str, value: Any, field: str) -> None:
+        text = _entity_text(value)
+        if not text or len(text) > 500:
+            return
+        key = (entity_type, text.lower())
+        if key in seen:
+            return
+        seen.add(key)
+        refs.append((entity_type, text, field))
+
+    origin = str(row.get("origin") or "")
+    if origin == "db" and row.get("table"):
+        add("table", row.get("table"), "table")
+
+    if _is_ioc_row(row):
+        ioc_type, ioc_value, _meta = _ioc_parts(row)
+        lowered_type = ioc_type.lower()
+        if lowered_type in ("ipv4", "ipv6", "cidr"):
+            add("ip", _entity_ip(ioc_value) or ioc_value, "ioc_value")
+        elif lowered_type == "filename":
+            add("file", ioc_value, "ioc_value")
+        elif lowered_type == "email":
+            add("user", ioc_value, "ioc_value")
+
+    meta = row.get("meta")
+    containers = [meta if isinstance(meta, dict) else {}, row.get("matched_data") or {}, row.get("row_data") or {}]
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        for key, value in _walk_entity_pairs(container):
+            if value is None:
+                continue
+            if key in _ENTITY_IP_KEYS:
+                parsed_ip = _entity_ip(value)
+                if parsed_ip:
+                    add("ip", parsed_ip, key)
+            if key in _ENTITY_FILE_KEYS and isinstance(value, str):
+                parsed_file = _entity_file(value, key)
+                if parsed_file:
+                    add("file", parsed_file, key)
+            if key in _ENTITY_USER_KEYS:
+                parsed_user = _entity_user(value)
+                if parsed_user:
+                    add("user", parsed_user, key)
+
+    # Network indicators embedded in captured evidence/log lines.
+    for container in (row.get("matched_data") or {}, row.get("row_data") or {}):
+        if not isinstance(container, dict):
+            continue
+        for text in _walk_entity_strings(container):
+            if not text or len(text) > 4096:
+                continue
+            for match in _ENTITY_IPV4_RE.finditer(text):
+                parsed_ip = _entity_ip(match.group(0))
+                if parsed_ip:
+                    add("ip", parsed_ip, "matched_data")
+            for match in _ENTITY_IPV6_RE.finditer(text):
+                parsed_ip = _entity_ip(match.group(0))
+                if parsed_ip:
+                    add("ip", parsed_ip, "matched_data")
+    return refs
+
+
+def _build_entity_groups(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group report entries by IP, file, table and user entities."""
+
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for entry_index, entry in enumerate(entries):
+        rows = entry["rows"] if "rows" in entry and isinstance(entry["rows"], list) else [entry]
+        for row in rows:
+            for entity_type, value, field in _row_entity_refs(row):
+                key = (entity_type, value.lower())
+                group = groups.get(key)
+                if group is None:
+                    group = {"type": entity_type, "value": value, "items": {}}
+                    groups[key] = group
+                    order.append(key)
+                rule_key = (
+                    entry_index,
+                    str(row.get("origin") or ""),
+                    str(row.get("rule_id") or row.get("rule_name") or ""),
+                )
+                item = group["items"].get(rule_key)
+                if item is None:
+                    item = {"entry_index": entry_index, "rows": [], "field": field}
+                    group["items"][rule_key] = item
+                item["rows"].append(row)
+
+    result: list[dict[str, Any]] = []
+    for key in order:
+        group = groups[key]
+        items: list[dict[str, Any]] = []
+        for item in group["items"].values():
+            rows = item["rows"]
+            first = rows[0]
+            items.append(
+                {
+                    "entry_index": item["entry_index"],
+                    "rows": rows,
+                    "first": first,
+                    "field": item["field"],
+                    "severity": _max_severity(rows),
+                    "origin": str(first.get("origin") or ""),
+                    "rule": str(first.get("rule_name") or first.get("rule_id") or ""),
+                    "rule_id": str(first.get("rule_id") or ""),
+                    "rule_type": str(first.get("rule_type") or ""),
+                    "count": sum(_row_occurrences(row) for row in rows),
+                }
+            )
+        items.sort(
+            key=lambda item: (
+                _SEVERITIES.index(item["severity"]) if item["severity"] in _SEVERITIES else len(_SEVERITIES),
+                -item["count"],
+            )
+        )
+        group_rows = [row for item in items for row in item["rows"]]
+        group["entries"] = items
+        group["severity"] = _max_severity(group_rows)
+        group["count"] = sum(item["count"] for item in items)
+        group["rules"] = list(
+            dict.fromkeys(item["rule"] for item in items if item["rule"])
+        )
+        group["origins"] = list(
+            dict.fromkeys(item["origin"] for item in items if item["origin"])
+        )
+        result.append(group)
+    result.sort(
+        key=lambda group: (
+            _SEVERITIES.index(group["severity"])
+            if group["severity"] in _SEVERITIES
+            else len(_SEVERITIES),
+            -group["count"],
+            group["type"],
+            group["value"].lower(),
+        )
+    )
+    return result
+
+
+def _entity_item_html(item: dict[str, Any]) -> str:
+    first = item["first"]
+    severity = item["severity"]
+    sev_cls = _SEV_CLASS.get(severity, "info")
+    rule = item["rule"] or "finding"
+    ioc_attr = f' data-ioc-key="{_esc(_ioc_key(first))}"' if _is_ioc_row(first) else ""
+    meta_bits: list[str] = []
+    if item.get("field"):
+        meta_bits.append(str(item["field"]))
+    if first.get("table"):
+        meta_bits.append(str(first["table"]))
+    if first.get("timestamp"):
+        meta_bits.append(str(first["timestamp"]))
+    meta_text = " · ".join(meta_bits)
+    return (
+        f'<div class="entity-item" data-sev="{_esc(severity)}" '
+        f'data-origin="{_esc(item["origin"])}" data-module="{_esc(item["origin"])}" '
+        f'data-rule="{_esc(rule)}" data-rule-type="{_esc(item["rule_type"])}" '
+        f'data-entry-idx="{item["entry_index"]}" data-count="{item["count"]}"{ioc_attr}>'
+        f'<span class="badge b-{sev_cls}">{_esc(severity)}</span>'
+        f'<span class="ename">{_esc(rule)}</span>'
+        f'<span class="chip">{_esc(item["rule_type"])}</span>'
+        f'<span class="chip">{_esc(item["origin"])}</span>'
+        f'<span class="fmeta mono">{_esc(meta_text)}</span>'
+        "</div>"
+    )
+
+
+def _entity_card_html(group: dict[str, Any]) -> str:
+    severity = group["severity"]
+    sev_cls = _SEV_CLASS.get(severity, "info")
+    entity_type = group["type"]
+    label = _ENTITY_LABELS.get(entity_type, entity_type)
+    items = group["entries"]
+    shown = items[:_ENTITY_ITEM_LIMIT]
+    more = (
+        f'<p class="note">+ {_fmt_int(len(items) - len(shown))} more rule(s) for this entity.</p>'
+        if len(items) > len(shown)
+        else ""
+    )
+    rules_attr = "|".join(group["rules"])
+    primary_origin = group["origins"][0] if group["origins"] else ""
+    origins_attr = "|".join(group["origins"])
+    tags: list[str] = []
+    for item in items:
+        for row in item["rows"]:
+            for tag in row.get("tags") or []:
+                text = str(tag)
+                if text and text not in tags:
+                    tags.append(text)
+    tags_html = "".join(
+        f'<span class="tag">{_esc(tag)}</span>' for tag in tags[:12]
+    )
+    items_html = "".join(_entity_item_html(item) for item in shown)
+    modules_label = " · ".join(origin.upper() for origin in group["origins"] if origin)
+    return f"""
+<article class="entity-card" data-entity-type="{_esc(entity_type)}" data-entity-value="{_esc(group['value'])}" data-sev="{_esc(severity)}" data-origin="{_esc(primary_origin)}" data-module="{_esc(primary_origin)}" data-origins="{_esc(origins_attr)}" data-count="{group['count']}" data-rule="{_esc(rules_attr)}">
+  <div class="fhead">
+    <span class="badge b-{sev_cls}">{_esc(severity)}</span>
+    <span class="fname mono">{_esc(group['value'])}</span>
+    <span class="chip entity-type">{_esc(label)}</span>
+    <span class="chip gcount">{_plural(group['count'], "finding")}</span>
+    <span class="chip">{_plural(len(group['rules']), "rule")}</span>
+    <span class="fmeta mono">{_esc(modules_label)}</span>
+  </div>
+  <div class="ftags">{tags_html}</div>
+  <div class="entity-items">{items_html}</div>
+  {more}
+</article>"""
+
+
 def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) -> str:
     sev_cards = "".join(
         f'<div class="card {_SEV_CLASS[sev]}"><div class="n">{summary["by_severity"][sev]}</div>'
@@ -1573,9 +1971,21 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
         f'<option value="{_esc(name)}">{_esc(name)} ({_fmt_int(count)})</option>'
         for name, count in summary.get("rules", [])
     )
+    known_modules = ["db", "files", "logs", "evtx", "ransomware"]
+    extra_modules = [m for m in summary.get("by_origin", {}) if m and m not in known_modules]
+    module_options = "".join(
+        f'<option value="{_esc(module)}">{_esc(module.upper())} '
+        f'({_fmt_int(summary.get("by_origin", {}).get(module, 0))})</option>'
+        for module in [*known_modules, *sorted(extra_modules)]
+    )
     findings = "".join(_entry_html(entry) for entry in entries) or (
         '<p class="empty">No findings were produced by this scan.</p>'
     )
+    all_entity_groups = _build_entity_groups(entries)
+    shown_entity_groups = all_entity_groups[:_ENTITY_LIMIT]
+    entities = "".join(_entity_card_html(group) for group in shown_entity_groups)
+    if not entities:
+        entities = '<p class="empty">No entities (IP, file, table, user) were identified.</p>'
     omitted = int(summary.get("omitted") or 0)
     truncation = (
         '<div class="trunc"><b>Report truncated.</b> Showing the '
@@ -2048,7 +2458,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .filters-head{{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;}}
   .filters-head-right{{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}}
   .filters-title{{margin:0;}}
-  .filter-grid{{display:grid;grid-template-columns:minmax(220px,1.5fr) minmax(190px,1fr) minmax(150px,.8fr) minmax(150px,.8fr);
+  .filter-grid{{display:grid;grid-template-columns:minmax(220px,1.5fr) minmax(180px,1fr) minmax(140px,.8fr) minmax(140px,.8fr) minmax(140px,.8fr);
     gap:10px 12px;align-items:end;}}
   .filters .group{{display:flex;flex-direction:column;gap:4px;min-width:0;}}
   .filters label{{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;}}
@@ -2109,6 +2519,21 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .finding[data-sev=MEDIUM]{{border-left-color:var(--medium);}}
   .finding[data-sev=LOW]{{border-left-color:var(--low);}}
   .finding[data-sev=INFO]{{border-left-color:var(--info);}}
+  .entity-card{{background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--border);
+    border-radius:8px;padding:14px 16px;margin-bottom:14px;}}
+  .entity-card[data-sev=CRITICAL]{{border-left-color:var(--critical);}}
+  .entity-card[data-sev=HIGH]{{border-left-color:var(--high);}}
+  .entity-card[data-sev=MEDIUM]{{border-left-color:var(--medium);}}
+  .entity-card[data-sev=LOW]{{border-left-color:var(--low);}}
+  .entity-card[data-sev=INFO]{{border-left-color:var(--info);}}
+  .entity-card .fname{{overflow-wrap:anywhere;word-break:break-word;}}
+  .entity-type{{border-color:rgba(68,147,248,.5);color:var(--accent);}}
+  .entity-items{{display:flex;flex-direction:column;gap:6px;margin-top:10px;}}
+  .entity-item{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--bg);
+    border:1px solid var(--border);border-radius:6px;padding:8px 10px;}}
+  .entity-item .ename{{font-weight:600;font-size:13px;overflow-wrap:anywhere;}}
+  .entity-item .fmeta{{margin-left:auto;overflow-wrap:anywhere;}}
+  .view-switch{{display:flex;gap:6px;align-items:center;}}
   .fhead{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}}
   .fname{{font-weight:600;font-size:15px;}}
   .chip{{background:var(--panel-2);border:1px solid var(--border);border-radius:4px;padding:1px 7px;font-size:11px;color:var(--muted);}}
@@ -2255,6 +2680,11 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
           <button type="button" id="openAll">Open all</button>
           <button type="button" id="closeAll">Close all</button>
           <button type="button" id="exportVisibleCsv" title="Download currently visible findings as CSV">Export CSV</button>
+          <button type="button" id="exportEntitiesCsv" title="Download currently visible entities and findings as CSV">Export entities CSV</button>
+          <span class="view-switch" role="group" aria-label="Report view">
+            <button type="button" id="viewFindings" class="is-active" title="Show findings grouped by rule/asset">Findings view</button>
+            <button type="button" id="viewEntities" title="Show findings grouped by entity (IP, file, table, user)">Entity view</button>
+          </span>
           <button type="button" id="pinFilters" class="is-active" title="Pin or unpin filter bar while scrolling">Pinned</button>
           <button type="button" id="resetFilters" title="Reset all active filters">Reset</button>
         </div>
@@ -2293,6 +2723,13 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
           <option value="hide-done">Hide reviewed &amp; FP</option>
         </select>
       </div>
+      <div class="group">
+        <label for="moduleFilter">Module</label>
+        <select id="moduleFilter">
+          <option value="">All modules</option>
+          {module_options}
+        </select>
+      </div>
     </div>
     <div class="exclude-drawer" id="excludeDrawer" hidden>
       <div class="group">
@@ -2327,6 +2764,15 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
 {findings}
   </section>
   <p class="empty" id="empty" hidden>No findings match the current filters.</p>
+  <section id="entities" class="report-section entity-view" hidden>
+    <div class="section-head">
+      <h2 class="section-title">Entities</h2>
+      <span class="count" id="entityCount">{_fmt_int(len(all_entity_groups))} entities</span>
+    </div>
+    <p class="note">Findings grouped by entity (IP, file, table, user). Severity, module, rule, triage and search filters apply to both views.</p>
+{entities}
+    <p class="empty" id="entityEmpty" hidden>No entities match the current filters.</p>
+  </section>
 </main>
 <footer class="report-footer">
   Generated by <a href="{project_url}" rel="noopener noreferrer">Vindex</a> v{version}
@@ -2353,6 +2799,14 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   var critHighBtn = document.getElementById('critHighBtn');
   var resetFilters = document.getElementById('resetFilters');
   var exportVisibleCsv = document.getElementById('exportVisibleCsv');
+  var exportEntitiesCsv = document.getElementById('exportEntitiesCsv');
+  var moduleFilter = document.getElementById('moduleFilter');
+  var viewFindingsBtn = document.getElementById('viewFindings');
+  var viewEntitiesBtn = document.getElementById('viewEntities');
+  var entitiesSec = document.getElementById('entities');
+  var entityCards = Array.prototype.slice.call(document.querySelectorAll('.entity-card'));
+  var entityCount = document.getElementById('entityCount');
+  var entityEmpty = document.getElementById('entityEmpty');
   var themeToggle = document.getElementById('themeToggle');
   var scrollTopBtn = document.getElementById('scrollTopBtn');
   var findingsSec = document.getElementById('findings');
@@ -2661,6 +3115,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     var origins = {{}};
     var text = (textFilter && textFilter.value ? textFilter.value : '').toLowerCase().trim();
     var rule = (ruleFilter && ruleFilter.value) ? ruleFilter.value : '';
+    var module = (moduleFilter && moduleFilter.value) ? moduleFilter.value : '';
     var triageMode = (triageFilter && triageFilter.value) ? triageFilter.value : 'all';
     var hideIocNow = !!(hideIocs && hideIocs.checked);
     boxes.forEach(function(b){{ sev[b.value] = b.checked; }});
@@ -2668,6 +3123,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     arts.forEach(function(a){{
       var ok = (sev[a.getAttribute('data-sev')] !== false) &&
         (origins[a.getAttribute('data-origin')] !== false);
+      if (ok && module) ok = (a.getAttribute('data-origin') === module);
       if (ok && triageMode !== 'all') {{
         var st = a.getAttribute('data-triage') || 'unreviewed';
         if (triageMode === 'hide-done') ok = (st !== 'reviewed' && st !== 'fp');
@@ -2720,6 +3176,54 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
         }}
       }}
     }});
+    var visibleEntities = 0;
+    entityCards.forEach(function(card){{
+      var cardText = (card.textContent || '').toLowerCase();
+      var cardValue = (card.getAttribute('data-entity-value') || '').toLowerCase();
+      var items = Array.prototype.slice.call(card.querySelectorAll('.entity-item'));
+      var visibleItems = 0;
+      items.forEach(function(item){{
+        var ok = (sev[item.getAttribute('data-sev')] !== false) &&
+          (origins[item.getAttribute('data-origin')] !== false);
+        if (ok && module) ok = (item.getAttribute('data-origin') === module);
+        if (ok && triageMode !== 'all') {{
+          var entryIdx = parseInt(item.getAttribute('data-entry-idx') || '-1', 10);
+          var linked = entryIdx >= 0 ? arts[entryIdx] : null;
+          var st = linked ? (linked.getAttribute('data-triage') || 'unreviewed') : 'unreviewed';
+          if (triageMode === 'hide-done') ok = (st !== 'reviewed' && st !== 'fp');
+          else ok = (st === triageMode);
+        }}
+        if (ok && rule) {{
+          var irules = (item.getAttribute('data-rule') || '').split('|');
+          ok = irules.indexOf(rule) !== -1;
+        }}
+        if (ok && text) {{
+          ok = cardText.indexOf(text) !== -1 || cardValue.indexOf(text) !== -1;
+        }}
+        var itype = item.getAttribute('data-rule-type') || '';
+        var ikey = item.getAttribute('data-ioc-key') || '';
+        if (ikey && excluded[ikey]) ok = false;
+        if (hideIocNow && itype === 'IOC') ok = false;
+        if (ok) {{
+          var itemRules = (item.getAttribute('data-rule') || '').split('|');
+          for (var ii = 0; ii < itemRules.length; ii++) {{
+            if (itemRules[ii] && excludedRules[itemRules[ii]]) {{
+              ok = false;
+              break;
+            }}
+          }}
+        }}
+        item.style.display = ok ? '' : 'none';
+        if (ok) visibleItems++;
+      }});
+      var cardOk = visibleItems > 0;
+      card.style.display = cardOk ? '' : 'none';
+      if (cardOk) visibleEntities++;
+    }});
+    if (entityCount) {{
+      entityCount.textContent = visibleEntities + ' / ' + entityCards.length + ' entities';
+    }}
+    if (entityEmpty) entityEmpty.hidden = visibleEntities !== 0;
     count.textContent = n + ' / ' + arts.length + ' entries · '
       + findings.toLocaleString() + ' findings';
     empty.hidden = n !== 0;
@@ -2727,8 +3231,24 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   }}
   boxes.forEach(function(b){{ b.addEventListener('change', apply); }});
   originBoxes.forEach(function(b){{ b.addEventListener('change', apply); }});
+  if (moduleFilter) moduleFilter.addEventListener('change', apply);
   if (sortFilter) sortFilter.addEventListener('change', function(){{ sortFindings(); apply(); }});
   if (triageFilter) triageFilter.addEventListener('change', apply);
+
+  function setView(mode){{
+    var showEntities = mode === 'entities';
+    if (findingsSec) findingsSec.hidden = showEntities;
+    if (entitiesSec) entitiesSec.hidden = !showEntities;
+    if (viewFindingsBtn) viewFindingsBtn.classList.toggle('is-active', !showEntities);
+    if (viewEntitiesBtn) viewEntitiesBtn.classList.toggle('is-active', showEntities);
+    try {{ window.localStorage.setItem('vindex:view:' + reportPath, mode); }} catch (e) {{}}
+  }}
+  if (viewFindingsBtn) viewFindingsBtn.addEventListener('click', function(){{ setView('findings'); }});
+  if (viewEntitiesBtn) viewEntitiesBtn.addEventListener('click', function(){{ setView('entities'); }});
+  try {{
+    var savedView = window.localStorage.getItem('vindex:view:' + reportPath);
+    if (savedView === 'entities') setView('entities');
+  }} catch (e) {{}}
 
   function toggleSingleSeverity(sev){{
     var checkedSevs = boxes.filter(function(b){{ return b.checked; }}).map(function(b){{ return b.value; }});
@@ -2796,6 +3316,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   if (resetFilters) resetFilters.addEventListener('click', function(){{
     if (textFilter) textFilter.value = '';
     if (ruleFilter) ruleFilter.value = '';
+    if (moduleFilter) moduleFilter.value = '';
     if (sortFilter) {{ sortFilter.value = 'default'; sortFindings(); }}
     if (triageFilter) triageFilter.value = 'all';
     if (hideIocs) hideIocs.checked = false;
@@ -2804,6 +3325,10 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     apply();
   }});
   if (exportVisibleCsv) exportVisibleCsv.addEventListener('click', function(){{
+    if (entitiesSec && !entitiesSec.hidden && exportEntitiesCsv) {{
+      exportEntitiesCsv.click();
+      return;
+    }}
     var lines = ['severity,origin,rule,count,triage,meta'];
     var ordered = findingsSec
       ? Array.prototype.slice.call(findingsSec.querySelectorAll('.finding'))
@@ -2825,6 +3350,39 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     var link = document.createElement('a');
     link.href = url;
     link.download = 'vindex-findings-filtered.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function(){{ URL.revokeObjectURL(url); }}, 1000);
+  }});
+  if (exportEntitiesCsv) exportEntitiesCsv.addEventListener('click', function(){{
+    var lines = ['entity_type,entity,severity,module,rule,count,triage,meta'];
+    entityCards.forEach(function(card){{
+      if (card.style.display === 'none') return;
+      var etype = card.getAttribute('data-entity-type') || '';
+      var evalue = card.getAttribute('data-entity-value') || '';
+      Array.prototype.slice.call(card.querySelectorAll('.entity-item')).forEach(function(item){{
+        if (item.style.display === 'none') return;
+        var entryIdx = parseInt(item.getAttribute('data-entry-idx') || '-1', 10);
+        var linked = entryIdx >= 0 ? arts[entryIdx] : null;
+        var fmeta = item.querySelector('.fmeta');
+        lines.push([
+          csvField(etype),
+          csvField(evalue),
+          csvField(item.getAttribute('data-sev') || ''),
+          csvField(item.getAttribute('data-origin') || ''),
+          csvField(item.getAttribute('data-rule') || ''),
+          csvField(item.getAttribute('data-count') || '1'),
+          csvField(linked ? (linked.getAttribute('data-triage') || 'unreviewed') : 'unreviewed'),
+          csvField(fmeta ? fmeta.textContent.trim() : '')
+        ].join(','));
+      }});
+    }});
+    var blob = new Blob([lines.join('\\n') + '\\n'], {{type:'text/csv;charset=utf-8'}});
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'vindex-entities-filtered.csv';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2928,7 +3486,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     ruleFilter.addEventListener('change', apply);
   }}
   function setAll(open){{
-    Array.prototype.forEach.call(document.querySelectorAll('.finding'), function(a){{
+    Array.prototype.forEach.call(document.querySelectorAll('.finding, .entity-card'), function(a){{
       if (open && a.style.display === 'none') return;
       Array.prototype.forEach.call(a.querySelectorAll('details'), function(d){{ d.open = open; }});
     }});

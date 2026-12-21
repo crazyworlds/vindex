@@ -574,13 +574,13 @@ def test_csv_timeline_details_are_flattened(tmp_path):
             "2026-10-15 03:14:40",
             "Sec",
             "4625",
-            "Type: 3 - NETWORK \u00a6 TgtUser: admin \u00a6 SrcIP: 193.94.10.16",
+            "Type: 3 - NETWORK \u00a6 TgtUser: admin \u00a6 SrcIP: 203.0.113.16",
             "Status: BAD USER OR PW",
         ],
     )
-    assert fields["SrcIP"] == "193.94.10.16"
-    assert fields["src_ip"] == "193.94.10.16"
-    assert fields["IpAddress"] == "193.94.10.16"
+    assert fields["SrcIP"] == "203.0.113.16"
+    assert fields["src_ip"] == "203.0.113.16"
+    assert fields["IpAddress"] == "203.0.113.16"
     assert fields["Status"] == "BAD USER OR PW"
 
 
