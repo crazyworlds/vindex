@@ -693,6 +693,7 @@ class Scanner:
                         path or f"results/scan_{timestamp}.html",
                         max_findings=handler.max_findings,
                         target=self._scan_target(),
+                        scan_id=scan_id,
                     )
                 )
             elif handler.type == "table":
@@ -847,6 +848,7 @@ class Scanner:
                 max_findings=handler.max_findings,
                 target=getattr(handler, "target", None),
                 host=getattr(handler, "host", None),
+                scan_id=getattr(handler, "scan_id", None),
             )
         return None
 

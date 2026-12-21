@@ -150,6 +150,7 @@ def test_report_html_subcommand(tmp_path: Path):
     body = out.read_text(encoding="utf-8")
     assert "Suspicious Activity" in body
     assert "Known C2" in body
+    assert SCAN_ID in body
 
 
 def test_report_html_subcommand_severity_filter(tmp_path: Path):

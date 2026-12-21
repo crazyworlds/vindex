@@ -72,15 +72,18 @@ class HTMLHandler(AbstractOutputHandler):
         max_findings: int | None = None,
         target: str | None = None,
         host: str | None = None,
+        scan_id: str | None = None,
     ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.title = title
-        # Target/host metadata shown in the header so archived reports from
-        # different clients/hosts stay self-describing. ``host`` defaults to
+        # Target/host/scan id metadata shown in the header so archived reports
+        # from different clients/hosts/scans stay self-describing and can be
+        # correlated with rows in the unified output DB. ``host`` defaults to
         # the local hostname; ``target`` is the scanned path(s)/database.
         self.target = target
         self.host = host if host is not None else _hostname()
+        self.scan_id = scan_id
         self.max_findings = (
             self._DEFAULT_MAX_FINDINGS if max_findings is None else max(0, max_findings)
         )
@@ -320,6 +323,7 @@ class HTMLHandler(AbstractOutputHandler):
         summary["omitted"] = max(0, total - rendered_findings)
         summary["target"] = self.target
         summary["host"] = self.host
+        summary["scan_id"] = self.scan_id or ""
         html = _render(self.title, rendered, summary)
         try:
             self.path.write_text(html, encoding="utf-8")
@@ -413,8 +417,12 @@ class HTMLHandler(AbstractOutputHandler):
             "by_origin": dict(self._by_origin),
             "by_type": dict(sorted(self._by_type.items(), key=lambda kv: -kv[1])),
             "top_rules": sorted(self._by_rule.items(), key=lambda kv: -kv[1])[:10],
-            # Full rule list for the rule filter dropdown (name -> count).
-            "rules": sorted(self._by_rule.items(), key=lambda kv: (-kv[1], kv[0])),
+            # Full rule list for the rule filter dropdowns (name -> count),
+            # alphabetically ordered so large scans stay searchable.
+            "rules": sorted(
+                self._by_rule.items(),
+                key=lambda kv: (str(kv[0]).casefold(), str(kv[0])),
+            ),
             "affected": {key: len(value) for key, value in self._affected.items()},
             "tables": len(tables),
             "columns": columns,
@@ -1963,13 +1971,17 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
         f'<span class="badge">{o.upper()}</span></label>'
         for o in ("db", "files", "logs", "evtx", "ransomware")
     )
+    rule_items = sorted(
+        summary.get("rules", []),
+        key=lambda item: (str(item[0]).casefold(), str(item[0])),
+    )
     rule_options = "".join(
         f'<option value="{_esc(name)}">{_esc(name)} ({_fmt_int(count)})</option>'
-        for name, count in summary.get("rules", [])
+        for name, count in rule_items
     )
     exclude_rule_options = "".join(
         f'<option value="{_esc(name)}">{_esc(name)} ({_fmt_int(count)})</option>'
-        for name, count in summary.get("rules", [])
+        for name, count in rule_items
     )
     known_modules = ["db", "files", "logs", "evtx", "ransomware"]
     extra_modules = [m for m in summary.get("by_origin", {}) if m and m not in known_modules]
@@ -2022,7 +2034,10 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     # many clients/hosts. Rendered only when known.
     host = summary.get("host") or ""
     target = summary.get("target") or ""
+    scan_id = summary.get("scan_id") or ""
     meta_bits = []
+    if scan_id:
+        meta_bits.append(f'<span>Scan ID <b class="mono">{_esc(scan_id)}</b></span>')
     if host:
         meta_bits.append(f"<span>Host <b>{_esc(host)}</b></span>")
     if target:
@@ -2733,6 +2748,8 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     </div>
     <div class="exclude-drawer" id="excludeDrawer" hidden>
       <div class="group">
+        <label for="excludeRuleSearch">Find rule</label>
+        <input type="search" id="excludeRuleSearch" placeholder="Filter excluded rules…" autocomplete="off">
         <label for="excludeRules">Exclude rules</label>
         <select id="excludeRules" multiple size="10" title="Click a rule to toggle exclusion (Ctrl/Cmd-click is also supported)">
           {exclude_rule_options}
@@ -2791,6 +2808,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   var sortFilter = document.getElementById('sortFilter');
   var triageFilter = document.getElementById('triageFilter');
   var excludeRules = document.getElementById('excludeRules');
+  var excludeRuleSearch = document.getElementById('excludeRuleSearch');
   var excludeDrawer = document.getElementById('excludeDrawer');
   var toggleExcludeDrawer = document.getElementById('toggleExcludeDrawer');
   var excludeDrawerBadge = document.getElementById('excludeDrawerBadge');
@@ -2918,6 +2936,34 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     Array.prototype.forEach.call(excludeRules.options, function(o){{
       o.selected = !!excludedRules[o.value];
     }});
+  }}
+  function filterExcludeRules(){{
+    if (!excludeRuleSearch || !excludeRules) return;
+    var query = (excludeRuleSearch.value || '').trim().toLowerCase();
+    Array.prototype.forEach.call(excludeRules.options, function(opt){{
+      var label = (opt.value || opt.textContent || '').toLowerCase();
+      var matches = !query || label.indexOf(query) !== -1;
+      opt.hidden = !matches;
+      opt.style.display = matches ? '' : 'none';
+    }});
+  }}
+  function sortSelectOptions(select, keepPlaceholder){{
+    if (!select) return;
+    var options = Array.prototype.slice.call(select.options);
+    var placeholder = null;
+    if (keepPlaceholder && options.length && options[0].value === '') {{
+      placeholder = options.shift();
+    }}
+    options.sort(function(a, b){{
+      return String(a.value || a.textContent || '').localeCompare(
+        String(b.value || b.textContent || ''), undefined,
+        {{sensitivity: 'base', numeric: true}}
+      );
+    }});
+    options.forEach(function(opt){{ select.appendChild(opt); }});
+    if (placeholder && select.firstChild !== placeholder) {{
+      select.insertBefore(placeholder, select.firstChild);
+    }}
   }}
   function saveExcluded(){{
     try {{
@@ -3315,6 +3361,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   }});
   if (resetFilters) resetFilters.addEventListener('click', function(){{
     if (textFilter) textFilter.value = '';
+    if (excludeRuleSearch) excludeRuleSearch.value = '';
     if (ruleFilter) ruleFilter.value = '';
     if (moduleFilter) moduleFilter.value = '';
     if (sortFilter) {{ sortFilter.value = 'default'; sortFindings(); }}
@@ -3322,6 +3369,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     if (hideIocs) hideIocs.checked = false;
     boxes.forEach(function(b){{ b.checked = true; }});
     originBoxes.forEach(function(b){{ b.checked = true; }});
+    filterExcludeRules();
     apply();
   }});
   if (exportVisibleCsv) exportVisibleCsv.addEventListener('click', function(){{
@@ -3483,7 +3531,13 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
         excludeRules.appendChild(exOpt);
       }}
     }});
+    sortSelectOptions(ruleFilter, true);
+    sortSelectOptions(excludeRules, false);
+    filterExcludeRules();
     ruleFilter.addEventListener('change', apply);
+  }}
+  if (excludeRuleSearch) {{
+    excludeRuleSearch.addEventListener('input', filterExcludeRules);
   }}
   function setAll(open){{
     Array.prototype.forEach.call(document.querySelectorAll('.finding, .entity-card'), function(a){{

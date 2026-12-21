@@ -697,5 +697,8 @@ def test_scanner_defaults_to_unified_sqlite_output(tmp_path, monkeypatch):
         assert scans[0]["app_version"] == __version__
         rows = db.get_file_scans_by_scan(scans[0]["id"], module="files")
         assert [row["path"] for row in rows] == [str(target / "sample.txt")]
+        html_files = list((tmp_path / "results").glob("scan_*.html"))
+        assert len(html_files) == 1
+        assert scans[0]["id"] in html_files[0].read_text(encoding="utf-8")
     finally:
         db.close()

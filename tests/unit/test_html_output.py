@@ -635,16 +635,61 @@ def test_db_row_matched_by_multiple_rules_is_one_asset_card(tmp_path):
 
 
 def test_target_and_host_in_header(tmp_path):
-    """Scanned target path and hostname appear in the report header."""
+    """Scanned target path, hostname and scan id appear in the report header."""
     p = tmp_path / "report.html"
-    handler = HTMLHandler(str(p), target="/evidence/", host="client-01")
+    handler = HTMLHandler(
+        str(p),
+        target="/evidence/",
+        host="client-01",
+        scan_id="9378e410-83c5-478d-82a4-154fbbd1e004",
+    )
     handler.write_match(_sample())
     handler.finalize()
 
     html = p.read_text(encoding="utf-8")
     assert "hero-meta" in html
+    assert "Scan ID" in html
+    assert "9378e410-83c5-478d-82a4-154fbbd1e004" in html
     assert "client-01" in html
     assert "/evidence/" in html
+
+
+def test_rule_dropdowns_are_alphabetical_and_exclude_has_text_filter(tmp_path):
+    """Both rule lists are alphabetical and the exclude-rules drawer offers a
+    live text filter to find a rule in large scans."""
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    for index, name in enumerate(("Zeta rule", "alpha rule", "Beta rule"), start=1):
+        handler.write_match(
+            RuleMatch(
+                rule_id=f"yara:{index}",
+                rule_type="YARA",
+                rule_name=name,
+                severity="HIGH",
+                table=f"/var/www/{index}.php",
+                row_pk=index,
+                meta={
+                    "module": "files",
+                    "file": f"/var/www/{index}.php",
+                    "sha256": f"h{index}",
+                },
+            )
+        )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    rule_select = html.split('<select id="ruleFilter">', 1)[1].split("</select>", 1)[0]
+    rule_opts = re.findall(r'<option value="([^"]*)"', rule_select)
+    assert rule_opts == ["", "alpha rule", "Beta rule", "Zeta rule"]
+    exclude_select = html.split('<select id="excludeRules"', 1)[1].split(
+        "</select>", 1
+    )[0]
+    exclude_opts = re.findall(r'<option value="([^"]*)"', exclude_select)
+    assert exclude_opts == ["alpha rule", "Beta rule", "Zeta rule"]
+    assert 'id="excludeRuleSearch"' in html
+    assert "filterExcludeRules" in html
+    assert "sortSelectOptions(ruleFilter, true)" in html
+    assert "sortSelectOptions(excludeRules, false)" in html
 
 
 def test_grouped_log_sample_has_fallback_when_line_missing(tmp_path):
