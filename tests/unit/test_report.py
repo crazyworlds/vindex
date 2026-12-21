@@ -267,15 +267,15 @@ def test_report_ioc_subcommand(tmp_path: Path, fmt: str):
     assert "203.0.113.7" in out.read_text(encoding="utf-8")
 
 
-def test_report_ai_subcommand(tmp_path: Path):
+def test_ai_export_subcommand(tmp_path: Path):
     db = tmp_path / "out.sqlite"
     _seed_db(db)
     out = tmp_path / "triage.json"
     result = CliRunner().invoke(
         app,
         [
-            "report",
             "ai",
+            "export",
             SCAN_ID,
             "-o",
             str(out),
@@ -289,3 +289,33 @@ def test_report_ai_subcommand(tmp_path: Path):
     payload = json.loads(out.read_text(encoding="utf-8"))
     assert payload["scan_id"] == SCAN_ID
     assert payload["findings"] or payload.get("summary")
+
+
+def test_ai_encode_subcommand(tmp_path: Path):
+    from vindex.pseudo import MappingStore
+
+    db = tmp_path / "out.sqlite"
+    _seed_db(db)
+    store = MappingStore(SCAN_ID, tmp_path / "maps")
+    mapping_path = store.db_path
+    store.close()
+
+    out = tmp_path / "anon.jsonl"
+    result = CliRunner().invoke(
+        app,
+        [
+            "ai",
+            "encode",
+            SCAN_ID,
+            "--mapping",
+            str(mapping_path),
+            "-o",
+            str(out),
+            "--db-path",
+            str(db),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2
+    assert rows[0]["tags"] == ["persistence", "t1053"]

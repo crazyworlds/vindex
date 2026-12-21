@@ -7,7 +7,7 @@ are recoverable from, so it must be protected like the clear report.
 
 Writes happen from the scanner's single async event loop, so the connection is
 used sequentially; WAL mode and a busy timeout are set defensively in case a
-``vindex ai-decode`` process opens the same file concurrently (read-only use).
+``vindex ai decode`` process opens the same file concurrently (read-only use).
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ class MappingStore:
     def pairs(self) -> list[tuple[str, str]]:
         """Return every ``(pseudo, original)`` pair, longest token first.
 
-        Used by ``vindex ai-decode`` to restore originals in an LLM response.
+        Used by ``vindex ai decode`` to restore originals in an LLM response.
         """
 
         rows = self._conn.execute("SELECT pseudo, original FROM mappings").fetchall()

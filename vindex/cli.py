@@ -24,11 +24,10 @@ from vindex.core.cleaner import Cleaner
 from vindex.core.scanner import Scanner
 from vindex.db.factory import create_database
 from vindex.exceptions import VindexError
-from vindex.ioc.export import extract_iocs_from_findings, load_findings, write_export
+from vindex.ioc.export import extract_iocs_from_findings, write_export
 from vindex.ioc.feeds import FEEDS
 from vindex.models import RuleMatch, ScanResult
 from vindex.output.sqlite_db import SQLiteOutputDB
-from vindex.pseudo.bundle import anonymize_findings, build_ai_bundle, render_ai_bundle
 from vindex.pseudo.store import MappingStore
 from vindex.persistent import (
     component_status,
@@ -143,7 +142,51 @@ def _interactive_terminal() -> bool:
     return sys.stdin.isatty()
 
 
-@app.command()
+_PSEUDO_TOKEN_RE = re.compile(r"[A-Za-z0-9_@.\-:/]+")
+_FUZZY_CUTOFF = 0.9
+_FUZZY_MIN_LEN = 6
+
+
+def _decode_exact(text: str, pairs: list[tuple[str, str]]) -> str:
+    """Replace exact pseudonym tokens with originals, longest token first."""
+
+    for pseudo, original in sorted(pairs, key=lambda pair: -len(pair[0])):
+        if pseudo and pseudo in text:
+            text = text.replace(pseudo, original)
+    return text
+
+
+def _decode_fuzzy(text: str, pairs: list[tuple[str, str]]) -> str:
+    """Best-effort restore of LLM-mutated tokens (casing/punctuation drift)."""
+
+    pseudo_map = {pseudo: original for pseudo, original in pairs if pseudo}
+    if not pseudo_map:
+        return text
+    # Case-insensitive candidate map: an LLM frequently upper/lowercases tokens.
+    lowered_map = {pseudo.lower(): pseudo for pseudo in pseudo_map}
+
+    def _restore(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token in pseudo_map:
+            return pseudo_map[token]
+        lowered = token.lower()
+        if lowered in lowered_map:
+            return pseudo_map[lowered_map[lowered]]
+        if len(token) < _FUZZY_MIN_LEN:
+            return token
+        close = difflib.get_close_matches(lowered, list(lowered_map), n=1, cutoff=_FUZZY_CUTOFF)
+        return pseudo_map[lowered_map[close[0]]] if close else token
+
+    return _PSEUDO_TOKEN_RE.sub(_restore, text)
+
+
+ai_app = typer.Typer(
+    help="AI-assisted triage: export packets, pseudonymize findings, decode responses."
+)
+app.add_typer(ai_app, name="ai")
+
+
+@ai_app.command("decode")
 def ai_decode(
     mapping: Annotated[str, typer.Option(
         "--mapping",
@@ -207,11 +250,10 @@ def ai_decode(
             console.print(decoded)
 
 
-@app.command()
+@ai_app.command("encode")
 def ai_encode(
-    input: Annotated[str, typer.Option(
-        "--input",
-        help="Scan results file (JSONL/JSON)",
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose findings to pseudonymize",
         callback=_consume_help_value,
     )],
     mapping: Annotated[str, typer.Option(
@@ -227,24 +269,28 @@ def ai_encode(
             callback=_consume_help_value,
         )
     ] = None,
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
 ) -> None:
-    """Pseudonymize an already-executed scan's results using a mapping DB."""
+    """Pseudonymize an already-executed scan's findings using a mapping DB."""
 
-    from vindex.ioc.export import load_findings
+    from vindex.output.report import normalize_finding
     from vindex.pseudo.bundle import anonymize_findings
     from vindex.pseudo.store import MappingStore
-
-    input_path = Path(input).expanduser()
-    if not input_path.exists():
-        console.print(f"[red]Scan results not found: {input_path}[/red]")
-        raise typer.Exit(code=1)
 
     mapping_path = Path(mapping).expanduser()
     if not mapping_path.exists():
         console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
         raise typer.Exit(code=1)
 
-    findings = load_findings(input_path)
+    _scan, findings, _stats = _load_scan_findings(scan_id, db_path)
+    findings = [normalize_finding(f) for f in findings]
+
     store = MappingStore.from_path(mapping_path)
     try:
         anon = anonymize_findings(findings, store)
@@ -254,10 +300,97 @@ def ai_encode(
     text = "".join(json.dumps(f, ensure_ascii=False, default=str) + "\n" for f in anon)
     if output:
         out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text, encoding="utf-8")
         console.print(f"[green]Anonymized[/green] {len(anon)} finding(s) -> {out_path}")
     else:
         console.print(text, end="")
+
+
+@ai_app.command("export")
+def ai_export(
+    scan_id: Annotated[str, typer.Argument(
+        help="Scan id whose findings to package",
+        callback=_consume_help_value,
+    )],
+    output: Annotated[
+        str | None, typer.Option(
+            "--output",
+            "-o",
+            help="Output path (default: stdout)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    output_format: Annotated[
+        str, typer.Option(
+            "--format",
+            help="Output format: json, markdown",
+            callback=_consume_help_value,
+        )
+    ] = "json",
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
+    mapping: Annotated[
+        str | None, typer.Option(
+            "--mapping",
+            help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
+            callback=_consume_help_value,
+        )
+    ] = None,
+    title: Annotated[str | None, typer.Option(
+        "--title",
+        help="Packet title",
+        callback=_consume_help_value,
+    )] = None,
+    max_tokens: Annotated[
+        int, typer.Option("--max-tokens", help="Token budget for the packet")
+    ] = 8000,
+) -> None:
+    """Build a compact anonymized LLM triage packet from a scan's findings."""
+
+    from vindex.output.report import normalize_finding
+    from vindex.pseudo.bundle import build_ai_bundle
+    from vindex.pseudo.store import MappingStore
+
+    _scan, findings, _stats = _load_scan_findings(scan_id, db_path)
+    findings = [normalize_finding(f) for f in findings]
+
+    store = None
+    if mapping:
+        mapping_path = Path(mapping).expanduser()
+        if not mapping_path.exists():
+            console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+            raise typer.Exit(code=1)
+        store = MappingStore.from_path(mapping_path)
+
+    try:
+        rendered, packet = build_ai_bundle(
+            findings,
+            output_format=output_format,
+            max_tokens=max_tokens,
+            scan_id=scan_id,
+            title=title,
+            mapping=store,
+        )
+    finally:
+        if store is not None:
+            store.close()
+
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+        console.print(
+            f"[green]Bundle written[/green] {len(packet.get('findings') or [])} "
+            f"finding(s) -> {out_path}"
+        )
+    else:
+        console.print(rendered)
 
 
 @app.command()
@@ -297,6 +430,62 @@ def init_config(
 
     Path(out).write_text(config_text, encoding="utf-8")
     console.print(f"[green]Config written to {out}[/green] (preset: {preset})")
+
+
+MINIMAL_CONFIG = """
+# Vindex minimal configuration — uncomment and adjust as needed
+scan:
+  modules: ["sql"]          # sql, files, logs, evtx
+  # tables: ["*"]
+  # batch_size: 10000
+
+database:
+  uri: "sqlite:///target.db"
+  # type: postgresql
+  # host: localhost
+  # username: vindex
+  # password: ${ENV:DB_PASSWORD}
+  # database: app
+
+files:
+  paths: []                 # e.g. ["/var/www", "/tmp/uploads"]
+  exclude: ["**/.git/**", "**/node_modules/**"]
+  max_file_size: 67108864
+
+logs:
+  paths: []                 # e.g. ["/var/log/nginx/*.log"]
+  format: auto
+  sigma_dirs: ["rules/external/sigma", "rules/internal/web-logs"]
+
+rules:
+  yara_dirs: ["rules/internal/yara", "rules/external/yara"]
+  sigma_dirs: ["rules/external/sigma"]
+  cache_dir: "~/.cache/vindex/rules"
+
+iocs:
+  dirs: ["rules/external/iocs"]
+
+update:
+  sigma_dest: "rules/external/sigma"
+  yara_dest: "rules/external/yara"
+  hayabusa_dest: "rules/external/hayabusa"
+  extra_rules_dir: "rules/external/extra"
+  ioc_dir: "rules/external/iocs"
+  feeds:
+    - tweetfeed
+    - c2intel-domains
+    - c2intel-ips
+    - et-compromised
+    - spamhaus-drop
+    - openphish
+  standard_sources: true
+
+output:
+  handlers:
+    - type: console
+    - type: html
+      path: "results/scan_${TIMESTAMP}.html"
+""".strip() + "\n"
 
 
 @app.command(hidden=True)
@@ -1505,6 +1694,194 @@ def test_rules(
 
     _run_async(_test())
 
+def _perform_update(
+    config: str | None,
+    only: str,
+    abusech_key: str | None,
+    list_sources: bool,
+    dry_run: bool = False,
+    output_format: str = "text",
+) -> None:
+    """Shared implementation for ``update`` and ``update-all``."""
+
+    try:
+        settings = load_config(config)
+    except (OSError, ValueError, VindexError) as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1) from None
+
+    if only not in ("all", "base", "sources", "feeds", "emergency"):
+        console.print(
+            "[red]--only must be one of: base, sources, feeds, emergency, all[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    runner = UpdateRunner(settings)
+
+    if list_sources:
+        update_config = settings.update
+        if output_format == "json":
+            import json
+            sources_list = []
+            for source in runner.sources():
+                sources_list.append({
+                    "name": source.name,
+                    "kind": source.kind,
+                    "url": source.url,
+                    "enabled": source.enabled,
+                })
+            console.print(json.dumps({
+                "base": {
+                    "sigma_dest": update_config.sigma_dest,
+                    "yara_dest": update_config.yara_dest,
+                    "hayabusa_dest": update_config.hayabusa_dest,
+                },
+                "extra_rules_dir": update_config.extra_rules_dir,
+                "ioc_dir": update_config.ioc_dir,
+                "feeds": update_config.feeds,
+                "sources": sources_list,
+            }, indent=2))
+        else:
+            console.print(
+                f"[bold]base[/bold] sigma={update_config.sigma_dest} "
+                f"yara={update_config.yara_dest} "
+                f"hayabusa={update_config.hayabusa_dest}"
+            )
+            console.print(f"[bold]extra rules[/bold] {update_config.extra_rules_dir}")
+            console.print(f"[bold]IOC dir[/bold] {update_config.ioc_dir}")
+            console.print(f"[bold]feeds[/bold] {', '.join(update_config.feeds) or '(none)'}")
+            for source in runner.sources():
+                state = "on" if source.enabled else "off"
+                console.print(
+                    f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
+                )
+        return
+
+    if dry_run:
+        # Show what would be updated without actually doing it
+        if output_format == "json":
+            import json
+            sources_list = []
+            if only in ("all", "sources", "emergency"):
+                for source in runner.sources():
+                    sources_list.append({
+                        "name": source.name,
+                        "kind": source.kind,
+                        "url": source.url,
+                        "enabled": source.enabled,
+                    })
+            
+            feeds_list = []
+            if only in ("all", "feeds", "emergency"):
+                update_config = settings.update
+                for feed_name in update_config.feeds:
+                    if feed_name in FEEDS:
+                        spec = FEEDS[feed_name]
+                        feeds_list.append({
+                            "name": feed_name,
+                            "requires_key": spec.requires_key,
+                            "description": spec.description,
+                        })
+                    else:
+                        feeds_list.append({
+                            "name": feed_name,
+                            "requires_key": False,
+                            "description": "Not configured",
+                        })
+            
+            console.print(json.dumps({
+                "scope": only,
+                "base_rules": only in ("all", "base", "emergency"),
+                "extra_sources": only in ("all", "sources", "emergency"),
+                "ioc_feeds": only in ("all", "feeds", "emergency"),
+                "sources": sources_list,
+                "feeds": feeds_list,
+            }, indent=2))
+        else:
+            console.print(f"[bold]Dry run:[/bold] would update '{only}'")
+            base = "yes" if only in ("all", "base", "emergency") else "no"
+            console.print(f"  Base rules (YARA/Sigma/Hayabusa): {base}")
+            sources = "yes" if only in ("all", "sources", "emergency") else "no"
+            console.print(f"  Extra sources: {sources}")
+            feeds = "yes" if only in ("all", "feeds", "emergency") else "no"
+            console.print(f"  IOC feeds: {feeds}")
+            
+            # Show source details
+            if only in ("all", "sources", "emergency"):
+                console.print("\n[bold]Extra sources:[/bold]")
+                for source in runner.sources():
+                    state = "on" if source.enabled else "off"
+                    console.print(
+                        f"  [{state}] {source.name:20} {source.kind:6} {source.url}"
+                    )
+            
+            # Show feed details
+            if only in ("all", "feeds", "emergency"):
+                console.print("\n[bold]IOC feeds:[/bold]")
+                update_config = settings.update
+                for feed_name in update_config.feeds:
+                    if feed_name in FEEDS:
+                        spec = FEEDS[feed_name]
+                        marker = "key" if spec.requires_key else "free"
+                        console.print(f"  {feed_name:16} [{marker}] {spec.description}")
+                    else:
+                        console.print(f"  {feed_name:16} [unknown] Not configured")
+            
+            console.print("\n[yellow]Use without --dry-run to perform the update[/yellow]")
+        return
+
+    results = runner.run(only=only, auth_key=abusech_key)
+    failures = 0
+    indicators = 0
+    for result in results:
+        if result.ok:
+            detail = f"{result.count} item(s)" if result.count else "done"
+            if result.kind in ("ioc", "feed"):
+                indicators += result.count
+            console.print(
+                f"[green]{result.name}[/green] ({result.kind}): {detail} → {result.path}"
+            )
+        else:
+            failures += 1
+            console.print(f"[yellow]skip[/yellow] {result.name}: {result.error}")
+
+    if results:
+        console.print(
+            f"[bold]IOC indicators loaded:[/bold] {indicators} → "
+            f"{settings.update.ioc_dir}"
+        )
+
+    # Riepilogo regole interne bundle nel pacchetto (non scaricate, già presenti).
+    try:
+        yara_count = sum(
+            1
+            for p in _INTERNAL_RULES_ROOT.rglob("*")
+            if p.is_file() and p.suffix.lower() in (".yar", ".yara")
+        )
+        sigma_count = sum(
+            1
+            for p in _INTERNAL_RULES_ROOT.rglob("*")
+            if p.is_file() and p.suffix.lower() in (".yml", ".yaml")
+        )
+        python_count = sum(
+            1
+            for p in _INTERNAL_RULES_ROOT.rglob("*")
+            if p.is_file() and p.suffix.lower() == ".py"
+        )
+        console.print(
+            f"[bold]Regole interne bundle[/bold] → {_INTERNAL_RULES_ROOT}"
+        )
+        console.print(
+            f"  YARA: {yara_count}  Sigma: {sigma_count}  Python: {python_count}"
+        )
+    except OSError:
+        pass
+
+    if results and failures == len(results):
+        console.print("[red]Nothing could be updated.[/red]")
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def update(
     config: Annotated[
@@ -1852,7 +2229,7 @@ def version() -> None:
 report_app = typer.Typer(
     help=(
         "Generate post-scan reports and exports from the unified output DB "
-        "(html, csv, json, timeline, plaso, ioc, ai)."
+        "(html, csv, json, timeline, plaso, ioc)."
     )
 )
 app.add_typer(report_app, name="report")
@@ -2233,92 +2610,6 @@ def report_ioc(
     entries = extract_iocs_from_findings([normalize_finding(f) for f in findings])
     destination = write_export(entries, Path(output).expanduser(), output_format)
     console.print(f"[green]IOC export[/green] {len(entries)} indicator(s) -> {destination}")
-
-
-@report_app.command("ai")
-def report_ai(
-    scan_id: Annotated[str, typer.Argument(
-        help="Scan id whose findings to package",
-        callback=_consume_help_value,
-    )],
-    output: Annotated[
-        str | None, typer.Option(
-            "--output",
-            "-o",
-            help="Output path (default: stdout)",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    output_format: Annotated[
-        str, typer.Option(
-            "--format",
-            help="Output format: json, markdown",
-            callback=_consume_help_value,
-        )
-    ] = "json",
-    db_path: Annotated[
-        str, typer.Option(
-            "--db-path",
-            help="Unified output database path",
-            callback=_consume_help_value,
-        )
-    ] = DEFAULT_DB_PATH,
-    mapping: Annotated[
-        str | None, typer.Option(
-            "--mapping",
-            help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
-            callback=_consume_help_value,
-        )
-    ] = None,
-    title: Annotated[str | None, typer.Option(
-        "--title",
-        help="Packet title",
-        callback=_consume_help_value,
-    )] = None,
-    max_tokens: Annotated[
-        int, typer.Option("--max-tokens", help="Token budget for the packet")
-    ] = 8000,
-) -> None:
-    """Build a compact anonymized LLM triage packet from a scan's findings."""
-
-    from vindex.output.report import normalize_finding
-    from vindex.pseudo.bundle import build_ai_bundle
-    from vindex.pseudo.store import MappingStore
-
-    _scan, findings, _stats = _load_scan_findings(scan_id, db_path)
-    findings = [normalize_finding(f) for f in findings]
-
-    store = None
-    if mapping:
-        mapping_path = Path(mapping).expanduser()
-        if not mapping_path.exists():
-            console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
-            raise typer.Exit(code=1)
-        store = MappingStore.from_path(mapping_path)
-
-    try:
-        rendered, packet = build_ai_bundle(
-            findings,
-            output_format=output_format,
-            max_tokens=max_tokens,
-            scan_id=scan_id,
-            title=title,
-            mapping=store,
-        )
-    finally:
-        if store is not None:
-            store.close()
-
-    if output:
-        out_path = Path(output).expanduser()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered, encoding="utf-8")
-        console.print(
-            f"[green]Bundle written[/green] {len(packet.get('findings') or [])} "
-            f"finding(s) -> {out_path}"
-        )
-    else:
-        console.print(rendered)
 
 
 scan_app = typer.Typer(

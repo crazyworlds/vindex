@@ -498,7 +498,7 @@ class PseudonymizationConfig(BaseModel):
     Output-only: detection runs on real data, then file-based handlers can emit
     a second, pseudonymized report (``*.ai.*``) safe to submit to an LLM. The
     original values stay in the clear report for internal DFIR use, and a
-    per-scan SQLite mapping store lets ``vindex ai-decode`` restore originals
+    per-scan SQLite mapping store lets ``vindex ai decode`` restore originals
     from an LLM response. Disabled by default (zero behavior change).
     """
 

@@ -2,7 +2,7 @@
 
 Verifies that enabling pseudonymization produces BOTH a clear report and a
 ``.ai.*`` twin, that the clear report keeps originals while the twin does not,
-and that ``vindex ai-decode`` restores originals from the mapping DB.
+and that ``vindex ai decode`` restores originals from the mapping DB.
 """
 
 from __future__ import annotations

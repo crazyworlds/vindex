@@ -5,7 +5,7 @@ When enabled, file-based handlers emit a second, pseudonymized report
 (``*.ai.*``) that is safe to submit to an LLM, while the clear report stays
 available for internal DFIR use. A per-scan SQLite
 :class:`~vindex.pseudo.store.MappingStore` records every replacement so
-``vindex ai-decode`` can restore originals from an LLM response.
+``vindex ai decode`` can restore originals from an LLM response.
 
 Public surface:
 """

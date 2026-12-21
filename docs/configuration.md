@@ -609,25 +609,30 @@ vindex scan --config config.yaml --ai-report
 vindex scan --config config.yaml --ai-report --ai-suffix ".llm"
 
 # Restore originals in an LLM response using the scan's mapping DB
-vindex ai-decode \
+vindex ai decode \
   --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
   --input llm_response.json \
   --output decoded_response.json
 ```
 
-`ai-decode` accepts JSON, JSONL or plain text and restores exact tokens first,
+`ai decode` accepts JSON, JSONL or plain text and restores exact tokens first,
 then (by default) tolerates LLM-mutated tokens (casing/punctuation drift) with
 `--fuzzy`; unknown tokens are left as-is.
 
 ```bash
 # Build a compact, anonymized triage packet for an LLM from a scan in the output DB
-vindex report ai scan_20261115_143207 \
+vindex ai export scan_20261115_143207 \
   --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
   --output triage.json \
   --format json --max-tokens 8000
 
 # Same packet as Markdown
-vindex report ai scan_20261115_143207 --format markdown
+vindex ai export scan_20261115_143207 --format markdown
+
+# Pseudonymize a scan's findings as JSONL
+vindex ai encode scan_20261115_143207 \
+  --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
+  --output findings.ai.jsonl
 
 # Export containment IOCs from scan findings in the output DB
 vindex report ioc scan_20261115_143207 --format csv --output iocs.csv
