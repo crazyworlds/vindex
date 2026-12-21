@@ -265,6 +265,19 @@ class SQLiteOutputDB:
                 (id, started_at, target, target_type, status, rule_pack,
                  config_hash, engine_version, rules_version)
             VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                started_at = excluded.started_at,
+                finished_at = NULL,
+                target = excluded.target,
+                target_type = excluded.target_type,
+                status = 'running',
+                rule_pack = excluded.rule_pack,
+                config_hash = excluded.config_hash,
+                engine_version = COALESCE(excluded.engine_version, scans.engine_version),
+                rules_version = COALESCE(excluded.rules_version, scans.rules_version),
+                total_files = 0,
+                total_matches = 0,
+                error_message = NULL
             """,
             (
                 scan_id,

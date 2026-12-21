@@ -639,7 +639,9 @@ class Scanner:
 
         When no handler is configured, an HTML summary (``results/scan_<timestamp>.html``) plus
         complete ``results/scan_<timestamp>.jsonl`` and ``.csv`` streams are
-        produced, so every finding is always available.
+        produced, so every finding is always available. A ``sqlite`` handler is
+        always added when missing, writing to the unified output DB so scan
+        history, reports and the per-file cache are populated by default.
 
         When pseudonymization is enabled, every handler is wrapped so it emits
         pseudonymized data; file-based handlers additionally get a second, clear
@@ -651,7 +653,9 @@ class Scanner:
         self._sqlite_output = None
         scan_id = self.checkpoint.scan_id if self.checkpoint else None
 
-        handlers = self.settings.output.handlers
+        from vindex.checkpoint import store as checkpoint_store
+
+        handlers = list(self.settings.output.handlers)
         timestamp = self.run_stamp
         if not handlers:
             # Defaults: a compact HTML summary plus complete JSONL and CSV
@@ -662,6 +666,13 @@ class Scanner:
                 OutputHandlerConfig(type="jsonl", path=str(output_dir / f"scan_{timestamp}.jsonl")),
                 OutputHandlerConfig(type="csv", path=str(output_dir / f"scan_{timestamp}.csv")),
             ]
+        # The unified output DB is the canonical scan store (reports, AI,
+        # resume and the per-file cache). Always write it unless the user
+        # already configured a sqlite handler.
+        if scan_id is not None and not any(h.type == "sqlite" for h in handlers):
+            handlers.append(
+                OutputHandlerConfig(type="sqlite", path=checkpoint_store.DEFAULT_DB_PATH)
+            )
 
         concrete: list[AbstractOutputHandler] = []
         for handler in handlers:
@@ -697,7 +708,7 @@ class Scanner:
                 )
             elif handler.type == "sqlite":
                 sqlite_handler = SQLiteOutputHandler(
-                    path or "vindex_output.sqlite",
+                    path or checkpoint_store.DEFAULT_DB_PATH,
                     scan_id,
                     target=self._scan_target(),
                     target_type=",".join(self.settings.scan.modules),
@@ -734,7 +745,6 @@ class Scanner:
             self.output_handlers = concrete
             return
 
-        from vindex.checkpoint import store as checkpoint_store
         from vindex.pseudo import Pseudonymizer, PseudonymizingHandler
 
         pseudo_db_path: str

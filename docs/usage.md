@@ -448,7 +448,7 @@ vindex scan --config config.yaml \
 | `sarif` | SARIF 2.1.0 log written when the scan finishes |
 | `console` | Rich-formatted matches plus a per-table summary |
 | `table` | Matches inserted into a SQLite `scan_results` table (needs a database) |
-| `sqlite` | Unified output DB (`path`): findings, IOCs, timeline, checkpoints and the per-file scan cache |
+| `sqlite` | Unified output DB (`path`): findings, IOCs, timeline, checkpoints, file cache, pseudo mappings and scan history. Added automatically when no `sqlite` handler is configured (`~/.local/vindex/vindex_output.sqlite` by default) |
 
 Every JSONL line carries `rule_id`, `rule_type` (`YARA`, `SIGMA_SQL`,
 `SIGMA_MEMORY`, `DSL`, `PYTHON`, `IOC`), `rule_name`, `severity`, `tags`,

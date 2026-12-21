@@ -504,3 +504,46 @@ def test_file_scan_cache_is_per_module_with_payload(tmp_path):
         assert hit["rows_scanned"] == 12
     finally:
         db.close()
+
+
+def test_scanner_defaults_to_unified_sqlite_output(tmp_path, monkeypatch):
+    import asyncio
+
+    from vindex.checkpoint import store as checkpoint_store
+    from vindex.config import VindexSettings
+    from vindex.core.scanner import Scanner
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "sample.txt").write_text("hello", encoding="utf-8")
+    db_path = tmp_path / "auto_output.sqlite"
+    monkeypatch.setattr(checkpoint_store, "DEFAULT_DB_PATH", str(db_path))
+    settings = VindexSettings.model_validate(
+        {
+            "scan": {"modules": ["files"], "max_workers": 1},
+            "files": {"paths": [str(target)]},
+            "rules": {
+                "yara_dirs": [],
+                "sigma_dirs": [],
+                "dsl_dirs": [],
+                "python_dirs": [],
+                "cache_dir": str(tmp_path / "cache"),
+            },
+            "iocs": {"dirs": []},
+            "output": {"output_dir": str(tmp_path / "results"), "handlers": []},
+        }
+    )
+    asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        scans = db.list_scans()
+        assert len(scans) == 1
+        assert scans[0]["status"] == "completed"
+        assert scans[0]["target_type"] == "files"
+        assert scans[0]["engine_version"]
+        assert scans[0]["rules_version"]
+        rows = db.get_file_scans_by_scan(scans[0]["id"], module="files")
+        assert [row["path"] for row in rows] == [str(target / "sample.txt")]
+    finally:
+        db.close()

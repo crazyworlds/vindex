@@ -203,9 +203,12 @@ The `table` handler writes `id`, `scan_id`, `rule_id`, `rule_type`,
 `timestamp` and `source` columns, and uses its own connection so it never
 shares the worker pool's connection.
 
-The `sqlite` handler writes findings, IOCs, timeline events and checkpoints to
-a single shared SQLite database partitioned by `scan_id` (WAL mode). `vindex
-report`, `vindex ai` and `vindex scans` read from this database. Each scan row
+The `sqlite` handler writes findings, IOCs, timeline events, checkpoints and
+file-cache rows to a single shared SQLite database partitioned by `scan_id`
+(WAL mode). It is added automatically with
+`~/.local/vindex/vindex_output.sqlite` when the configured handlers do not
+include `sqlite`, so every scan is recorded even with file-only outputs.
+`vindex report`, `vindex ai` and `vindex scans` read from this database. Each scan row
 records `engine_version` and `rules_version`; the latter is a content
 fingerprint of the active rule files and IOC corpus. Per-file results are also
 cached in `file_scans` keyed by file path, SHA-256, executable version and

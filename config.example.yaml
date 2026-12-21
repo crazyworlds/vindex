@@ -270,6 +270,11 @@ output:
   # (report_<timestamp>.html) plus complete results/scan_<timestamp>.jsonl and .csv streams,
   # so every finding is always available.
   handlers:
+    # Unified output DB: findings, IOCs, timeline, checkpoints, file cache,
+    # pseudonymization mappings and scan history. If omitted, the scanner adds
+    # this handler automatically using ~/.local/vindex/vindex_output.sqlite.
+    - type: sqlite
+      path: "~/.local/vindex/vindex_output.sqlite"
     - type: jsonl
       path: "results/scan_${TIMESTAMP}.jsonl"
     - type: csv
