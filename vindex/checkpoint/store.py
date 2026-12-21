@@ -37,8 +37,8 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_scan ON checkpoints(scan_id);
 class CheckpointStore:
     """Persistent checkpoint store backed by the unified SQLite output DB."""
 
-    def __init__(self, db_path: str = DEFAULT_DB_PATH) -> None:
-        self.db_path = Path(db_path).expanduser()
+    def __init__(self, db_path: str | None = None) -> None:
+        self.db_path = Path(db_path or DEFAULT_DB_PATH).expanduser()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: sqlite3.Connection | None = None
         self._init_db()

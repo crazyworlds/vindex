@@ -412,8 +412,8 @@ vindex test-rules --rules-dir intel
 ## Manage checkpoints
 
 ```bash
-vindex scans list
-vindex scans clear --scan-id case-001
+vindex checkpoint list
+vindex checkpoint rm case-001
 ```
 
 Scans and checkpoints live in the unified SQLite output DB (by default
@@ -482,5 +482,5 @@ vindex scan --config config.yaml
 - **Sigma push-down not used** — it requires Sigma as the only engine and all rules translatable; otherwise use `sigma_mode: memory`.
 - **A pack rule never matches** — its columns are absent from the table; verify with `vindex list-tables`.
 - **Keyed feeds skipped** — set `ABUSECH_AUTH_KEY` or pass `--abusech-key`.
-- **Resume does nothing** — reuse the same `scan.scan_id` with `scan.resume: true` (or `--resume`); check `vindex scans list`.
+- **Resume does nothing** — reuse the same `scan.scan_id` with `scan.resume: true` (or `--resume`); check `vindex checkpoint list`.
 - **A rule fails to compile** — run `vindex test-rules --rules-dir <dir>` for the exact error.

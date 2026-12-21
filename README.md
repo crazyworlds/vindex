@@ -276,8 +276,8 @@ config file as shown above.
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update` | Update base rules, extra sources and IOC feeds (`--only base\|sources\|feeds\|emergency\|all`) |
 | `vindex scenarios` | List correlation scenarios (`--check` validates their SQL) |
-| `vindex scans list` | List resumable scan checkpoints |
-| `vindex scans clear` | Clear checkpoint rows for a scan ID |
+| `vindex scans list` / `show` / `rm` / `diff` | Inspect or manage scans recorded in the unified output DB |
+| `vindex checkpoint list` / `rm <scan_id>` | List or clear resumable checkpoints |
 | `vindex clean list` | List quarantined items |
 | `vindex clean cleanup` | Remove old quarantine entries |
 | `vindex clean run` | Build and execute a cleanup plan from scan results |
@@ -648,8 +648,10 @@ disables the built-in set.
 
 ## Resume and checkpoints
 
-Every table's progress is stored in `~/.cache/vindex/checkpoints.db`. To
-continue an interrupted scan, keep the same `scan.scan_id` and enable resume:
+Every table's progress is stored in the unified SQLite output DB
+(`~/.local/vindex/vindex_output.sqlite` by default, or the path configured on
+the `sqlite` output handler). To continue an interrupted scan, keep the same
+`scan.scan_id` and enable resume:
 
 ```yaml
 scan:
@@ -660,8 +662,8 @@ scan:
 Inspect or clear stored progress:
 
 ```bash
-vindex scans list
-vindex scans clear --scan-id case-2026-001
+vindex checkpoint list
+vindex checkpoint rm case-2026-001
 ```
 
 ---
@@ -937,7 +939,7 @@ Linux, Python 3.12 on Windows and macOS) and a wheel build via GitHub Actions.
 | Sigma push-down never engages | Push-down requires Sigma to be the only active engine and **every** Sigma rule to be translatable. Remove other engines/dirs or set `sigma_mode: memory`. |
 | A pack rule does not match | Pack rules target specific columns; a table without those columns is skipped. Confirm the table/columns with `vindex list-tables`. |
 | `urlhaus`/`threatfox` skipped | Set `ABUSECH_AUTH_KEY` (free) or pass `--abusech-key`; `--feed all` skips keyed feeds with a warning. |
-| Resume does not continue | Keep the same `scan.scan_id` and enable `scan.resume` (or `--resume`). Inspect with `vindex scans list`. |
+| Resume does not continue | Keep the same `scan.scan_id` and enable `scan.resume` (or `--resume`). Inspect with `vindex checkpoint list`. |
 | A rule fails to compile | Unknown Sigma modifier or invalid syntax; run `vindex test-rules --rules-dir <dir>` to see the exact error. |
 
 ---
