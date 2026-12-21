@@ -63,7 +63,10 @@ def _settings(tmp_path: Path, pseudo: bool) -> VindexSettings:
             },
             "iocs": {"dirs": [], "csv_files": [], "misp_files": [], "stix_files": []},
             "output": {
-                "handlers": [{"type": "jsonl", "path": str(tmp_path / "out.jsonl")}]
+                "handlers": [
+                    {"type": "jsonl", "path": str(tmp_path / "out.jsonl")},
+                    {"type": "sqlite", "path": str(tmp_path / "out.sqlite")},
+                ]
             },
             "pseudonymization": {
                 "enabled": pseudo,
@@ -101,10 +104,11 @@ def test_mapping_db_written_and_reverses(tmp_path: Path):
 
     asyncio.run(Scanner(settings, use_cache=False).scan())
 
-    mapping_files = list((tmp_path / "maps").glob("*_pseudo.db"))
-    assert len(mapping_files) == 1
+    # Mappings live in the unified output DB, not in per-scan files.
+    maps_dir = tmp_path / "maps"
+    assert not maps_dir.exists() or not list(maps_dir.glob("*_pseudo.db"))
 
-    store = MappingStore.from_path(mapping_files[0])
+    store = MappingStore.from_output(tmp_path / "out.sqlite", "pseudo-scan")
     try:
         pairs = store.pairs()
     finally:

@@ -299,7 +299,7 @@ pseudonymization:
   enabled: false
   ai_output: true                    # also emit *.ai.* files for file handlers
   ai_suffix: ".ai"                   # suffix inserted before the file extension
-  mapping_dir: "~/.cache/vindex/pseudonymization"  # per-scan SQLite mapping DBs
+  mapping_dir: "~/.cache/vindex/pseudonymization"  # legacy per-scan mapping files only
   preserve_fields:                   # never pseudonymize these (non-identifying)
     - "timestamp"
     - "hash_md5"

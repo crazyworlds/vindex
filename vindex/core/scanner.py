@@ -610,12 +610,22 @@ class Scanner:
         rules_config = {
             "rule_config_hash": self._rule_config_hash(),
             "yara_engine": self.settings.scan.yara_engine,
-            "files": {
-                "hash_matching": self.settings.files.hash_matching,
-                "yara_fast": self.settings.files.yara_fast,
-                "yara_timeout": self.settings.files.yara_timeout,
-                "max_file_size": self.settings.files.max_file_size,
-            },
+            "files": self.settings.files.model_dump(
+                mode="json", exclude={"paths", "exclude"}
+            ),
+            "logs": self.settings.logs.model_dump(
+                mode="json", exclude={"paths", "exclude", "sigma_dirs"}
+            ),
+            "evtx": self.settings.evtx.model_dump(
+                mode="json",
+                exclude={
+                    "paths",
+                    "exclude",
+                    "extra_sigma_dirs",
+                    "hayabusa_dirs",
+                    "yara_dirs",
+                },
+            ),
         }
         self.rules_version = compute_rules_version(
             self._rule_files,
@@ -724,12 +734,19 @@ class Scanner:
             self.output_handlers = concrete
             return
 
+        from vindex.checkpoint import store as checkpoint_store
         from vindex.pseudo import Pseudonymizer, PseudonymizingHandler
 
+        pseudo_db_path: str
+        if self._sqlite_output is not None:
+            pseudo_db_path = str(self._sqlite_output.path)
+        else:
+            pseudo_db_path = checkpoint_store.DEFAULT_DB_PATH
         self._pseudonymizer = Pseudonymizer(
             scan_id=scan_id,
             mapping_dir=Path(pseudo_config.mapping_dir).expanduser(),
             config=pseudo_config,
+            db_path=pseudo_db_path,
         )
 
         # Dual output: a clear handler (unwrapped) plus a pseudonymized twin for
@@ -1417,17 +1434,20 @@ class Scanner:
         name = name.rsplit("/", 1)[-1]  # SQLite paths: show the file name only
         return f"DB {name or self.settings.database.type or 'sql'}"
 
-    async def _scan_files(self) -> list[ScanResult]:
-        from vindex.core.file_scanner import ErrorMatch, FileScanner
-
-        cache_kwargs: dict[str, Any] = {}
+    def _file_cache_kwargs(self) -> dict[str, Any]:
         if self._sqlite_output is not None and self.checkpoint is not None:
-            cache_kwargs = {
+            return {
                 "cache_db": self._sqlite_output.db,
                 "scan_id": self.checkpoint.scan_id,
                 "engine_version": __version__,
                 "rules_version": self.rules_version,
             }
+        return {}
+
+    async def _scan_files(self) -> list[ScanResult]:
+        from vindex.core.file_scanner import ErrorMatch, FileScanner
+
+        cache_kwargs = self._file_cache_kwargs()
         scanner = FileScanner(
             self.settings,
             [rule for rule in self.registry.get("YARA")],
@@ -1524,16 +1544,18 @@ class Scanner:
             verbose=self.verbose,
             progress=self.progress,
             custody=self.custody,
+            **self._file_cache_kwargs(),
         )
         started = time.perf_counter()
         results = await scanner.scan()
         elapsed = time.perf_counter() - started
+        cache_note = f", {scanner.cache_hits:,} cached" if scanner.cache_hits else ""
         for result in results:
             result.matches = self._postprocess_stream_matches(result.matches)
             self.progress.finish(
                 "logs",
                 f"logs: {result.files_scanned:,} file(s), {result.rows_scanned:,} line(s), "
-                f"{len(result.matches):,} match(es) in {elapsed:.1f}s",
+                f"{len(result.matches):,} match(es) in {elapsed:.1f}s{cache_note}",
             )
         # Set the duration before publishing: the HTML handler reads it from
         # write_result() to compute the wall-clock coverage.
@@ -1559,17 +1581,19 @@ class Scanner:
             progress=self.progress,
             custody=self.custody,
             use_cache=self._use_cache,
+            **self._file_cache_kwargs(),
         )
         started = time.perf_counter()
         results = await scanner.scan()
         elapsed = time.perf_counter() - started
+        cache_note = f", {scanner.cache_hits:,} cached" if scanner.cache_hits else ""
         for result in results:
             result.matches = self._postprocess_stream_matches(result.matches)
             result.duration = elapsed
             self.progress.finish(
                 "evtx",
                 f"evtx: {result.files_scanned:,} file(s), {result.rows_scanned:,} record(s), "
-                f"{len(result.matches):,} match(es) in {elapsed:.1f}s",
+                f"{len(result.matches):,} match(es) in {elapsed:.1f}s{cache_note}",
             )
         if work_dir is not None:
             results.extend(await self._finish_evtx(work_dir))

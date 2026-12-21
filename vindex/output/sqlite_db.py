@@ -19,7 +19,25 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-USER_VERSION = 2
+USER_VERSION = 3
+
+_FILE_SCANS_TABLE = """
+CREATE TABLE IF NOT EXISTS file_scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    module TEXT NOT NULL DEFAULT 'files',
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    engine_version TEXT NOT NULL,
+    rules_version TEXT NOT NULL,
+    reused_from_scan TEXT,
+    findings_count INTEGER DEFAULT 0,
+    rows_scanned INTEGER DEFAULT 0,
+    matches_blob BLOB,
+    created_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(scan_id, module, path)
+);
+"""
 
 _SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -117,20 +135,33 @@ CREATE TABLE IF NOT EXISTS scan_artifacts (
 CREATE TABLE IF NOT EXISTS file_scans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    module TEXT NOT NULL DEFAULT 'files',
     path TEXT NOT NULL,
     sha256 TEXT NOT NULL,
     engine_version TEXT NOT NULL,
     rules_version TEXT NOT NULL,
     reused_from_scan TEXT,
     findings_count INTEGER DEFAULT 0,
+    rows_scanned INTEGER DEFAULT 0,
+    matches_blob BLOB,
     created_at TEXT DEFAULT (datetime('now')),
-    UNIQUE(scan_id, path)
+    UNIQUE(scan_id, module, path)
+);
+
+CREATE TABLE IF NOT EXISTS pseudo_mappings (
+    scan_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    original TEXT NOT NULL,
+    pseudo TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (scan_id, category, original)
 );
 
 CREATE INDEX IF NOT EXISTS idx_file_scans_lookup
-    ON file_scans(path, sha256, engine_version, rules_version);
+    ON file_scans(module, path, sha256, engine_version, rules_version);
 CREATE INDEX IF NOT EXISTS idx_file_scans_scan ON file_scans(scan_id);
 CREATE INDEX IF NOT EXISTS idx_file_scans_sha ON file_scans(sha256);
+CREATE INDEX IF NOT EXISTS idx_pseudo_lookup ON pseudo_mappings(scan_id, pseudo);
 CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS idx_findings_rule ON findings(rule_id);
 CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
@@ -156,9 +187,9 @@ class SQLiteOutputDB:
         self._init_schema()
 
     def _init_schema(self) -> None:
+        self._migrate_existing()
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
-        self._migrate()
         try:
             current = self._conn.execute("PRAGMA user_version").fetchone()[0]
         except sqlite3.DatabaseError:
@@ -167,17 +198,46 @@ class SQLiteOutputDB:
             self._conn.execute(f"PRAGMA user_version = {USER_VERSION}")
             self._conn.commit()
 
-    def _migrate(self) -> None:
-        """Bring older databases up to the current schema in place."""
-        columns = {
-            row[1] for row in self._conn.execute("PRAGMA table_info(scans)").fetchall()
-        }
-        added = False
-        for name in ("engine_version", "rules_version"):
-            if name not in columns:
-                self._conn.execute(f"ALTER TABLE scans ADD COLUMN {name} TEXT")
-                added = True
-        if added:
+    def _table_columns(self, table: str) -> set[str]:
+        try:
+            rows = self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        except sqlite3.DatabaseError:
+            return set()
+        return {row[1] for row in rows}
+
+    def _migrate_existing(self) -> None:
+        """Bring tables created by older schema versions up to date."""
+        scan_columns = self._table_columns("scans")
+        if scan_columns:
+            added = False
+            for name in ("engine_version", "rules_version"):
+                if name not in scan_columns:
+                    self._conn.execute(f"ALTER TABLE scans ADD COLUMN {name} TEXT")
+                    added = True
+            if added:
+                self._conn.commit()
+
+        file_columns = self._table_columns("file_scans")
+        if file_columns and "module" not in file_columns:
+            self._conn.execute("DROP TABLE IF EXISTS file_scans_new")
+            new_table = _FILE_SCANS_TABLE.replace(
+                "IF NOT EXISTS file_scans (", "IF NOT EXISTS file_scans_new ("
+            )
+            self._conn.execute(new_table)
+            self._conn.execute(
+                """
+                INSERT INTO file_scans_new
+                    (id, scan_id, module, path, sha256, engine_version,
+                     rules_version, reused_from_scan, findings_count,
+                     rows_scanned, matches_blob, created_at)
+                SELECT id, scan_id, 'files', path, sha256, engine_version,
+                       rules_version, reused_from_scan, findings_count,
+                       0, NULL, created_at
+                FROM file_scans
+                """
+            )
+            self._conn.execute("DROP TABLE file_scans")
+            self._conn.execute("ALTER TABLE file_scans_new RENAME TO file_scans")
             self._conn.commit()
 
     @property
@@ -294,6 +354,9 @@ class SQLiteOutputDB:
             self._conn.execute(
                 "DELETE FROM file_scans WHERE scan_id = ?", (scan_id,)
             )
+            self._conn.execute(
+                "DELETE FROM pseudo_mappings WHERE scan_id = ?", (scan_id,)
+            )
             self._conn.commit()
         return removed
 
@@ -405,37 +468,51 @@ class SQLiteOutputDB:
         engine_version: str,
         rules_version: str,
         *,
+        module: str = "files",
         reused_from_scan: str | None = None,
         findings_count: int = 0,
+        rows_scanned: int = 0,
+        matches_blob: bytes | None = None,
     ) -> None:
         """Record the per-file scan result for a scan (or a cache reuse)."""
         self._conn.execute(
             """
             INSERT INTO file_scans
-                (scan_id, path, sha256, engine_version, rules_version,
-                 reused_from_scan, findings_count)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(scan_id, path) DO UPDATE SET
+                (scan_id, module, path, sha256, engine_version, rules_version,
+                 reused_from_scan, findings_count, rows_scanned, matches_blob)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scan_id, module, path) DO UPDATE SET
                 sha256 = excluded.sha256,
                 engine_version = excluded.engine_version,
                 rules_version = excluded.rules_version,
                 reused_from_scan = excluded.reused_from_scan,
-                findings_count = excluded.findings_count
+                findings_count = excluded.findings_count,
+                rows_scanned = excluded.rows_scanned,
+                matches_blob = excluded.matches_blob
             """,
             (
                 scan_id,
+                module,
                 path,
                 sha256,
                 engine_version,
                 rules_version,
                 reused_from_scan,
                 findings_count,
+                rows_scanned,
+                matches_blob,
             ),
         )
         self._conn.commit()
 
     def lookup_file_scan(
-        self, path: str, sha256: str, engine_version: str, rules_version: str
+        self,
+        path: str,
+        sha256: str,
+        engine_version: str,
+        rules_version: str,
+        *,
+        module: str = "files",
     ) -> dict[str, Any] | None:
         """Find a previous per-file scan with the same content and versions.
 
@@ -444,22 +521,56 @@ class SQLiteOutputDB:
         """
         row = self._conn.execute(
             """
-            SELECT fs.id, fs.scan_id, fs.path, fs.sha256, fs.engine_version,
-                   fs.rules_version, fs.reused_from_scan, fs.findings_count,
-                   fs.created_at
+            SELECT fs.id, fs.scan_id, fs.module, fs.path, fs.sha256,
+                   fs.engine_version, fs.rules_version, fs.reused_from_scan,
+                   fs.findings_count, fs.rows_scanned, fs.created_at
             FROM file_scans AS fs
             JOIN scans AS s ON s.id = fs.scan_id
-            WHERE fs.path = ? AND fs.sha256 = ?
+            WHERE fs.module = ? AND fs.path = ? AND fs.sha256 = ?
               AND fs.engine_version = ? AND fs.rules_version = ?
               AND s.status = 'completed'
             ORDER BY (fs.reused_from_scan IS NOT NULL), fs.id ASC
             LIMIT 1
             """,
-            (path, sha256, engine_version, rules_version),
+            (module, path, sha256, engine_version, rules_version),
         ).fetchone()
         return dict(row) if row is not None else None
 
-    def get_file_findings(self, scan_id: str, path: str) -> list[dict[str, Any]]:
+    def get_file_scan(
+        self, scan_id: str, module: str, path: str
+    ) -> dict[str, Any] | None:
+        """Return one per-file cache row for a scan/ module/ path."""
+        row = self._conn.execute(
+            """
+            SELECT id, scan_id, module, path, sha256, engine_version,
+                   rules_version, reused_from_scan, findings_count,
+                   rows_scanned, created_at
+            FROM file_scans
+            WHERE scan_id = ? AND module = ? AND path = ?
+            """,
+            (scan_id, module, path),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_file_scan_matches(
+        self, scan_id: str, module: str, path: str
+    ) -> bytes | None:
+        """Return the compressed raw-match payload cached for one file."""
+        row = self._conn.execute(
+            """
+            SELECT matches_blob FROM file_scans
+            WHERE scan_id = ? AND module = ? AND path = ?
+            """,
+            (scan_id, module, path),
+        ).fetchone()
+        if row is None or row["matches_blob"] is None:
+            return None
+        value = row["matches_blob"]
+        return bytes(value) if not isinstance(value, bytes) else value
+
+    def get_file_findings(
+        self, scan_id: str, path: str, *, module: str = "files"
+    ) -> list[dict[str, Any]]:
         """Return the file-origin findings for ``path`` recorded in ``scan_id``."""
         rows = self._conn.execute(
             """
@@ -467,25 +578,30 @@ class SQLiteOutputDB:
                    meta, matched_data, row_pk, table_name, origin, timestamp,
                    source_file, created_at
             FROM findings
-            WHERE scan_id = ? AND table_name = ? AND origin = 'files'
+            WHERE scan_id = ? AND table_name = ? AND origin = ?
             ORDER BY id
             """,
-            (scan_id, path),
+            (scan_id, path, module),
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_file_scans_by_scan(self, scan_id: str) -> list[dict[str, Any]]:
+    def get_file_scans_by_scan(
+        self, scan_id: str, *, module: str | None = None
+    ) -> list[dict[str, Any]]:
         """Return all per-file scan cache rows for a scan."""
-        rows = self._conn.execute(
-            """
-            SELECT id, scan_id, path, sha256, engine_version, rules_version,
-                   reused_from_scan, findings_count, created_at
+        query = """
+            SELECT id, scan_id, module, path, sha256, engine_version,
+                   rules_version, reused_from_scan, findings_count,
+                   rows_scanned, created_at
             FROM file_scans
             WHERE scan_id = ?
-            ORDER BY path
-            """,
-            (scan_id,),
-        ).fetchall()
+        """
+        params: list[Any] = [scan_id]
+        if module is not None:
+            query += " AND module = ?"
+            params.append(module)
+        query += " ORDER BY module, path"
+        rows = self._conn.execute(query, params).fetchall()
         return [dict(r) for r in rows]
 
     # -- iocs -------------------------------------------------------------

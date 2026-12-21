@@ -595,9 +595,11 @@ HTML `.ai.*` report carries a 🔒 badge.
 Pseudonyms are **semantic and format-preserving** (emails look like emails,
 private IPs stay in RFC1918 space, credit cards stay Luhn-valid) and
 **deterministic within a scan** — the same original value always maps to the
-same token. Each scan writes a SQLite mapping DB
-(`{scan_id}_pseudo.db`) under `mapping_dir`; this file is the sensitive reversal
-key and must be protected like the clear report.
+same token. Mappings are stored in the `pseudo_mappings` table of the unified
+SQLite output DB, partitioned by `scan_id`; no separate `*_pseudo.db` file is
+created. The mapping rows are the sensitive reversal key and the unified DB
+must be protected like the clear report. `mapping_dir` is kept only for
+backward compatibility with legacy mapping files.
 
 ### Custom types
 
@@ -620,9 +622,8 @@ pseudonymization:
 vindex scan --config config.yaml --ai-report
 vindex scan --config config.yaml --ai-report --ai-suffix ".llm"
 
-# Restore originals in an LLM response using the scan's mapping DB
-vindex ai decode \
-  --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
+# Restore originals in an LLM response using the mappings in the output DB
+vindex ai decode scan_20261115_143207 \
   --input llm_response.json \
   --output decoded_response.json
 ```
@@ -634,16 +635,14 @@ then (by default) tolerates LLM-mutated tokens (casing/punctuation drift) with
 ```bash
 # Build a compact, anonymized triage packet for an LLM from a scan in the output DB
 vindex ai export scan_20261115_143207 \
-  --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
   --output triage.json \
   --format json --max-tokens 8000
 
 # Same packet as Markdown
 vindex ai export scan_20261115_143207 --format markdown
 
-# Pseudonymize a scan's findings as JSONL
+# Pseudonymize a scan's findings as JSONL using its mappings in the output DB
 vindex ai encode scan_20261115_143207 \
-  --mapping ~/.cache/vindex/pseudonymization/scan_20261115_143207_pseudo.db \
   --output findings.ai.jsonl
 
 # Export containment IOCs from scan findings in the output DB

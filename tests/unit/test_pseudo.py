@@ -145,6 +145,26 @@ def test_store_creates_db_file(tmp_path: Path):
         conn.close()
 
 
+def test_store_unified_db_scopes_by_scan(tmp_path: Path):
+    db_path = tmp_path / "vindex_output.sqlite"
+    a = MappingStore.from_output(db_path, "scan-a")
+    b = MappingStore.from_output(db_path, "scan-b")
+    try:
+        token_a = a.get_or_create("email", "bob@evil.com", Generators.email)
+        token_b = b.get_or_create("email", "bob@evil.com", Generators.email)
+        # Independent counters per scan; each store sees only its own rows.
+        assert token_a == token_b
+        assert a.pairs() == [(token_a, "bob@evil.com")]
+        assert b.pairs() == [(token_b, "bob@evil.com")]
+        b.get_or_create("email", "alice@good.com", Generators.email)
+        assert "alice@good.com" not in a.export_all()["email"]
+        assert a.get_original("email", token_a) == "bob@evil.com"
+        assert a.find_original(token_a) == "bob@evil.com"
+    finally:
+        a.close()
+        b.close()
+
+
 # -- handler wrapper ---------------------------------------------------------
 
 

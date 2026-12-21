@@ -188,16 +188,20 @@ app.add_typer(ai_app, name="ai")
 
 @ai_app.command("decode")
 def ai_decode(
-    mapping: Annotated[str, typer.Option(
-        "--mapping",
-        help="SQLite mapping DB",
+    scan_id: Annotated[str | None, typer.Argument(
+        help="Scan id whose mappings to use from the unified output DB",
         callback=_consume_help_value,
-    )],
+    )] = None,
+    mapping: Annotated[str | None, typer.Option(
+        "--mapping",
+        help="Legacy SQLite mapping DB (default: unified output DB)",
+        callback=_consume_help_value,
+    )] = None,
     input: Annotated[str, typer.Option(
         "--input",
         help="LLM response file (JSON/JSONL/text)",
         callback=_consume_help_value,
-    )],
+    )] = ...,  # type: ignore[assignment]
     output: Annotated[
         str | None, typer.Option(
             "--output",
@@ -215,17 +219,29 @@ def ai_decode(
             callback=_consume_help_value,
         )
     ] = "text",
+    db_path: Annotated[
+        str, typer.Option(
+            "--db-path",
+            help="Unified output database path",
+            callback=_consume_help_value,
+        )
+    ] = DEFAULT_DB_PATH,
 ) -> None:
-    """Restore original values in an AI response using a scan's mapping DB."""
+    """Restore original values in an AI response using a scan's mappings."""
 
     from vindex.pseudo import MappingStore
 
-    mapping_path = Path(mapping).expanduser()
-    if not mapping_path.exists():
-        console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+    if mapping:
+        mapping_path = Path(mapping).expanduser()
+        if not mapping_path.exists():
+            console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+            raise typer.Exit(code=1)
+        store = MappingStore.from_path(mapping_path)
+    elif scan_id:
+        store = MappingStore.from_output(db_path, scan_id)
+    else:
+        console.print("[red]Specify a scan id or --mapping[/red]")
         raise typer.Exit(code=1)
-
-    store = MappingStore.from_path(mapping_path)
     try:
         pairs = store.pairs()
         text = Path(input).expanduser().read_text(encoding="utf-8")
@@ -256,11 +272,11 @@ def ai_encode(
         help="Scan id whose findings to pseudonymize",
         callback=_consume_help_value,
     )],
-    mapping: Annotated[str, typer.Option(
+    mapping: Annotated[str | None, typer.Option(
         "--mapping",
-        help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
+        help="Legacy SQLite mapping DB (default: unified output DB)",
         callback=_consume_help_value,
-    )],
+    )] = None,
     output: Annotated[
         str | None, typer.Option(
             "--output",
@@ -277,21 +293,23 @@ def ai_encode(
         )
     ] = DEFAULT_DB_PATH,
 ) -> None:
-    """Pseudonymize an already-executed scan's findings using a mapping DB."""
+    """Pseudonymize an already-executed scan's findings using its mappings."""
 
     from vindex.output.report import normalize_finding
     from vindex.pseudo.bundle import anonymize_findings
     from vindex.pseudo.store import MappingStore
 
-    mapping_path = Path(mapping).expanduser()
-    if not mapping_path.exists():
-        console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
-        raise typer.Exit(code=1)
-
     _scan, findings, _stats = _load_scan_findings(scan_id, db_path)
     findings = [normalize_finding(f) for f in findings]
 
-    store = MappingStore.from_path(mapping_path)
+    if mapping:
+        mapping_path = Path(mapping).expanduser()
+        if not mapping_path.exists():
+            console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
+            raise typer.Exit(code=1)
+        store = MappingStore.from_path(mapping_path)
+    else:
+        store = MappingStore.from_output(db_path, scan_id)
     try:
         anon = anonymize_findings(findings, store)
     finally:
@@ -338,7 +356,7 @@ def ai_export(
     mapping: Annotated[
         str | None, typer.Option(
             "--mapping",
-            help="SQLite mapping DB (per-scan {scan_id}_pseudo.db)",
+            help="Legacy SQLite mapping DB (default: unified output DB)",
             callback=_consume_help_value,
         )
     ] = None,
@@ -367,6 +385,12 @@ def ai_export(
             console.print(f"[red]Mapping DB not found: {mapping_path}[/red]")
             raise typer.Exit(code=1)
         store = MappingStore.from_path(mapping_path)
+    else:
+        candidate = MappingStore.from_output(db_path, scan_id)
+        if candidate.pairs():
+            store = candidate
+        else:
+            candidate.close()
 
     try:
         rendered, packet = build_ai_bundle(

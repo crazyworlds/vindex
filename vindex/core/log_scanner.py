@@ -21,6 +21,7 @@ from typing import Any
 from vindex.config import VindexSettings, effective_internal_networks
 from vindex.core.custody import EvidenceManifest
 from vindex.core.logparse import csv_row_fields, parse_line, prepare_csv_headers
+from vindex.core.scan_cache import FileScanCache, hash_file
 from vindex.core.logsource import (
     category_required_fields_present,
     channel_matches_service,
@@ -576,11 +577,20 @@ class LogScanner:
         progress: ScanProgress | None = None,
         quiet: bool = False,
         custody: EvidenceManifest | None = None,
+        *,
+        cache_db: Any | None = None,
+        scan_id: str = "",
+        engine_version: str = "",
+        rules_version: str = "",
     ) -> None:
         self.settings = settings
         self.verbose = verbose
         self.progress = progress
         self.custody = custody
+        self._cache = FileScanCache(
+            cache_db, scan_id, "logs", engine_version, rules_version
+        )
+        self.cache_hits = 0
         # Worker processes share the parent's terminal but have no progress
         # object: keep them silent so only the parent reports progress.
         self.quiet = quiet
@@ -654,12 +664,34 @@ class LogScanner:
         total = len(paths)
         last_emit = started
         total_bytes = sum(_file_size(path) for path in paths)
+
+        cached_results: dict[Path, tuple[list[RuleMatch], int]] = {}
+        path_hashes: dict[Path, str | None] = {}
+        remaining = paths
+        if self._cache.enabled and paths:
+            hashes = await asyncio.gather(
+                *(asyncio.to_thread(hash_file, path) for path in paths)
+            )
+            path_hashes = dict(zip(paths, hashes, strict=True))
+            remaining = []
+            for path, sha256 in zip(paths, hashes, strict=True):
+                if sha256:
+                    reused = self._cache.reuse(path, sha256)
+                    if reused is not None:
+                        cached_results[path] = reused
+                        continue
+                remaining.append(path)
+            self.cache_hits = len(cached_results)
+        scanned_total = len(remaining)
+
         work_items: list[tuple[str, int, int]] | None = None
-        if self.settings.scan.use_processes and paths:
-            work_items = self._build_work_items(paths)
+        if self.settings.scan.use_processes and remaining:
+            work_items = self._build_work_items(remaining)
         use_processes = work_items is not None and len(work_items) > 1
-        progress_total = len(work_items) if use_processes and work_items else total
-        progress_unit = "batch" if progress_total != total else "files"
+        progress_total = (
+            len(work_items) if use_processes and work_items else scanned_total
+        )
+        progress_unit = "batch" if progress_total != scanned_total else "files"
         if self.progress is not None:
             self.progress.add("logs", "logs", unit=progress_unit, total=progress_total)
 
@@ -697,37 +729,51 @@ class LogScanner:
                 f"{progress_lines / elapsed:.0f} lines/s"
             )
 
-        if use_processes:
-            assert work_items is not None
-            log(
-                f"logs: {total} file(s), {len(work_items)} task(s), "
-                "worker processes enabled"
-            )
-            raw = await self._scan_in_processes(paths, record, work_items)
-        else:
-            semaphore = asyncio.Semaphore(
-                max(1, self.settings.scan.effective_max_workers)
-            )
+        raw: list[tuple[list[RuleMatch], int, str | None]] = []
+        if remaining:
+            if use_processes:
+                assert work_items is not None
+                log(
+                    f"logs: {scanned_total} file(s), {len(work_items)} task(s), "
+                    "worker processes enabled"
+                )
+                raw = await self._scan_in_processes(remaining, record, work_items)
+            else:
+                semaphore = asyncio.Semaphore(
+                    max(1, self.settings.scan.effective_max_workers)
+                )
 
-            async def _one(path: Path) -> tuple[list[RuleMatch], int, str | None]:
-                async with semaphore:
-                    try:
-                        result = await asyncio.to_thread(self._scan_file, path)
-                    except Exception as exc:
-                        result = ([], 0, f"{path}: {type(exc).__name__}: {exc}")
-                record(result[0], result[1])
-                return result
+                async def _one(path: Path) -> tuple[list[RuleMatch], int, str | None]:
+                    async with semaphore:
+                        try:
+                            result = await asyncio.to_thread(self._scan_file, path)
+                        except Exception as exc:
+                            result = ([], 0, f"{path}: {type(exc).__name__}: {exc}")
+                    record(result[0], result[1])
+                    return result
 
-            raw = await asyncio.gather(*(_one(path) for path in paths))
+                raw = list(await asyncio.gather(*(_one(path) for path in remaining)))
+
+        scanned_by_path = dict(zip(remaining, raw, strict=True))
+        if self._cache.enabled:
+            for path, (found, count, error) in scanned_by_path.items():
+                if error is None:
+                    sha256 = path_hashes.get(path)
+                    if sha256:
+                        self._cache.record(path, sha256, found, rows_scanned=count)
 
         matches: list[RuleMatch] = []
         errors: list[str] = list(enum_errors)
         lines = 0
-        for found, count, error in raw:
+        for path in paths:
+            if path in cached_results:
+                found, count = cached_results[path]
+            else:
+                found, count, error = scanned_by_path.get(path, ([], 0, None))
+                if error:
+                    errors.append(error)
             matches.extend(found)
             lines += count
-            if error:
-                errors.append(error)
 
         matches = self._apply_http_filter(matches)
         matches = self._apply_firewall_filter(matches)

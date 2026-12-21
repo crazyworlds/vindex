@@ -319,3 +319,38 @@ def test_ai_encode_subcommand(tmp_path: Path):
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 2
     assert rows[0]["tags"] == ["persistence", "t1053"]
+
+
+def test_ai_encode_and_decode_use_unified_db_mappings(tmp_path: Path):
+    from vindex.pseudo import Generators, MappingStore
+
+    db = tmp_path / "out.sqlite"
+    _seed_db(db)
+    store = MappingStore.from_output(db, SCAN_ID)
+    token = store.get_or_create("email", "bob@evil.com", Generators.email)
+    store.close()
+
+    out = tmp_path / "anon.jsonl"
+    result = CliRunner().invoke(
+        app,
+        ["ai", "encode", SCAN_ID, "-o", str(out), "--db-path", str(db)],
+    )
+    assert result.exit_code == 0, result.output
+    assert "bob@evil.com" not in out.read_text(encoding="utf-8")
+
+    response = tmp_path / "response.txt"
+    response.write_text(f"contact {token} now", encoding="utf-8")
+    decoded = CliRunner().invoke(
+        app,
+        [
+            "ai",
+            "decode",
+            SCAN_ID,
+            "--input",
+            str(response),
+            "--db-path",
+            str(db),
+        ],
+    )
+    assert decoded.exit_code == 0, decoded.output
+    assert "bob@evil.com" in decoded.output

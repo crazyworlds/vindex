@@ -293,7 +293,7 @@ def test_delete_scan_cascade(tmp_path):
 def test_user_version(tmp_path):
     db = _make_db(tmp_path)
     try:
-        assert db.user_version == 2
+        assert db.user_version == 3
     finally:
         db.close()
 
@@ -398,7 +398,7 @@ def test_migration_adds_version_columns(tmp_path):
 
     db = SQLiteOutputDB(path)
     try:
-        assert db.user_version == 2
+        assert db.user_version == 3
         db.create_scan(
             "s1", "/tmp/target", "files", engine_version="eng", rules_version="rules"
         )
@@ -409,5 +409,98 @@ def test_migration_adds_version_columns(tmp_path):
         db.record_file_scan("s1", "/tmp/a", "h", "eng", "rules")
         db.finalize_scan("s1", status="completed")
         assert db.lookup_file_scan("/tmp/a", "h", "eng", "rules")["scan_id"] == "s1"
+    finally:
+        db.close()
+
+
+def test_migration_rebuilds_v2_file_scans(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "v2.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE scans (
+            id TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            target TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            rule_pack TEXT,
+            config_hash TEXT,
+            engine_version TEXT,
+            rules_version TEXT,
+            total_files INTEGER DEFAULT 0,
+            total_matches INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE file_scans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scan_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            engine_version TEXT NOT NULL,
+            rules_version TEXT NOT NULL,
+            reused_from_scan TEXT,
+            findings_count INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now')),
+            UNIQUE(scan_id, path)
+        );
+        INSERT INTO scans (id, started_at, target, target_type, status)
+            VALUES ('s1', '2026-01-01T00:00:00+00:00', '/t', 'files', 'completed');
+        INSERT INTO file_scans
+            (scan_id, path, sha256, engine_version, rules_version, findings_count)
+            VALUES ('s1', '/tmp/a', 'h', 'eng', 'rules', 3);
+        PRAGMA user_version = 2;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = SQLiteOutputDB(path)
+    try:
+        assert db.user_version == 3
+        rows = db.get_file_scans_by_scan("s1")
+        assert len(rows) == 1
+        assert rows[0]["module"] == "files"
+        assert rows[0]["findings_count"] == 3
+        # The rebuilt table accepts another module for the same path.
+        db.create_scan("s2", "/t", "files")
+        db.record_file_scan(
+            "s2", "/tmp/a", "h2", "eng", "rules", module="logs"
+        )
+        assert db.get_file_scan("s2", "logs", "/tmp/a") is not None
+    finally:
+        db.close()
+
+
+def test_file_scan_cache_is_per_module_with_payload(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/t", "files")
+        db.record_file_scan(
+            "s1",
+            "/tmp/a.log",
+            "h",
+            "eng",
+            "rules",
+            module="logs",
+            rows_scanned=12,
+            matches_blob=b"payload",
+            findings_count=2,
+        )
+        db.finalize_scan("s1", status="completed")
+        assert (
+            db.lookup_file_scan("/tmp/a.log", "h", "eng", "rules", module="logs")
+            is not None
+        )
+        assert db.lookup_file_scan("/tmp/a.log", "h", "eng", "rules", module="files") is None
+        assert db.get_file_scan_matches("s1", "logs", "/tmp/a.log") == b"payload"
+        hit = db.lookup_file_scan("/tmp/a.log", "h", "eng", "rules", module="logs")
+        assert hit is not None
+        assert hit["module"] == "logs"
+        assert hit["rows_scanned"] == 12
     finally:
         db.close()

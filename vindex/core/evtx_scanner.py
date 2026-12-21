@@ -36,6 +36,7 @@ from vindex.core.logsource import (
     channel_matches_service as _channel_matches_service,
 )
 from vindex.core.paths import expand_paths
+from vindex.core.scan_cache import FileScanCache
 from vindex.core.timeline import build_row, write_shard
 from vindex.core.timewindow import in_window, parse_bound
 from vindex.exceptions import VindexError
@@ -656,6 +657,10 @@ class EvtxScanner:
         quiet: bool = False,
         custody: EvidenceManifest | None = None,
         use_cache: bool = True,
+        cache_db: Any | None = None,
+        scan_id: str = "",
+        engine_version: str = "",
+        rules_version: str = "",
     ) -> None:
         self.settings = settings
         self.verbose = verbose
@@ -663,6 +668,11 @@ class EvtxScanner:
         self.quiet = quiet
         self.custody = custody
         self._use_cache = use_cache
+        self._file_cache = FileScanCache(
+            cache_db, scan_id, "evtx", engine_version, rules_version
+        )
+        self.cache_hits = 0
+        self._file_digests: dict[Path, str] = {}
         self.config = settings.evtx
         self._since = parse_bound(settings.evtx.since, "evtx.since")
         self._until = parse_bound(settings.evtx.until, "evtx.until")
@@ -740,11 +750,31 @@ class EvtxScanner:
         last_emit = started
         total_bytes = sum(_file_size(path) for path in paths)
 
-        if self.settings.scan.use_processes:
-            raw = await self._scan_in_processes(paths)
-        else:
+        cached_results: dict[Path, tuple[list[RuleMatch], int]] = {}
+        path_hashes: dict[Path, str | None] = {}
+        remaining = paths
+        cache_active = self._file_cache.enabled and self._shard_dir is None
+        if cache_active and paths:
+            path_hashes = {
+                path: self._file_digests.get(path) for path in paths
+            }
+            remaining = []
+            for path in paths:
+                sha256 = path_hashes.get(path)
+                if sha256:
+                    reused = self._file_cache.reuse(path, sha256)
+                    if reused is not None:
+                        cached_results[path] = reused
+                        continue
+                remaining.append(path)
+            self.cache_hits = len(cached_results)
+        scanned_total = len(remaining)
+
+        if remaining and self.settings.scan.use_processes:
+            raw = await self._scan_in_processes(remaining)
+        elif remaining:
             if self.progress is not None:
-                self.progress.add("evtx", "evtx", unit="files", total=total)
+                self.progress.add("evtx", "evtx", unit="files", total=scanned_total)
 
             def record(found: list[RuleMatch], count: int) -> None:
                 nonlocal done, progress_records, progress_matches, last_emit
@@ -763,13 +793,13 @@ class EvtxScanner:
                 now = time.monotonic()
                 if (
                     not self.verbose
-                    and done != total
+                    and done != scanned_total
                     and now - last_emit < _PROGRESS_INTERVAL
                 ):
                     return
                 last_emit = now
                 log(
-                    f"evtx: {done}/{total} file(s), "
+                    f"evtx: {done}/{scanned_total} file(s), "
                     f"{progress_records} record(s), {progress_matches} match(es)"
                 )
 
@@ -786,16 +816,30 @@ class EvtxScanner:
                 record(outcome[0], outcome[1])
                 return outcome
 
-            raw = await asyncio.gather(*(_one(path) for path in paths))
+            raw = list(await asyncio.gather(*(_one(path) for path in remaining)))
+        else:
+            raw = []
+
+        scanned_by_path = dict(zip(remaining, raw, strict=True))
+        if cache_active:
+            for path, (found, count, error) in scanned_by_path.items():
+                if error is None:
+                    sha256 = path_hashes.get(path)
+                    if sha256:
+                        self._file_cache.record(path, sha256, found, rows_scanned=count)
 
         matches: list[RuleMatch] = []
         errors: list[str] = list(enum_errors)
         records = 0
-        for found, count, error in raw:
+        for path in paths:
+            if path in cached_results:
+                found, count = cached_results[path]
+            else:
+                found, count, error = scanned_by_path.get(path, ([], 0, None))
+                if error:
+                    errors.append(error)
             matches.extend(found)
             records += count
-            if error:
-                errors.append(error)
         if self.custody is not None:
             for error in errors:
                 for entry in self.custody.entries:
@@ -829,6 +873,7 @@ class EvtxScanner:
         unique: list[Path] = []
         duplicates: list[tuple[Path, Path]] = []
         skipped = 0
+        self._file_digests = {}
         for path in candidates:
             # Only inputs this module parses are hashed and recorded in the manifest.
             # Files of other types are not analysed, so they are only counted.
@@ -845,6 +890,7 @@ class EvtxScanner:
             original = originals.setdefault(digest, path)
             if original is path:
                 unique.append(path)
+                self._file_digests[path] = digest
                 if self.custody is not None:
                     self.custody.add_file(path, module="evtx", digest=digest)
             else:
@@ -914,7 +960,9 @@ class EvtxScanner:
         loop = asyncio.get_running_loop()
         if self.progress is not None:
             self.progress.add("evtx", "evtx", unit="batch", total=len(tasks))
-        raw: list[tuple[list[RuleMatch], int, str | None]] = []
+        per_path: dict[str, tuple[list[RuleMatch], int, str | None]] = {
+            str(path): ([], 0, None) for path in paths
+        }
         done = 0
         records = 0
         found_matches = 0
@@ -929,7 +977,7 @@ class EvtxScanner:
                 futures = [
                     loop.run_in_executor(pool, _scan_evtx_task, task) for task in tasks
                 ]
-            for future in asyncio.as_completed(futures):
+            for task, future in zip(tasks, futures, strict=True):
                 try:
                     result = await future
                 except Exception as exc:  # pragma: no cover - worker failure
@@ -937,6 +985,10 @@ class EvtxScanner:
                 done += 1
                 records += result[1]
                 found_matches += len(result[0])
+                path_text = task[0]
+                found, count, error = per_path.get(path_text, ([], 0, None))
+                found.extend(result[0])
+                per_path[path_text] = (found, count + result[1], error or result[2])
                 if self.progress is not None:
                     self.progress.advance(
                         "evtx",
@@ -955,8 +1007,7 @@ class EvtxScanner:
                             f"evtx: {done}/{len(tasks)} batch(es), "
                             f"{records} record(s), {found_matches} match(es)"
                         )
-                raw.append(result)
-        return raw
+        return [per_path.get(str(path), ([], 0, None)) for path in paths]
 
     def _iter_records(self, path: Path) -> Iterator[tuple[int, str, datetime | None]]:
         """Yield ``(record_number, xml, timestamp)`` from one EVTX file.
