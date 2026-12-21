@@ -293,12 +293,30 @@ def test_delete_scan_cascade(tmp_path):
 def test_user_version(tmp_path):
     db = _make_db(tmp_path)
     try:
-        assert db.user_version == 3
+        assert db.user_version == 4
+        assert db.schema_version == 4
+    finally:
+        db.close()
+
+
+def test_schema_migrations_admin_table(tmp_path):
+    from vindex.branding import __version__
+
+    db = _make_db(tmp_path)
+    try:
+        migrations = db.list_schema_migrations()
+        assert [row["version"] for row in migrations] == [1, 2, 3, 4]
+        assert migrations[-1]["version"] == db.user_version
+        assert all(row["description"] for row in migrations)
+        assert migrations[-1]["app_version"] == __version__
+        assert all(row["applied_at"] for row in migrations)
     finally:
         db.close()
 
 
 def test_scan_engine_and_rules_version(tmp_path):
+    from vindex.branding import __version__
+
     db = _make_db(tmp_path)
     try:
         db.create_scan(
@@ -307,14 +325,17 @@ def test_scan_engine_and_rules_version(tmp_path):
             "files",
             engine_version="1.2.3",
             rules_version="rules-abc",
+            app_version=__version__,
         )
         scan = db.get_scan("s1")
         assert scan is not None
         assert scan["engine_version"] == "1.2.3"
         assert scan["rules_version"] == "rules-abc"
+        assert scan["app_version"] == __version__
         listed = db.list_scans()
         assert listed[0]["engine_version"] == "1.2.3"
         assert listed[0]["rules_version"] == "rules-abc"
+        assert listed[0]["app_version"] == __version__
     finally:
         db.close()
 
@@ -398,7 +419,13 @@ def test_migration_adds_version_columns(tmp_path):
 
     db = SQLiteOutputDB(path)
     try:
-        assert db.user_version == 3
+        assert db.user_version == 4
+        migrations = db.list_schema_migrations()
+        assert [row["version"] for row in migrations] == [1, 2, 3, 4]
+        # Historical versions have no invented app version; the migration
+        # applied by this run records the running application version.
+        assert migrations[0]["app_version"] is None
+        assert migrations[-1]["app_version"] is not None
         db.create_scan(
             "s1", "/tmp/target", "files", engine_version="eng", rules_version="rules"
         )
@@ -406,6 +433,7 @@ def test_migration_adds_version_columns(tmp_path):
         assert scan is not None
         assert scan["engine_version"] == "eng"
         assert scan["rules_version"] == "rules"
+        assert scan["app_version"] is None
         db.record_file_scan("s1", "/tmp/a", "h", "eng", "rules")
         db.finalize_scan("s1", status="completed")
         assert db.lookup_file_scan("/tmp/a", "h", "eng", "rules")["scan_id"] == "s1"
@@ -461,7 +489,7 @@ def test_migration_rebuilds_v2_file_scans(tmp_path):
 
     db = SQLiteOutputDB(path)
     try:
-        assert db.user_version == 3
+        assert db.user_version == 4
         rows = db.get_file_scans_by_scan("s1")
         assert len(rows) == 1
         assert rows[0]["module"] == "files"
@@ -537,12 +565,17 @@ def test_scanner_defaults_to_unified_sqlite_output(tmp_path, monkeypatch):
 
     db = SQLiteOutputDB(db_path)
     try:
+        from vindex.branding import __version__
+        from vindex.core.engine_version import compute_engine_version
+
         scans = db.list_scans()
         assert len(scans) == 1
         assert scans[0]["status"] == "completed"
         assert scans[0]["target_type"] == "files"
-        assert scans[0]["engine_version"]
+        assert scans[0]["engine_version"] == compute_engine_version()
+        assert scans[0]["engine_version"] != __version__
         assert scans[0]["rules_version"]
+        assert scans[0]["app_version"] == __version__
         rows = db.get_file_scans_by_scan(scans[0]["id"], module="files")
         assert [row["path"] for row in rows] == [str(target / "sample.txt")]
     finally:

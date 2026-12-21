@@ -2718,6 +2718,7 @@ def scans_show(
         console.print(f"[bold]Scan[/bold] {scan['id']}")
         console.print(f"  target: {scan['target_type']}:{scan['target']}")
         console.print(f"  status: {scan['status']}")
+        console.print(f"  app version: {scan.get('app_version') or '-'}")
         console.print(f"  engine version: {scan.get('engine_version') or '-'}")
         console.print(f"  rules version: {scan.get('rules_version') or '-'}")
         console.print(f"  started: {scan['started_at']}")

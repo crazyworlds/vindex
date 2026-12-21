@@ -24,6 +24,7 @@ from vindex.config import (
 )
 from vindex.core.aggregate import aggregate_repeated_findings
 from vindex.core.custody import EvidenceManifest, config_digest
+from vindex.core.engine_version import compute_engine_version
 from vindex.core.suppression import SuppressionIndex, build_suppression_index
 from vindex.core.timewindow import parse_bound
 from vindex.db.base import AbstractConnection, AbstractDatabase
@@ -254,6 +255,7 @@ class Scanner:
         self.output_files: list[tuple[str, str]] = []
         self._pseudonymizer: Any = None
         self._sqlite_output: SQLiteOutputHandler | None = None
+        self.engine_version: str = compute_engine_version()
         self.rules_version: str = ""
         self._rule_files: list[Path] = []
         # Chain of custody and reporting state for this run.
@@ -712,8 +714,9 @@ class Scanner:
                     scan_id,
                     target=self._scan_target(),
                     target_type=",".join(self.settings.scan.modules),
-                    engine_version=__version__,
+                    engine_version=self.engine_version,
                     rules_version=self.rules_version,
+                    app_version=__version__,
                 )
                 concrete.append(sqlite_handler)
                 if self._sqlite_output is None:
@@ -1449,7 +1452,7 @@ class Scanner:
             return {
                 "cache_db": self._sqlite_output.db,
                 "scan_id": self.checkpoint.scan_id,
-                "engine_version": __version__,
+                "engine_version": self.engine_version,
                 "rules_version": self.rules_version,
             }
         return {}

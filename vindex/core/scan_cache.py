@@ -17,6 +17,11 @@ from typing import Any
 
 from vindex.models import RuleMatch
 
+# Version of the compressed raw-match payload stored in ``file_scans``. Bump it
+# (together with the decoder) whenever the payload layout changes; the scan
+# engine fingerprint includes it so old cache rows stop matching.
+CACHE_PAYLOAD_VERSION = 1
+
 
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()

@@ -371,13 +371,16 @@ so one large log also parallelizes across workers.
 - Per-file scan results are cached in the unified SQLite output DB (`sqlite`
   handler) for the `files`, `logs` and `evtx` modules (`file_scans.module`).
   A file is reused without re-parsing or re-running YARA/Sigma/IOC matching
-  when its module, path, SHA-256, executable version and `rules_version`
-  (content fingerprint of the active rule files, IOCs and module settings) all
-  match a previous completed scan; new findings point at the source scan via
-  `meta.reused_from_scan`. SQL table scans are not file-cached (they use
-  checkpoints for resume). EVTX caching is skipped when a timeline/reconciliation
-  pass needs the record stream. Changing a rule, IOC or relevant scan setting,
-  or upgrading vindex, invalidates the affected cache entries.
+  when its module, path, SHA-256, `engine_version` (automatic fingerprint of
+  the scanning engine sources, parser libraries and cache payload format) and
+  `rules_version` (content fingerprint of the active rule files, IOCs and
+  module settings) all match a previous completed scan; new findings point at
+  the source scan via `meta.reused_from_scan`. The release version is stored
+  separately as `app_version` and does not invalidate the cache by itself.
+  SQL table scans are not file-cached (they use checkpoints for resume). EVTX
+  caching is skipped when a timeline/reconciliation pass needs the record
+  stream. Changing a rule, IOC, relevant scan setting or engine code
+  invalidates the affected cache entries.
 
 
 ## Scan a database

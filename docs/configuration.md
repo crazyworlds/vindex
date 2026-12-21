@@ -209,12 +209,20 @@ file-cache rows to a single shared SQLite database partitioned by `scan_id`
 `~/.local/vindex/vindex_output.sqlite` when the configured handlers do not
 include `sqlite`, so every scan is recorded even with file-only outputs.
 `vindex report`, `vindex ai` and `vindex scans` read from this database. Each scan row
-records `engine_version` and `rules_version`; the latter is a content
-fingerprint of the active rule files and IOC corpus. Per-file results are also
-cached in `file_scans` keyed by file path, SHA-256, executable version and
-rules version, so a later scan with unchanged content and rules reuses the
+records `app_version` (release version, for provenance only), `engine_version`
+and `rules_version`. `engine_version` is an automatic fingerprint of the
+scanning engine sources, the parsing/matching library versions and the cache
+payload format — it is independent of the application release version, so
+upgrading for CLI/report changes does not invalidate the cache while changing
+detection or parsing code does. `rules_version` is a content fingerprint of the
+active rule files, IOC corpus and module settings. Per-file results are cached
+in `file_scans` keyed by module, file path, SHA-256, `engine_version` and
+`rules_version`, so a later scan with unchanged content and rules reuses the
 previous findings instead of rescanning the file (cached matches carry
-`meta.reused_from_scan`).
+`meta.reused_from_scan`). The database schema version is stored in
+`PRAGMA user_version` and in the `schema_migrations` admin table
+(`version`, `description`, `app_version`, `applied_at`), so each migration can
+see exactly which schema version it is starting from.
 
 ## Modules
 

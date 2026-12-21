@@ -3,7 +3,9 @@
 A single SQLite file (``vindex_output.sqlite``) is the canonical store for every
 scan. All data tables are logically partitioned by a ``scan_id`` column, so a
 single file can hold many independent scans. The schema is versioned with
-``PRAGMA user_version``.
+``PRAGMA user_version`` and every applied version is recorded in the
+``schema_migrations`` admin table (version, description, app version, applied
+at), so future migrations always know where they start.
 
 The connection runs in WAL mode with a busy timeout so the single DFIR writer
 never blocks for long. Foreign keys are declared with ``ON DELETE CASCADE`` and
@@ -19,7 +21,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-USER_VERSION = 3
+from vindex.branding import __version__ as APP_VERSION
+
+USER_VERSION = 4
+
+# Ordered migration history. Each entry is inserted into schema_migrations when
+# the database reaches that version; existing old databases get historical rows
+# without inventing an app version for migrations applied before tracking.
+_SCHEMA_MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (1, "initial unified output schema"),
+    (2, "scan version metadata and file scan cache"),
+    (3, "multi-module file scan payload and pseudo mappings"),
+    (4, "schema migration tracking and scan app version"),
+)
 
 _FILE_SCANS_TABLE = """
 CREATE TABLE IF NOT EXISTS file_scans (
@@ -53,10 +67,18 @@ CREATE TABLE IF NOT EXISTS scans (
     config_hash TEXT,
     engine_version TEXT,
     rules_version TEXT,
+    app_version TEXT,
     total_files INTEGER DEFAULT 0,
     total_matches INTEGER DEFAULT 0,
     error_message TEXT,
     created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    description TEXT NOT NULL,
+    app_version TEXT,
+    applied_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS findings (
@@ -187,16 +209,43 @@ class SQLiteOutputDB:
         self._init_schema()
 
     def _init_schema(self) -> None:
+        previous = self._current_user_version()
         self._migrate_existing()
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
-        try:
-            current = self._conn.execute("PRAGMA user_version").fetchone()[0]
-        except sqlite3.DatabaseError:
-            current = 0
-        if current < USER_VERSION:
+        if previous < USER_VERSION:
             self._conn.execute(f"PRAGMA user_version = {USER_VERSION}")
-            self._conn.commit()
+        self._record_schema_migrations(previous)
+        self._conn.commit()
+
+    def _current_user_version(self) -> int:
+        try:
+            return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        except sqlite3.DatabaseError:
+            return 0
+
+    def _record_schema_migrations(self, previous_version: int) -> None:
+        """Ensure the admin table lists every schema version up to USER_VERSION."""
+
+        existing = {
+            int(row[0])
+            for row in self._conn.execute("SELECT version FROM schema_migrations")
+        }
+        for version, description in _SCHEMA_MIGRATIONS:
+            if version > USER_VERSION or version in existing:
+                continue
+            # Versions already present before tracking are historical: their
+            # original app version is unknown, so leave it NULL. Versions
+            # applied now record the running application version.
+            app_version = APP_VERSION if version > previous_version else None
+            self._conn.execute(
+                """
+                INSERT OR IGNORE INTO schema_migrations
+                    (version, description, app_version)
+                VALUES (?, ?, ?)
+                """,
+                (version, description, app_version),
+            )
 
     def _table_columns(self, table: str) -> set[str]:
         try:
@@ -210,7 +259,7 @@ class SQLiteOutputDB:
         scan_columns = self._table_columns("scans")
         if scan_columns:
             added = False
-            for name in ("engine_version", "rules_version"):
+            for name in ("engine_version", "rules_version", "app_version"):
                 if name not in scan_columns:
                     self._conn.execute(f"ALTER TABLE scans ADD COLUMN {name} TEXT")
                     added = True
@@ -244,6 +293,24 @@ class SQLiteOutputDB:
     def user_version(self) -> int:
         return self._conn.execute("PRAGMA user_version").fetchone()[0]  # type: ignore[index]
 
+    @property
+    def schema_version(self) -> int:
+        """Current schema version (alias of ``PRAGMA user_version``)."""
+
+        return self.user_version
+
+    def list_schema_migrations(self) -> list[dict[str, Any]]:
+        """Return the recorded schema migration history, oldest first."""
+
+        rows = self._conn.execute(
+            """
+            SELECT version, description, app_version, applied_at
+            FROM schema_migrations
+            ORDER BY version
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     # -- scans -----------------------------------------------------------
 
     def create_scan(
@@ -256,6 +323,7 @@ class SQLiteOutputDB:
         *,
         engine_version: str | None = None,
         rules_version: str | None = None,
+        app_version: str | None = None,
     ) -> None:
         """Insert a new scan row in ``running`` state."""
         now = datetime.now(UTC).isoformat()
@@ -263,8 +331,8 @@ class SQLiteOutputDB:
             """
             INSERT INTO scans
                 (id, started_at, target, target_type, status, rule_pack,
-                 config_hash, engine_version, rules_version)
-            VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?)
+                 config_hash, engine_version, rules_version, app_version)
+            VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 started_at = excluded.started_at,
                 finished_at = NULL,
@@ -275,6 +343,7 @@ class SQLiteOutputDB:
                 config_hash = excluded.config_hash,
                 engine_version = COALESCE(excluded.engine_version, scans.engine_version),
                 rules_version = COALESCE(excluded.rules_version, scans.rules_version),
+                app_version = COALESCE(excluded.app_version, scans.app_version),
                 total_files = 0,
                 total_matches = 0,
                 error_message = NULL
@@ -288,6 +357,7 @@ class SQLiteOutputDB:
                 config_hash,
                 engine_version,
                 rules_version,
+                app_version,
             ),
         )
         self._conn.commit()
@@ -319,7 +389,8 @@ class SQLiteOutputDB:
             """
             SELECT id, started_at, finished_at, target, target_type, status,
                    rule_pack, config_hash, engine_version, rules_version,
-                   total_files, total_matches, error_message, created_at
+                   app_version, total_files, total_matches, error_message,
+                   created_at
             FROM scans
             ORDER BY started_at DESC
             """
@@ -332,7 +403,8 @@ class SQLiteOutputDB:
             """
             SELECT id, started_at, finished_at, target, target_type, status,
                    rule_pack, config_hash, engine_version, rules_version,
-                   total_files, total_matches, error_message, created_at
+                   app_version, total_files, total_matches, error_message,
+                   created_at
             FROM scans
             WHERE id = ?
             """,
