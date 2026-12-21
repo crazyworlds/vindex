@@ -53,8 +53,24 @@ from vindex.updater import UpdateRunner
 # instead of stretching across ultra-wide TTYs.
 _tty_columns = shutil.get_terminal_size(fallback=(80, 24)).columns
 console = Console(width=min(_tty_columns, 110))
+err_console = Console(stderr=True, width=min(_tty_columns, 110))
 
-app = typer.Typer(
+class AlphabeticalTyperGroup(typer.main.TyperGroup):
+    """TyperGroup that lists subcommands alphabetically in help output."""
+
+    def list_commands(self, ctx: typer.Context) -> list[str]:
+        return sorted(super().list_commands(ctx))
+
+
+class AlphabeticalTyper(typer.Typer):
+    """Typer application that lists subcommands alphabetically in help output."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("cls", AlphabeticalTyperGroup)
+        super().__init__(**kwargs)
+
+
+app = AlphabeticalTyper(
     name="vindex",
     help="Vindex — DFIR scanner with Sigma, YARA, and IOC support.",
     no_args_is_help=True,
@@ -96,7 +112,7 @@ def _main(
 
     # `vindex version` prints its own version line: skip the banner to avoid a duplicate.
     if not no_banner and ctx.invoked_subcommand != "version":
-        print_banner(console, display_version(), compact=not console.is_terminal, full=full_banner)
+        print_banner(err_console, display_version(), compact=not err_console.is_terminal, full=full_banner)
 
 
 def _run_async(coro) -> None:
@@ -188,10 +204,10 @@ app.add_typer(ai_app, name="ai")
 
 @ai_app.command("decode")
 def ai_decode(
-    scan_id: Annotated[str | None, typer.Argument(
+    scan_id: Annotated[str, typer.Argument(
         help="Scan id whose mappings to use from the unified output DB",
         callback=_consume_help_value,
-    )] = None,
+    )],
     mapping: Annotated[str | None, typer.Option(
         "--mapping",
         help="Legacy SQLite mapping DB (default: unified output DB)",
