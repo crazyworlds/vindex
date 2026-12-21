@@ -284,7 +284,7 @@ config file as shown above.
 | `vindex ai decode <scan_id>` | Restore original values in an AI response using mappings in the unified output DB (legacy `--mapping` file still accepted) |
 | `vindex ai encode <scan_id>` | Pseudonymize a scan's findings using mappings in the unified output DB |
 | `vindex ai export <scan_id>` | Build a compact anonymized JSON/Markdown LLM triage packet (token-budgeted) from a scan |
-| `vindex report html <scan_id>` | Render a self-contained, filterable HTML report from the output DB |
+| `vindex report html <scan_id>` | Render a self-contained, filterable HTML report from the output DB using the same rich renderer as live scan HTML output |
 | `vindex report csv <scan_id>` / `vindex report json <scan_id>` | Export scan findings as CSV / structured JSON report |
 | `vindex report timeline <scan_id>` | Export timeline events as a Timesketch-compatible CSV |
 | `vindex report plaso <scan_id>` | Export timeline events as a plaso log2timeline (L2T) CSV |

@@ -671,3 +671,8 @@ vindex report json scan_20261115_143207 --output findings.json
 vindex report timeline scan_20261115_143207 --output timeline.csv
 vindex report plaso scan_20261115_143207 --output plaso.csv
 ```
+
+`vindex report html` uses the same rich renderer as the live scan HTML output
+(grouped findings, evidence panels, scan id, rule filters and the searchable
+Exclude rules drawer), so DB-generated reports have the same content and size
+characteristics as the scan report.

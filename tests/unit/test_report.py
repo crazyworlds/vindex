@@ -151,6 +151,11 @@ def test_report_html_subcommand(tmp_path: Path):
     assert "Suspicious Activity" in body
     assert "Known C2" in body
     assert SCAN_ID in body
+    # Same rich renderer as the live scan HTML output.
+    assert 'id="ruleFilter"' in body
+    assert 'id="excludeRules"' in body
+    assert 'id="excludeRuleSearch"' in body
+    assert "Exclude rules" in body
 
 
 def test_report_html_subcommand_severity_filter(tmp_path: Path):

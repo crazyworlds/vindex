@@ -2336,7 +2336,7 @@ def report_html(
         target,
         out_path,
         title=title,
-        max_findings=max_findings if max_findings else None,
+        max_findings=max_findings,
     )
     console.print(
         f"[green]HTML report[/green] {len(findings)} finding(s) -> {written}"
