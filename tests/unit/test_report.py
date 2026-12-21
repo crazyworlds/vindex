@@ -158,6 +158,49 @@ def test_report_html_subcommand(tmp_path: Path):
     assert "Exclude rules" in body
 
 
+def test_report_html_replays_scan_telemetry(tmp_path: Path):
+    db = tmp_path / "out.sqlite"
+    _seed_db(db)
+    handle = SQLiteOutputDB(db)
+    try:
+        handle.insert_scan_results(
+            SCAN_ID,
+            [
+                {
+                    "table": "files",
+                    "rows_scanned": 78,
+                    "bytes_scanned": 553_851_392,
+                    "files_scanned": 78,
+                    "duration": 159.0,
+                    "errors_count": 0,
+                },
+                {
+                    "table": "logs",
+                    "rows_scanned": 8_902_843,
+                    "bytes_scanned": 12_000_000,
+                    "files_scanned": 75,
+                    "duration": 2313.9,
+                    "errors_count": 2,
+                },
+            ],
+        )
+    finally:
+        handle.close()
+
+    out = tmp_path / "report.html"
+    result = CliRunner().invoke(
+        app,
+        ["report", "html", SCAN_ID, "-o", str(out), "--db-path", str(db)],
+    )
+    assert result.exit_code == 0, result.output
+    body = out.read_text(encoding="utf-8")
+    assert "Scan coverage" in body
+    assert "8,902,843" in body
+    assert "528.2 MB" in body
+    assert "2 scan error(s)" in body
+    assert "telemetry was not recorded" not in body
+
+
 def test_report_html_subcommand_severity_filter(tmp_path: Path):
     db = tmp_path / "out.sqlite"
     _seed_db(db)

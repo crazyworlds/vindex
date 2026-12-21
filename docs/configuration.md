@@ -208,7 +208,10 @@ file-cache rows to a single shared SQLite database partitioned by `scan_id`
 (WAL mode). It is added automatically with
 `~/.local/vindex/vindex_output.sqlite` when the configured handlers do not
 include `sqlite`, so every scan is recorded even with file-only outputs.
-`vindex report`, `vindex ai` and `vindex scans` read from this database. Each scan row
+`scan_results` stores the per-result coverage and performance telemetry
+(rows/bytes/files scanned, durations, error counts) so reports regenerated
+from the DB keep the same Scan coverage & performance section as the live
+scan HTML. `vindex report`, `vindex ai` and `vindex scans` read from this database. Each scan row
 records `app_version` (release version, for provenance only), `engine_version`
 and `rules_version`. `engine_version` is an automatic fingerprint of the
 scanning engine sources, the parsing/matching library versions and the cache

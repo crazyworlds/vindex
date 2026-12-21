@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from vindex.models import RuleMatch
+from vindex.models import RuleMatch, ScanResult
 from vindex.output.html import HTMLHandler
 from vindex.output.report import normalize_finding
 
@@ -63,6 +63,22 @@ def _finding_to_match(finding: dict[str, Any]) -> RuleMatch:
     )
 
 
+def _result_to_scan_result(row: dict[str, Any]) -> ScanResult:
+    """Rebuild a ScanResult carrying only coverage/error telemetry."""
+
+    errors_count = int(row.get("errors_count") or 0)
+    return ScanResult(
+        table=str(row.get("table_name") or ""),
+        schema=row.get("schema_name"),
+        rows_scanned=int(row.get("rows_scanned") or 0),
+        columns_scanned=int(row.get("columns_scanned") or 0),
+        bytes_scanned=int(row.get("bytes_scanned") or 0),
+        files_scanned=int(row.get("files_scanned") or 0),
+        duration=float(row.get("duration") or 0.0),
+        errors=["error"] * errors_count,
+    )
+
+
 def generate_html_report(
     findings: list[dict[str, Any]],
     scan_id: str,
@@ -72,6 +88,7 @@ def generate_html_report(
     title: str | None = None,
     max_findings: int | None = None,
     host: str | None = None,
+    scan_results: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Generate a self-contained HTML report from DB findings.
 
@@ -93,6 +110,10 @@ def generate_html_report(
         keeps everything.
     host:
         Optional host name shown in the report header.
+    scan_results:
+        Persisted ``scan_results`` telemetry rows (coverage/performance). When
+        provided they are replayed through the HTML handler so the report keeps
+        the Scan coverage & performance section.
 
     Returns the output path.
     """
@@ -105,6 +126,8 @@ def generate_html_report(
         host=host,
         scan_id=scan_id,
     )
+    for result in scan_results or []:
+        handler.write_result(_result_to_scan_result(result))
     for finding in findings:
         handler.write_match(_finding_to_match(finding))
     handler.finalize()

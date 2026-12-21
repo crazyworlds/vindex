@@ -47,6 +47,10 @@ def test_write_and_finalize_persists_findings(tmp_path):
             assert findings[0]["table_name"] == "users"
             assert findings[1]["rule_id"] == "r2"
             assert findings[1]["severity"] == "LOW"
+            results = db.get_scan_results("s1")
+            assert len(results) == 1
+            assert results[0]["table_name"] == "users"
+            assert results[0]["rows_scanned"] == 2
         finally:
             db.close()
     finally:

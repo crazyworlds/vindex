@@ -24,7 +24,7 @@ from typing import Any
 from vindex.branding import __version__ as APP_VERSION
 from vindex.exceptions import SchemaVersionError
 
-USER_VERSION = 4
+USER_VERSION = 5
 
 # Ordered migration history. Each entry is inserted into schema_migrations when
 # the database reaches that version; existing old databases get historical rows
@@ -34,6 +34,7 @@ _SCHEMA_MIGRATIONS: tuple[tuple[int, str], ...] = (
     (2, "scan version metadata and file scan cache"),
     (3, "multi-module file scan payload and pseudo mappings"),
     (4, "schema migration tracking and scan app version"),
+    (5, "persist scan coverage and performance telemetry"),
 )
 
 _REQUIRED_TABLES = (
@@ -45,11 +46,21 @@ _REQUIRED_TABLES = (
     "scan_artifacts",
     "file_scans",
     "pseudo_mappings",
+    "scan_results",
     "schema_migrations",
 )
 _REQUIRED_COLUMNS = {
     "scans": {"engine_version", "rules_version", "app_version"},
     "file_scans": {"module", "rows_scanned", "matches_blob"},
+    "scan_results": {
+        "table_name",
+        "rows_scanned",
+        "columns_scanned",
+        "bytes_scanned",
+        "files_scanned",
+        "duration",
+        "errors_count",
+    },
 }
 
 _FILE_SCANS_TABLE = """
@@ -196,6 +207,20 @@ CREATE TABLE IF NOT EXISTS pseudo_mappings (
     PRIMARY KEY (scan_id, category, original)
 );
 
+CREATE TABLE IF NOT EXISTS scan_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+    table_name TEXT NOT NULL,
+    schema_name TEXT,
+    rows_scanned INTEGER DEFAULT 0,
+    columns_scanned INTEGER DEFAULT 0,
+    bytes_scanned INTEGER DEFAULT 0,
+    files_scanned INTEGER DEFAULT 0,
+    duration REAL DEFAULT 0,
+    errors_count INTEGER DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_file_scans_lookup
     ON file_scans(module, path, sha256, engine_version, rules_version);
 CREATE INDEX IF NOT EXISTS idx_file_scans_scan ON file_scans(scan_id);
@@ -209,6 +234,7 @@ CREATE INDEX IF NOT EXISTS idx_iocs_value ON iocs(value);
 CREATE INDEX IF NOT EXISTS idx_timeline_scan_datetime ON timeline_events(scan_id, datetime);
 CREATE INDEX IF NOT EXISTS idx_checkpoints_scan ON checkpoints(scan_id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_scan ON scan_artifacts(scan_id);
+CREATE INDEX IF NOT EXISTS idx_scan_results_scan ON scan_results(scan_id);
 """
 
 
@@ -255,6 +281,8 @@ class SQLiteOutputDB:
                     self._upgrade_to_v3()
                 elif version == 4:
                     self._upgrade_to_v4()
+                elif version == 5:
+                    self._upgrade_to_v5()
                 else:  # pragma: no cover - every new USER_VERSION needs a step
                     raise SchemaVersionError(
                         f"No migration registered for schema version {version}"
@@ -312,7 +340,9 @@ class SQLiteOutputDB:
             return 2
         if "app_version" not in scan_columns or not self._table_exists("schema_migrations"):
             return 3
-        return 4
+        if not self._table_exists("scan_results"):
+            return 4
+        return 5
 
     def _record_schema_migrations(self, previous_version: int) -> None:
         """Ensure the admin table lists every schema version up to USER_VERSION."""
@@ -386,6 +416,11 @@ class SQLiteOutputDB:
         if scan_columns and "app_version" not in scan_columns:
             self._conn.execute("ALTER TABLE scans ADD COLUMN app_version TEXT")
             self._conn.commit()
+
+    def _upgrade_to_v5(self) -> None:
+        # scan_results is created idempotently by _SCHEMA right after the
+        # migration steps; nothing structural to alter on older tables.
+        pass
 
     def _verify_schema(self) -> None:
         missing_tables = [
@@ -570,8 +605,60 @@ class SQLiteOutputDB:
             self._conn.execute(
                 "DELETE FROM pseudo_mappings WHERE scan_id = ?", (scan_id,)
             )
+            self._conn.execute(
+                "DELETE FROM scan_results WHERE scan_id = ?", (scan_id,)
+            )
             self._conn.commit()
         return removed
+
+    # -- scan telemetry ---------------------------------------------------
+
+    def insert_scan_results(
+        self, scan_id: str, results: list[dict[str, Any]]
+    ) -> int:
+        """Persist per-result coverage/performance telemetry for a scan."""
+        if not results:
+            return 0
+        rows = [
+            (
+                scan_id,
+                str(item.get("table") or ""),
+                item.get("schema"),
+                int(item.get("rows_scanned") or 0),
+                int(item.get("columns_scanned") or 0),
+                int(item.get("bytes_scanned") or 0),
+                int(item.get("files_scanned") or 0),
+                float(item.get("duration") or 0.0),
+                int(item.get("errors_count") or 0),
+            )
+            for item in results
+        ]
+        self._conn.executemany(
+            """
+            INSERT INTO scan_results
+                (scan_id, table_name, schema_name, rows_scanned,
+                 columns_scanned, bytes_scanned, files_scanned, duration,
+                 errors_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self._conn.commit()
+        return len(rows)
+
+    def get_scan_results(self, scan_id: str) -> list[dict[str, Any]]:
+        """Return the persisted coverage/performance results for a scan."""
+        rows = self._conn.execute(
+            """
+            SELECT table_name, schema_name, rows_scanned, columns_scanned,
+                   bytes_scanned, files_scanned, duration, errors_count
+            FROM scan_results
+            WHERE scan_id = ?
+            ORDER BY id
+            """,
+            (scan_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     # -- findings ---------------------------------------------------------
 

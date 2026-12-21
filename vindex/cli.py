@@ -2277,6 +2277,16 @@ def _load_scan_findings(
     return scan, findings, stats
 
 
+def _load_scan_results(scan_id: str, db_path: str) -> list[dict[str, Any]]:
+    """Load persisted coverage/performance telemetry rows from the output DB."""
+
+    db = SQLiteOutputDB(db_path)
+    try:
+        return db.get_scan_results(scan_id)
+    finally:
+        db.close()
+
+
 @report_app.command("html")
 def report_html(
     scan_id: Annotated[str, typer.Argument(
@@ -2324,6 +2334,7 @@ def report_html(
     scan, findings, _stats = _load_scan_findings(
         scan_id, db_path, severity=severity, rule_id=rule_id
     )
+    scan_results = _load_scan_results(scan_id, db_path)
     target = (scan or {}).get("target") or ""
     out_path = (
         Path(output).expanduser()
@@ -2337,6 +2348,7 @@ def report_html(
         out_path,
         title=title,
         max_findings=max_findings,
+        scan_results=scan_results,
     )
     console.print(
         f"[green]HTML report[/green] {len(findings)} finding(s) -> {written}"

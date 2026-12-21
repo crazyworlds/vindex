@@ -113,6 +113,7 @@ class HTMLHandler(AbstractOutputHandler):
             "ransomware": set(),
         }
         self._interned: dict[str, str] = {}
+        self._coverage_results = 0
         self._coverage: dict[str, Any] = {
             "tables": {},  # table -> (rows, columns)
             "files": 0,
@@ -252,6 +253,7 @@ class HTMLHandler(AbstractOutputHandler):
         instead of summing (which would double count).
         """
 
+        self._coverage_results += 1
         cov = self._coverage
         table = result.table or ""
         if table.startswith("scenario:"):
@@ -408,6 +410,7 @@ class HTMLHandler(AbstractOutputHandler):
 
         return {
             "total": self._total,
+            "coverage_available": self._coverage_results > 0,
             "groups": sum(
                 1
                 for entry in (entries or [])
@@ -2185,6 +2188,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
             "</div>"
         )
 
+    coverage_available = bool(summary.get("coverage_available", True))
     coverage_groups = [
         _cov_group(
             "Overview",
@@ -2241,6 +2245,10 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
             ],
         ),
     ]
+    if not coverage_available:
+        # Reports generated from findings alone (e.g. legacy DB scans created
+        # before scan_results persistence) must not show misleading zero cards.
+        coverage_groups = []
     extra_cards: list[str] = []
     if summary.get("ransomware_files"):
         extra_cards.append(
@@ -2272,6 +2280,14 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     if extra_cards:
         coverage_groups.append(_cov_group("Additional sources", extra_cards))
     coverage_html = "".join(coverage_groups)
+    coverage_note_html = (
+        ""
+        if coverage_available
+        else (
+            '<p class="note">Detailed scan coverage and performance telemetry was not '
+            "recorded for this scan (created by an older Vindex version).</p>"
+        )
+    )
 
     first_seen = summary.get("first_seen") or ""
     last_seen = summary.get("last_seen") or ""
@@ -2650,6 +2666,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
       <button type="button" class="collapse-btn" data-collapse="coverageBody" aria-expanded="true">Collapse</button>
     </div>
     <div class="collapsible-body" id="coverageBody">
+      {coverage_note_html}
       <div class="coverage-grid">
         {coverage_html}
       </div>

@@ -267,6 +267,7 @@ def test_delete_scan_cascade(tmp_path):
         ])
         db.insert_artifact("s1", "report", "/tmp/r.html", "html")
         db.save_checkpoint("s1", "users", None, None, 0, 1)
+        db.insert_scan_results("s1", [{"table": "files", "rows_scanned": 3}])
 
         assert len(db.get_findings_by_scan("s1")) == 1
         assert len(db.get_iocs_by_scan("s1")) == 1
@@ -282,6 +283,7 @@ def test_delete_scan_cascade(tmp_path):
         assert len(db.get_iocs_by_scan("s1")) == 0
         assert len(db.get_timeline_by_scan("s1")) == 0
         assert len(db.get_artifacts_by_scan("s1")) == 0
+        assert db.get_scan_results("s1") == []
         assert db.load_checkpoint("s1", "users", None) is None
 
         # deleting missing returns 0
@@ -293,8 +295,8 @@ def test_delete_scan_cascade(tmp_path):
 def test_user_version(tmp_path):
     db = _make_db(tmp_path)
     try:
-        assert db.user_version == 4
-        assert db.schema_version == 4
+        assert db.user_version == 5
+        assert db.schema_version == 5
     finally:
         db.close()
 
@@ -305,7 +307,7 @@ def test_schema_migrations_admin_table(tmp_path):
     db = _make_db(tmp_path)
     try:
         migrations = db.list_schema_migrations()
-        assert [row["version"] for row in migrations] == [1, 2, 3, 4]
+        assert [row["version"] for row in migrations] == [1, 2, 3, 4, 5]
         assert migrations[-1]["version"] == db.user_version
         assert all(row["description"] for row in migrations)
         assert migrations[-1]["app_version"] == __version__
@@ -336,6 +338,52 @@ def test_scan_engine_and_rules_version(tmp_path):
         assert listed[0]["engine_version"] == "1.2.3"
         assert listed[0]["rules_version"] == "rules-abc"
         assert listed[0]["app_version"] == __version__
+    finally:
+        db.close()
+
+
+def test_scan_results_telemetry_round_trip(tmp_path):
+    db = _make_db(tmp_path)
+    try:
+        db.create_scan("s1", "/t", "files,logs,evtx")
+        inserted = db.insert_scan_results(
+            "s1",
+            [
+                {
+                    "table": "files",
+                    "schema": None,
+                    "rows_scanned": 78,
+                    "columns_scanned": 0,
+                    "bytes_scanned": 553_851_392,
+                    "files_scanned": 78,
+                    "duration": 159.0,
+                    "errors_count": 1,
+                },
+                {
+                    "table": "logs",
+                    "schema": None,
+                    "rows_scanned": 8_902_843,
+                    "files_scanned": 75,
+                    "bytes_scanned": 1_234_567,
+                    "duration": 2313.9,
+                    "errors_count": 0,
+                },
+                {"table": "external:firewall", "rows_scanned": 10},
+            ],
+        )
+        assert inserted == 3
+        rows = db.get_scan_results("s1")
+        assert [row["table_name"] for row in rows] == [
+            "files",
+            "logs",
+            "external:firewall",
+        ]
+        files = rows[0]
+        assert files["rows_scanned"] == 78
+        assert files["bytes_scanned"] == 553_851_392
+        assert files["files_scanned"] == 78
+        assert files["duration"] == 159.0
+        assert files["errors_count"] == 1
     finally:
         db.close()
 
@@ -419,9 +467,9 @@ def test_migration_adds_version_columns(tmp_path):
 
     db = SQLiteOutputDB(path)
     try:
-        assert db.user_version == 4
+        assert db.user_version == 5
         migrations = db.list_schema_migrations()
-        assert [row["version"] for row in migrations] == [1, 2, 3, 4]
+        assert [row["version"] for row in migrations] == [1, 2, 3, 4, 5]
         # Historical versions have no invented app version; the migration
         # applied by this run records the running application version.
         assert migrations[0]["app_version"] is None
@@ -489,7 +537,7 @@ def test_migration_rebuilds_v2_file_scans(tmp_path):
 
     db = SQLiteOutputDB(path)
     try:
-        assert db.user_version == 4
+        assert db.user_version == 5
         rows = db.get_file_scans_by_scan("s1")
         assert len(rows) == 1
         assert rows[0]["module"] == "files"
@@ -504,7 +552,7 @@ def test_migration_rebuilds_v2_file_scans(tmp_path):
         db.close()
 
 
-def test_migration_from_v3_adds_app_version_and_records_v4(tmp_path):
+def test_migration_from_v3_adds_app_version_and_records_latest(tmp_path):
     import sqlite3
 
     from vindex.branding import __version__
@@ -557,11 +605,11 @@ def test_migration_from_v3_adds_app_version_and_records_v4(tmp_path):
 
     db = SQLiteOutputDB(path)
     try:
-        assert db.schema_version == 4
+        assert db.schema_version == 5
         assert db.get_file_scan("s1", "files", "/tmp/a") is not None
         migrations = db.list_schema_migrations()
-        assert [row["version"] for row in migrations] == [1, 2, 3, 4]
-        assert migrations[3]["app_version"] == __version__
+        assert [row["version"] for row in migrations] == [1, 2, 3, 4, 5]
+        assert migrations[4]["app_version"] == __version__
         assert db.create_scan("s2", "/t", "files", app_version=__version__) is None
         assert db.get_scan("s2")["app_version"] == __version__
     finally:
@@ -604,7 +652,7 @@ def test_ensure_schema_repairs_pragma_from_admin_version(tmp_path):
     path = tmp_path / "out.sqlite"
     db = SQLiteOutputDB(path)
     try:
-        assert db.ensure_schema() == 4
+        assert db.ensure_schema() == 5
         assert db.schema_upgraded_from is None
     finally:
         db.close()
@@ -616,9 +664,9 @@ def test_ensure_schema_repairs_pragma_from_admin_version(tmp_path):
 
     db = SQLiteOutputDB(path)
     try:
-        assert db.schema_version == 4
+        assert db.schema_version == 5
         assert db.schema_upgraded_from is None
-        assert [row["version"] for row in db.list_schema_migrations()] == [1, 2, 3, 4]
+        assert [row["version"] for row in db.list_schema_migrations()] == [1, 2, 3, 4, 5]
     finally:
         db.close()
 
