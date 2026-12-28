@@ -242,6 +242,8 @@ def test_standard_sources_are_configured_by_default(tmp_path):
         "trellix-yara",
         "eset-yara",
         "citizenlab-yara",
+        "reversinglabs-yara",
+        "yara-forge",
     }
     assert expected <= names
 

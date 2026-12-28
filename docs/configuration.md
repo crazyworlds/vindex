@@ -577,8 +577,9 @@ update:
   ioc_dir: rules/external/iocs
   feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
   # The standard public set (signature-base YARA and C2 IOCs, Trellix YARA,
-  # ESET YARA, Citizen Lab YARA, bartblaze YARA, Blocklist Project ransomware,
-  # Tor exit nodes, mthcht awesome-lists) is installed unless disabled.
+  # ESET YARA, Citizen Lab YARA, bartblaze YARA, ReversingLabs YARA,
+  # YARA-Forge core, Blocklist Project ransomware, Tor exit nodes, mthcht
+  # awesome-lists) is installed unless disabled.
   standard_sources: true
   # Persistent install directory for rules and IOCs (~/.local/vindex by
   # default). `vindex update` installs the official YARA/Sigma rule sets, the

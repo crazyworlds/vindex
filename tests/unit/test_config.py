@@ -96,6 +96,8 @@ def test_standard_sources_include_new_feeds():
     sources = {source.name: source for source in standard_sources()}
     for name in (
         "bartblaze-yara",
+        "reversinglabs-yara",
+        "yara-forge",
         "tor-exit-nodes",
         "awesome-lists-tor",
         "awesome-lists-sinkholed",

@@ -207,9 +207,11 @@ update:
     # - threatfox      # needs ABUSECH_AUTH_KEY
   # Public APT/IOC sources are installed by default: signature-base YARA and
   # C2 IOCs (DRL 1.1), Trellix YARA (Apache-2.0), ESET YARA (BSD-2-Clause),
-  # Citizen Lab YARA (CC BY 4.0), bartblaze YARA, the Blocklist Project
-  # ransomware domains (Unlicense), Tor exit nodes (torproject.org + mthcht
-  # awesome-lists, MIT) and mthcht sinkhole/dyndns domain lists. Set
+  # Citizen Lab YARA (CC BY 4.0), bartblaze YARA, ReversingLabs YARA (MIT,
+  # malware families only), YARA-Forge core (GPL-3.0 tooling, rules keep
+  # upstream licenses), the Blocklist Project ransomware domains (Unlicense),
+  # Tor exit nodes (torproject.org + mthcht awesome-lists, MIT) and mthcht
+  # sinkhole/dyndns domain lists. Set
   # `standard_sources: false` to disable them. Check each upstream license
   # before redistributing.
   standard_sources: true
@@ -240,6 +242,22 @@ update:
       kind: yara
       url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
       include: ["**/*.yar"]
+
+    # YARA-Forge override example: "core" is installed by default; uncomment
+    # and switch the asset to the "extended" or "full" package for more rules.
+    # This overlaps with signature-base/Trellix/ESET, so expect duplicates.
+    # - name: yara-forge
+    #   kind: yara
+    #   url: "https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-extended.zip"
+    #   include: ["**/*.yar"]
+
+    # ReversingLabs is installed by default with malware-family rules only.
+    # Uncomment this override to include the certificate blocklist too
+    # (931 INFO rules for leaked/revoked code-signing certificates).
+    # - name: reversinglabs-yara
+    #   kind: yara
+    #   url: "https://github.com/reversinglabs/reversinglabs-yara-rules/archive/refs/heads/develop.zip"
+    #   include: ["yara/**/*.yara"]
 
     # Internal/private Sigma rules (example — replace URL)
     # - name: internal-sigma

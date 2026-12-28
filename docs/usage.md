@@ -195,8 +195,8 @@ vindex update --list
 
 `vindex update --only all` refreshes the official YARA
 and SigmaHQ archives (including `rules-emerging-threats`), the standard public
-APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, bartblaze, Blocklist
-Project, Tor exit nodes, mthcht awesome-lists), every additional
+APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, bartblaze, ReversingLabs,
+YARA-Forge core, Blocklist Project, Tor exit nodes, mthcht awesome-lists), every additional
 repository/IOC list declared under `update.sources`, and the
 feeds listed under `update.feeds`. Set `standard_sources: false` to skip the
 built-in set; user sources are appended and a same-name entry overrides a

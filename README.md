@@ -662,7 +662,8 @@ sources and every IOC feed, all installed under `rules/external/`. `vindex updat
 only downloads the YARA and Sigma archives.
 
 The default sources are signature-base (YARA and C2 IOCs), Trellix YARA, ESET
-YARA, Citizen Lab YARA (CC BY 4.0) and Blocklist Project ransomware domains.
+YARA, Citizen Lab YARA (CC BY 4.0), ReversingLabs YARA, YARA-Forge core and
+Blocklist Project ransomware domains.
 User entries under `update.sources` are appended; `standard_sources: false`
 disables the built-in set.
 

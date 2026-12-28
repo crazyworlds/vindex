@@ -383,6 +383,8 @@ To get equivalent coverage, point `update.sources` at the public upstreams:
 | Sigma | `SigmaHQ/sigma` (base) | downloaded by `vindex update`, includes `rules-emerging-threats` |
 | YARA | `Yara-Rules/rules` | GPL-2.0 |
 | YARA | `Neo23x0/signature-base` | Detection Rule License 1.1 |
+| YARA | `reversinglabs/reversinglabs-yara-rules` | MIT; malware families installed by default (certificate blocklist excluded) |
+| YARA | `YARAHQ/yara-forge` | GPL-3.0 tooling; bundled rules keep upstream licenses; `core` installed by default |
 | YARA | `CitizenLab/malware-signatures` | CC BY 4.0; installed by default |
 | YARA | `elastic/protections-artifacts` | check the upstream license |
 | IOC | `Neo23x0/signature-base/iocs` | `mixed` / `regex_list` parsers |

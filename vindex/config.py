@@ -575,8 +575,10 @@ def standard_sources() -> list[SourceConfig]:
 
     Licenses differ per upstream: YARA-Rules (GPL-2.0) is the base archive,
     signature-base uses the Detection Rule License 1.1, Trellix Yara-Rules is
-    Apache-2.0, ESET malware-ioc is BSD-2-Clause and the Blocklist Project is
-    Unlicense. Check them before redistributing the downloaded files.
+    Apache-2.0, ESET malware-ioc is BSD-2-Clause, ReversingLabs YARA is MIT,
+    YARA-Forge tooling is GPL-3.0 (the bundled rules keep their upstream
+    licenses) and the Blocklist Project is Unlicense. Check them before
+    redistributing the downloaded files.
     """
 
     return [
@@ -627,6 +629,44 @@ def standard_sources() -> list[SourceConfig]:
             url="https://github.com/bartblaze/Yara-rules/archive/refs/heads/master.zip",
             include=["rules/**/*.yar", "rules/**/*.yara"],
             tags=["apt", "crimeware", "ransomware"],
+        ),
+        # ReversingLabs YARA rules (MIT): malware family signatures only.
+        # ``yara/certificate/blocklist.yara`` (931 INFO rules for leaked
+        # certificates) is left out because the raw rules carry no severity
+        # tag and would default to MEDIUM; add "yara/**/*.yara" to include it.
+        SourceConfig(
+            name="reversinglabs-yara",
+            kind="yara",
+            url=(
+                "https://github.com/reversinglabs/reversinglabs-yara-rules/"
+                "archive/refs/heads/develop.zip"
+            ),
+            include=[
+                "yara/backdoor/*.yara",
+                "yara/downloader/*.yara",
+                "yara/exploit/*.yara",
+                "yara/infostealer/*.yara",
+                "yara/pua/*.yara",
+                "yara/ransomware/*.yara",
+                "yara/rootkit/*.yara",
+                "yara/trojan/*.yara",
+                "yara/virus/*.yara",
+            ],
+            tags=["reversinglabs", "malware"],
+        ),
+        # YARA-Forge: curated, quality-filtered YARA bundle (release asset,
+        # GPL-3.0 tooling; rules keep their upstream licenses). The "core"
+        # package avoids most overlap with the individual sets above; override
+        # this name under update.sources to use extended/full instead.
+        SourceConfig(
+            name="yara-forge",
+            kind="yara",
+            url=(
+                "https://github.com/YARAHQ/yara-forge/releases/latest/download/"
+                "yara-forge-rules-core.zip"
+            ),
+            include=["**/*.yar"],
+            tags=["yara-forge", "curated"],
         ),
         # Tor exit nodes: many legitimate users route through them, so keep the
         # severity low and a dedicated tag for correlation instead of alerting.
