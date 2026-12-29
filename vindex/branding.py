@@ -28,7 +28,7 @@ __all__ = [
 ]
 
 # Canonical PEP 440 version, also used by package metadata in pyproject.toml.
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 _VERSION_RE = re.compile(r"^(?P<base>\d+\.\d+\.\d+).*$")
 
