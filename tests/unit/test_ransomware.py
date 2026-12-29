@@ -176,3 +176,51 @@ def test_run_writes_report_iocs_and_custody_entries(tmp_path: Path) -> None:
     # Only the recognised note is hashed and listed in the manifest.
     assert [Path(entry.path).name for entry in custody.entries] == ["README_RESTORE.txt"]
     assert custody.entries[0].sha256
+
+
+def test_common_web_asset_extensions_are_not_ransomware(tmp_path: Path) -> None:
+    root = tmp_path / "web"
+    root.mkdir()
+    files = (
+        "leaflet-src.js",
+        "leaflet-src.js.map",
+        "mustache.js.pre",
+        "wrappers/dojo/mustache.js.post",
+        ".svn/text-base/extract.php.svn-base",
+        "web.config",
+    )
+    for name in files:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _touch(path)
+
+    report = ransomware.analyze([root])
+
+    assert report.suffixes == {}
+    assert not report.recognized
+    for suffix in (".map", ".pre", ".post", ".svn-base", ".config"):
+        assert not ransomware.is_encrypted_suffix(root / f"x{suffix}")
+
+
+def test_documentation_readme_with_encryption_vocabulary_is_not_note(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "docs"
+    root.mkdir()
+    readme = _touch(
+        root / "README.md",
+        "# OneLogin PHP SAML Toolkit\n\n"
+        "## Encryption\n\n"
+        "If the assertion is encrypted, decrypts it and handles encryptions.\n"
+        "## Decryption\n\n"
+        "Contact: maintainers@example.com.\n"
+        "## Usage\n\n"
+        "```php\necho decryptElement();\n```\n",
+    )
+    score, markers, _ = ransomware.score_note(readme.read_text(encoding="utf-8"))
+    assert score < ransomware.NOTE_SCORE
+    assert "documentation structure" in markers
+    assert not ransomware.is_ransom_note_file(readme)
+    report = ransomware.analyze([root])
+    assert report.notes == []
+    assert not report.recognized

@@ -73,6 +73,7 @@ rule rar_with_js { condition: true }
 rule maldoc_indirect_function_call_3 : maldoc { condition: true }
 rule maldoc_getEIP_method_1 : maldoc { condition: true }
 rule header_evasion : PDF raw { condition: true }
+rule invalid_xref_numbers : PDF raw { condition: true }
 rule RockLoader { condition: true }
 """
     pruned = drop_noise_rules(source)
@@ -82,6 +83,7 @@ rule RockLoader { condition: true }
         "rar_with_js",
         "maldoc_indirect_function_call_3",
         "maldoc_getEIP_method_1",
+        "invalid_xref_numbers",
     ):
         assert name not in pruned
     assert "header_evasion" in pruned

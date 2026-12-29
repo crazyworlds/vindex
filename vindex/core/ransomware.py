@@ -46,6 +46,10 @@ _WORDS = re.compile(
     r"victim|stolen|leak\w*|tor browser|darknet|negotiat\w*|payment)\b",
     re.I,
 )
+# Markdown/reStructuredText documentation structure: a security README that
+# discusses encryption or SAML is not an extortion note.
+_DOC_HEADING = re.compile(r"(?m)^\s{0,3}#{1,6}\s+\S")
+_DOC_HEADING_RST = re.compile(r"(?m)^\S[^\n]*\n[=-]{3,}\s*$")
 _STOP = frozenset(
     "about after again against also another because before being below between both "
     "cannot could during each either every files from have here into just like last "
@@ -137,12 +141,39 @@ def score_note(text: str) -> tuple[int, list[str], dict[str, list[str]]]:
     if ids["hex_id"]:
         score += 1
         markers.append("long hex identifier")
-    words = {m.group(1).lower() for m in _WORDS.finditer(text)}
+    # Collapse common morphological families so a README that mentions
+    # "encrypt", "encrypted", "encryption" gets one vocabulary point, not four.
+    words = {_word_root(m.group(1).lower()) for m in _WORDS.finditer(text)}
     if words:
         bonus = min(len(words), 4)
         score += bonus
         markers.append(f"extortion vocabulary ({', '.join(sorted(words)[:6])})")
+    penalty = _documentation_penalty(text)
+    if penalty:
+        score = max(0, score - penalty)
+        markers.append("documentation structure")
     return score, markers, ids
+
+
+def _word_root(word: str) -> str:
+    if word.startswith(("encrypt", "decrypt")):
+        return "encrypt/decrypt"
+    if word.startswith(("restore", "recover")):
+        return "restore/recover"
+    if word.startswith("ransom"):
+        return "ransom"
+    if word.startswith("negotiat"):
+        return "negotiate"
+    if word.startswith("leak"):
+        return "leak"
+    return word
+
+
+def _documentation_penalty(text: str) -> int:
+    headings = len(_DOC_HEADING.findall(text)) + len(_DOC_HEADING_RST.findall(text))
+    if headings >= 3 or text.count("```") >= 2:
+        return 3
+    return 0
 
 
 def is_ransom_note_file(path: Path, *, limit: int = 256 * 1024) -> bool:
@@ -251,6 +282,7 @@ _KNOWN_EXTENSIONS = frozenset(
         ".evtx", ".evt", ".mta", ".mem", ".pdb", ".ttf", ".otf", ".woff", ".woff2",
         ".lnk", ".url", ".reg", ".mui", ".cat", ".sys", ".drv", ".msi", ".cab",
         ".dwg", ".dxf", ".psd", ".ai", ".indd", ".ics", ".vcf", ".sqlite-journal",
+        ".map", ".pre", ".post", ".svn-base", ".config",
     }
 )
 
@@ -263,7 +295,12 @@ def _sibling_tail(name: str, siblings: frozenset[str]) -> str | None:
     """
 
     tail = Path(name).suffix.lower()
-    if not tail or tail in _BENIGN_TAILS or _is_numeric_tail(tail):
+    if (
+        not tail
+        or tail in _BENIGN_TAILS
+        or tail in _KNOWN_EXTENSIONS
+        or _is_numeric_tail(tail)
+    ):
         return None
     stem = name[: -len(tail)]
     if "." not in stem or stem not in siblings:

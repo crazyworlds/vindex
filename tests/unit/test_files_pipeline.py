@@ -406,6 +406,7 @@ def test_is_vendor_file_recognizes_dependency_dirs():
 
     assert _is_vendor_file(Path("/var/www/html/libraries/vendor/composer/installed.php"))
     assert _is_vendor_file(Path("/var/www/html/vendor/symfony/foo.php"))
+    assert _is_vendor_file(Path("/var/www/html/plugins/x/vendors/lib/file.js"))
     assert _is_vendor_file(Path("/var/www/html/node_modules/pkg/index.js"))
     assert not _is_vendor_file(Path("/var/www/html/custom/config.php"))
     assert not _is_vendor_file(Path("/var/www/html/app-content/plugins/foo.php"))
@@ -678,3 +679,203 @@ def test_file_scanner_cache_miss_records_scan(tmp_path):
         assert rows[0]["reused_from_scan"] is None
     finally:
         db.close()
+
+
+class _SpyEyeHit(_Hit):
+    rule = "spyeye_plugins"
+
+
+class _SpyEyeRule(_Rule):
+    def match(self, data, externals=None, fast=False, timeout=0):
+        return [_SpyEyeHit()]
+
+    def source_for(self, hit):
+        return "rules/external/yara/malware/MALW_Miscelanea.yar"
+
+
+def test_generic_binary_plugin_rule_skips_javascript(tmp_path):
+    from pathlib import Path
+
+    scanner = FileScanner(_settings(tmp_path, workers=1), [_SpyEyeRule()], None)
+    try:
+        assert scanner._match_yara(Path("admin.js"), b"var cfg='config.dat';", "h") == []
+        assert len(scanner._match_yara(Path("plugin.dll"), b"MZ" + b"\0" * 64, "h")) == 1
+    finally:
+        scanner.close()
+
+
+class _OleTemplateHit(_Hit):
+    rule = "DITEKSHEN_INDICATOR_OLE_Remotetemplate"
+
+
+class _OleTemplateRule(_Rule):
+    def match(self, data, externals=None, fast=False, timeout=0):
+        if (
+            b"relationships/oleObject" in data
+            and b"TargetMode=\"External" in data
+        ):
+            return [_OleTemplateHit()]
+        return []
+
+    def source_for(self, hit):
+        return "rules/extra/yara/yara-forge/core/yara-rules-core.yar"
+
+
+def test_zip_ooxml_members_are_scanned_by_yara(tmp_path):
+    import zipfile
+
+    archive = tmp_path / "presentation.pptx"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+        handle.writestr(
+            "ppt/charts/_rels/chart1.xml.rels",
+            '<Relationships><Relationship Type="http://schemas.openxmlformats.org/'
+            'officeDocument/2006/relationships/oleObject" '
+            'Target="file:///\\\\srv-share\\dati.xlsx" TargetMode="External"/>'
+            "</Relationships>",
+        )
+    scanner = FileScanner(_settings(tmp_path, workers=1), [_OleTemplateRule()], None)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    assert len(result.matches) == 1
+    match = result.matches[0]
+    assert match.rule_name == "DITEKSHEN_INDICATOR_OLE_Remotetemplate"
+    assert match.meta["archive_member"] == "ppt/charts/_rels/chart1.xml.rels"
+    assert match.meta["file"] == str(archive)
+
+
+def test_zip_members_are_scanned_for_content_iocs(tmp_path):
+    import zipfile
+
+    from vindex.ioc.matcher import IOCMatcher
+    from vindex.ioc.models import IOCEntry, IOCType
+
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+        handle.writestr("config/settings.txt", "callback=http://evil-c2.example/gate")
+    matcher = IOCMatcher(
+        [IOCEntry(type=IOCType.DOMAIN, value="evil-c2.example", source="feed")]
+    )
+    scanner = FileScanner(_settings(tmp_path, workers=1), [], matcher)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    assert len(result.matches) == 1
+    assert result.matches[0].rule_name == "evil-c2.example"
+    assert result.matches[0].meta["archive_member"] == "config/settings.txt"
+    assert result.matches[0].meta["file"] == str(archive)
+
+
+def test_nested_archive_members_are_scanned_with_paths_and_depth_bounded(
+    tmp_path, monkeypatch
+):
+    import io
+    import zipfile
+
+    import vindex.core.file_scanner as fs
+
+    inner_bytes = io.BytesIO()
+    with zipfile.ZipFile(inner_bytes, "w", zipfile.ZIP_DEFLATED) as inner:
+        inner.writestr(
+            "ppt/charts/_rels/chart1.xml.rels",
+            "relationships/oleObject Target=\"file:///x\" TargetMode=\"External",
+        )
+    outer = tmp_path / "nested.pptx"
+    with zipfile.ZipFile(outer, "w", zipfile.ZIP_DEFLATED) as handle:
+        handle.writestr("inner.zip", inner_bytes.getvalue())
+
+    scanner = FileScanner(_settings(tmp_path, workers=1), [_OleTemplateRule()], None)
+    try:
+        result = asyncio.run(scanner.scan())
+        assert len(result.matches) == 1
+        assert (
+            result.matches[0].meta["archive_member"]
+            == "inner.zip!/ppt/charts/_rels/chart1.xml.rels"
+        )
+    finally:
+        scanner.close()
+
+    monkeypatch.setattr(fs, "_ARCHIVE_MAX_DEPTH", 1)
+    scanner = FileScanner(_settings(tmp_path, workers=1), [_OleTemplateRule()], None)
+    try:
+        result = asyncio.run(scanner.scan())
+        assert result.matches == []
+    finally:
+        scanner.close()
+
+
+def test_archive_member_size_is_bounded_and_malformed_zip_is_safe(
+    tmp_path, monkeypatch
+):
+    import zipfile
+
+    import vindex.core.file_scanner as fs
+
+    archive = tmp_path / "large-member.pptx"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
+        handle.writestr(
+            "ppt/charts/_rels/chart1.xml.rels",
+            "relationships/oleObject Target=\"file:///x\" TargetMode=\"External",
+        )
+    monkeypatch.setattr(fs, "_ARCHIVE_MAX_MEMBER_BYTES", 16)
+    broken = tmp_path / "broken.pptx"
+    broken.write_bytes(b"PK\x03\x04not-a-real-zip")
+
+    scanner = FileScanner(_settings(tmp_path, workers=1), [_OleTemplateRule()], None)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    assert result.matches == []
+    assert result.errors == []
+
+
+def test_textual_ioc_in_php_comment_is_suppressed_but_code_string_is_kept(tmp_path):
+    from vindex.ioc.matcher import IOCMatcher
+    from vindex.ioc.models import IOCEntry, IOCType
+
+    matcher = IOCMatcher([IOCEntry(type=IOCType.DOMAIN, value="mine.nu", source="feed")])
+    comment = tmp_path / "comment.php"
+    comment.write_text(
+        "<?php\n// Original code by Mort (http://mort.mine.nu:8080).\n",
+        encoding="utf-8",
+    )
+    code = tmp_path / "config.php"
+    code.write_text(
+        '<?php\n$u = "http://mort.mine.nu:8080";\n', encoding="utf-8"
+    )
+    scanner = FileScanner(_settings(tmp_path, workers=1), [], matcher)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    matched = {str(m.meta.get("file")) for m in result.matches}
+    assert str(comment) not in matched
+    assert str(code) in matched
+
+
+def test_textual_iocs_suppressed_in_svg_and_documentation(tmp_path):
+    from vindex.ioc.matcher import IOCMatcher
+    from vindex.ioc.models import IOCEntry, IOCType
+
+    matcher = IOCMatcher(
+        [
+            IOCEntry(type=IOCType.CIDR, value="1.19.0.0/16", source="feed"),
+            IOCEntry(type=IOCType.DOMAIN, value="docs-c2.example", source="feed"),
+        ]
+    )
+    svg = tmp_path / "flag.svg"
+    svg.write_text(
+        '<svg><path d="M0 0 L 1.19.21.31 -1.18 3.32 Z"/></svg>', encoding="utf-8"
+    )
+    docs = tmp_path / "docs" / "reference.txt"
+    docs.parent.mkdir()
+    docs.write_text("Example: docs-c2.example\n", encoding="utf-8")
+    scanner = FileScanner(_settings(tmp_path, workers=1), [], matcher)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    assert result.matches == []

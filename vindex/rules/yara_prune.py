@@ -50,6 +50,9 @@ _DEFAULTS = (
     # they match random bytes inside compressed PDF streams.
     re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+maldoc_indirect_function_call_3[\s:]"),
     re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+maldoc_getEIP_method_1[\s:]"),
+    # PDF cross-reference heuristic: almost every ordinary PDF matches because
+    # the first xref entry is not literally formatted as "65535 f" on one line.
+    re.compile(r"(?m)^\s*(?:private\s+|global\s+)?rule\s+invalid_xref_numbers[\s:]"),
 )
 
 
