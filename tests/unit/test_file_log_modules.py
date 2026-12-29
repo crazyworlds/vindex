@@ -132,6 +132,106 @@ def test_log_module_runs_sigma_and_iocs(tmp_path):
     assert all(match.table == str(log) for match in results[0].matches)
 
 
+def test_log_module_keeps_ioc_matches_on_failed_requests(tmp_path):
+    log = tmp_path / "access.log"
+    log.write_text(
+        '1.2.3.4 - - [01/Dec/2026:10:00:00 +0000] "GET /missing HTTP/1.1" '
+        '404 12 "-" "EvilScanner/1.0"\n'
+        '9.9.9.9 - - [01/Dec/2026:10:01:00 +0000] "GET /index.php HTTP/1.1" '
+        '404 100 "-" "Mozilla/5.0"\n',
+        encoding="utf-8",
+    )
+    iocs = _ioc_file(
+        tmp_path,
+        [
+            "ipv4,1.2.3.4,test,c2,HIGH,{}",
+            "user_agent,EvilScanner/1.0,test,scanner,HIGH,{}",
+        ],
+    )
+
+    settings = _settings(
+        tmp_path,
+        scan={"modules": ["logs"], "max_workers": 1},
+        files={"paths": []},
+        logs={"paths": [str(log)], "sigma_dirs": [str(PACKS / "web-logs")]},
+        iocs={"dirs": [], "csv_files": [str(iocs)]},
+    )
+    results = asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    rule_ids = {match.rule_id for match in results[0].matches}
+    assert "ioc:ipv4:1.2.3.4" in rule_ids
+    assert "ioc:user_agent:EvilScanner/1.0" in rule_ids
+    assert all(match.row_pk == 1 for match in results[0].matches)
+
+
+def test_log_module_matches_tampered_sqli_request(tmp_path):
+    log = tmp_path / "access.log"
+    log.write_text(
+        '203.0.113.10 - - [22/Feb/2026:16:56:33 +0100] '
+        '"GET /avvisi/?avia-element-paging=2%22%20AND%20AND%2F%2A%2A%2F9790%3D'
+        'CAST%28%28%27~%27%7C%7C%28SELECT%2F%2A%2A%2F%28CASE%2F%2A%2A%2FWHEN'
+        '%2F%2A%2A%2F%289790%3D9790%29%2F%2A%2A%2FTHEN%2F%2A%2A%2F1%2F%2A%2A'
+        '%2FELSE%2F%2A%2A%2F0%2F%2A%2A%2FEND%29%29%7C%7C%27~%27%29%2F%2A%2A'
+        '%2FAS%2F%2A%2A%2FXML%29--%20- HTTP/1.1" 200 512 "-" "Mozilla/5.0"\n'
+        '203.0.113.11 - - [22/Feb/2026:16:56:34 +0100] '
+        '"GET /wp-content/plugins/select2/select2.min.js HTTP/1.1" '
+        '200 512 "-" "Mozilla/5.0"\n'
+        '203.0.113.12 - - [22/Feb/2026:16:56:35 +0100] '
+        '"GET /?id=1%27%20OR%201=1 HTTP/1.1" '
+        '404 512 "-" "Mozilla/5.0"\n'
+        '203.0.113.13 - - [22/Feb/2026:16:56:36 +0100] '
+        '"GET /?id=1%27%20OR%201=1 HTTP/1.1" '
+        '200 120000 "-" "Mozilla/5.0"\n',
+        encoding="utf-8",
+    )
+    settings = _settings(
+        tmp_path,
+        scan={"modules": ["logs"], "max_workers": 1},
+        files={"paths": []},
+        logs={"paths": [str(log)], "sigma_dirs": [str(PACKS / "web-logs")]},
+    )
+    results = asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    matches = results[0].matches
+    assert [match.row_pk for match in matches] == [1, 4]
+    assert {m.rule_name for m in matches} == {"SQL injection attempt in web request"}
+    assert [m.severity for m in matches] == ["HIGH", "CRITICAL"]
+    assert matches[0].meta["remote_addr"] == "203.0.113.10"
+    assert matches[1].meta["remote_addr"] == "203.0.113.13"
+
+
+def test_log_module_matches_sqli_payload_in_user_agent(tmp_path):
+    log = tmp_path / "access.log"
+    log.write_text(
+        '203.0.113.20 - - [18/Feb/2026:00:00:41 +0100] '
+        '"GET / HTTP/1.1" 200 37809 "-" '
+        '"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+        '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        '(SELECT/**/\'~\'+(SELECT/**/(CASE/**/WHEN/**/(5513=5513)/**/THEN/**/'
+        '\'1\'/**/ELSE/**/\'0\'/**/END))+\'~\'/**/FROM/**/DUAL)"\n'
+        '203.0.113.21 - - [18/Feb/2026:00:00:42 +0100] '
+        '"GET / HTTP/1.1" 200 37809 "-" '
+        '"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "\n'
+        '203.0.113.22 - - [18/Feb/2026:00:00:43 +0100] '
+        '"GET / HTTP/1.1" 404 512 "-" '
+        '"Mozilla/5.0 (SELECT/**/CASE/**/WHEN/**/1=1/**/THEN/**/1/**/END)"\n',
+        encoding="utf-8",
+    )
+    settings = _settings(
+        tmp_path,
+        scan={"modules": ["logs"], "max_workers": 1},
+        files={"paths": []},
+        logs={"paths": [str(log)], "sigma_dirs": [str(PACKS / "web-logs")]},
+    )
+    results = asyncio.run(Scanner(settings, use_cache=False).scan())
+
+    matches = results[0].matches
+    assert [match.row_pk for match in matches] == [1]
+    assert matches[0].rule_name == "SQL injection attempt in web request"
+    assert matches[0].severity == "HIGH"
+    assert matches[0].meta["remote_addr"] == "203.0.113.20"
+
+
 def test_log_module_supports_json_lines(tmp_path):
     log = tmp_path / "app.log"
     log.write_text(

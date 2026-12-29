@@ -6,6 +6,8 @@ import asyncio
 import os
 from pathlib import Path
 
+import pytest
+
 from vindex.config import VindexSettings
 from vindex.core.log_scanner import LogScanner, _logsource_applies
 from vindex.core.logparse import parse_line
@@ -37,6 +39,29 @@ def _scan(tmp_path: Path, line: str, rule: dict) -> list:
     scanner = LogScanner(_settings(tmp_path, log_file), engine, [compiled], None)
     return asyncio.run(scanner.scan())[0].matches
 
+
+def test_log_scanner_records_custody_with_digest(tmp_path):
+    import hashlib
+
+    from vindex.core.custody import EvidenceManifest
+
+    log_file = tmp_path / "app.log"
+    line = '1.2.3.4 - - [01/Dec/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 1 "-" "x"'
+    log_file.write_text(line + "\n", encoding="utf-8")
+    custody = EvidenceManifest()
+    engine = SigmaEngine(mode="memory")
+    scanner = LogScanner(
+        _settings(tmp_path, log_file), engine, [], None, custody=custody
+    )
+
+    result = asyncio.run(scanner.scan())[0]
+
+    assert result.rows_scanned == 1
+    assert len(custody.entries) == 1
+    entry = custody.entries[0]
+    assert entry.path == str(log_file)
+    assert entry.status == "scanned"
+    assert entry.sha256 == hashlib.sha256((line + "\n").encode()).hexdigest()
 
 def test_field_rule_is_skipped_when_field_is_absent(tmp_path):
     rule = {
@@ -203,10 +228,16 @@ _WEB_RULE = {
 }
 
 
-def _line(status: int, path: str, client: str = "192.168.1.56") -> str:
+def _line(
+    status: int,
+    path: str,
+    client: str = "192.168.1.56",
+    size: int = 225,
+    method: str = "GET",
+) -> str:
     return (
         f'{client} - - [04/Jun/2026:13:27:10 +0200] '
-        f'"GET {path} HTTP/1.1" {status} 225 "-" "Mozilla/5.0"'
+        f'"{method} {path} HTTP/1.1" {status} {size} "-" "Mozilla/5.0"'
     )
 
 
@@ -240,10 +271,222 @@ def test_http_500_is_never_dropped(tmp_path):
     assert matches[0].meta["status"] == 500
 
 
+_SQLI_HIGH_RULE = {
+    "title": "SQL Injection Strings In URI",
+    "level": "high",
+    "logsource": {"product": "web", "service": "access-log"},
+    "detection": {"keywords": ["' OR "], "condition": "keywords"},
+}
+
+
+def test_sqli_404_is_dropped_even_when_http_filter_disabled(tmp_path):
+    lines = [_line(404, "/?id=1'%20OR%201=1") for _ in range(5)]
+    matches = _scan_lines(tmp_path, lines, _SQLI_HIGH_RULE, http_filter=False)
+    assert matches == []
+
+
+@pytest.mark.parametrize("status", [200, 204, 500, 503])
+def test_sqli_successful_request_is_high(tmp_path, status):
+    lines = [_line(status, "/?id=1'%20OR%201=1", size=512)]
+    matches = _scan_lines(tmp_path, lines, _SQLI_HIGH_RULE, http_filter=False)
+    assert len(matches) == 1
+    assert matches[0].severity == "HIGH"
+
+
+def test_sqli_successful_get_with_large_body_is_critical(tmp_path):
+    lines = [_line(200, "/?id=1'%20OR%201=1", size=120_000)]
+    matches = _scan_lines(tmp_path, lines, _SQLI_HIGH_RULE, http_filter=False)
+    assert len(matches) == 1
+    assert matches[0].severity == "CRITICAL"
+    assert matches[0].meta["severity_original"] == "HIGH"
+
+
+def test_sqli_successful_get_with_normal_page_body_remains_high(tmp_path):
+    # Real WordPress pages are ~20-40 KB; this is not a data-exfiltration size.
+    lines = [_line(200, "/?id=1'%20OR%201=1", size=37_809)]
+    matches = _scan_lines(tmp_path, lines, _SQLI_HIGH_RULE, http_filter=False)
+    assert len(matches) == 1
+    assert matches[0].severity == "HIGH"
+    assert "severity_original" not in matches[0].meta
+
+
+def test_sqli_critical_threshold_is_configurable(tmp_path):
+    lines = [_line(200, "/?id=1'%20OR%201=1", size=2_000)]
+    matches = _scan_lines(
+        tmp_path,
+        lines,
+        _SQLI_HIGH_RULE,
+        http_filter=False,
+        sql_injection_critical_bytes=1_000,
+    )
+    assert len(matches) == 1
+    assert matches[0].severity == "CRITICAL"
+
+
+def test_sqli_non_get_large_body_remains_high(tmp_path):
+    lines = [_line(200, "/?id=1'%20OR%201=1", size=20_000, method="POST")]
+    matches = _scan_lines(tmp_path, lines, _SQLI_HIGH_RULE, http_filter=False)
+    assert len(matches) == 1
+    assert matches[0].severity == "HIGH"
+
+
+def test_sqli_failed_request_is_capped_at_medium(tmp_path):
+    lines = [_line(403, "/?id=1'%20OR%201=1", size=20_000)]
+    matches = _scan_lines(tmp_path, lines, _SQLI_HIGH_RULE, http_filter=False)
+    assert len(matches) == 1
+    assert matches[0].severity == "MEDIUM"
+    assert matches[0].meta["severity_original"] == "HIGH"
+
+
 def test_http_200_is_kept(tmp_path):
     lines = [_line(200, "/SetupWizard.aspx/aaa")]
     matches = _scan_lines(tmp_path, lines, _WEB_RULE)
     assert len(matches) == 1
+
+
+_HIGH_WEB_RULE = {
+    "title": "high web probe",
+    "level": "high",
+    "logsource": {"product": "web", "service": "access-log"},
+    "detection": {"keywords": ["SetupWizard.aspx"], "condition": "keywords"},
+}
+
+_CRITICAL_WEB_RULE = {
+    "title": "critical web probe",
+    "level": "critical",
+    "logsource": {"product": "web", "service": "access-log"},
+    "detection": {"keywords": ["SetupWizard.aspx"], "condition": "keywords"},
+}
+
+
+@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [
+        (_HIGH_WEB_RULE, "MEDIUM"),
+        (_CRITICAL_WEB_RULE, "HIGH"),
+    ],
+)
+def test_403_and_404_downgrade_one_severity_level(
+    tmp_path, status, rule, expected
+):
+    lines = [_line(status, "/SetupWizard.aspx/aaa")]
+    matches = _scan_lines(tmp_path, lines, rule, http_filter=False)
+    assert len(matches) == 1
+    assert matches[0].severity == expected
+    assert matches[0].meta["severity_original"] == rule["level"].upper()
+
+
+def test_repeated_404_aggregate_is_downgraded(tmp_path):
+    lines = [_line(404, f"/SetupWizard.aspx/p{i}") for i in range(5)]
+    matches = _scan_lines(tmp_path, lines, _HIGH_WEB_RULE)
+    assert len(matches) == 1
+    assert matches[0].severity == "MEDIUM"
+    assert matches[0].meta["severity_original"] == "HIGH"
+
+
+def test_status_401_is_not_downgraded_by_http_failure_policy(tmp_path):
+    lines = [_line(401, "/SetupWizard.aspx/aaa")]
+    matches = _scan_lines(tmp_path, lines, _HIGH_WEB_RULE, http_filter=False)
+    assert len(matches) == 1
+    assert matches[0].severity == "HIGH"
+
+
+def _scan_lines_with_rules(
+    tmp_path: Path, lines: list[str], rules: list[dict], **log_opts
+) -> list:
+    log_file = tmp_path / "app.log"
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    engine = SigmaEngine(mode="memory")
+    compiled = [engine.compile(rule) for rule in rules]
+    payload = {
+        "scan": {"modules": ["logs"], "max_workers": 1, "use_processes": False},
+        "logs": {"paths": [str(log_file)], "format": "auto", **log_opts},
+        "rules": {"yara_dirs": [], "sigma_dirs": [], "python_dirs": [], "dsl_dirs": []},
+        "iocs": {"dirs": [], "csv_files": [], "misp_files": [], "stix_files": []},
+        "output": {"handlers": [{"type": "jsonl", "path": str(tmp_path / "out.jsonl")}]},
+    }
+    scanner = LogScanner(
+        VindexSettings.model_validate(payload), engine, compiled, None
+    )
+    return asyncio.run(scanner.scan())[0].matches
+
+
+def test_overlapping_sqli_rules_keep_the_internal_finding(tmp_path):
+    internal = {
+        "_source": "/app/rules/internal/web-logs/web_sql_injection.yml",
+        "title": "SQL injection attempt in web request",
+        "level": "high",
+        "logsource": {"product": "web", "service": "access-log"},
+        "detection": {"keywords": ["' OR "], "condition": "keywords"},
+    }
+    external = {
+        "_source": "/app/rules/sigma/web/web_sql_injection_in_access_logs.yml",
+        "title": "SQL Injection Strings In URI",
+        "level": "high",
+        "logsource": {"product": "web", "service": "access-log"},
+        "detection": {"keywords": ["' OR "], "condition": "keywords"},
+    }
+    line = _line(200, "/?id=1'%20OR%201=1", size=512)
+    matches = _scan_lines_with_rules(
+        tmp_path, [line], [external, internal], http_filter=False
+    )
+    assert [match.rule_name for match in matches] == [
+        "SQL injection attempt in web request"
+    ]
+
+
+def test_distinct_external_and_internal_findings_on_same_line_are_kept(tmp_path):
+    internal = {
+        "_source": "/app/rules/internal/web-logs/web_exploit_attempts.yml",
+        "title": "Web exploitation attempt recorded in logs",
+        "level": "high",
+        "logsource": {"product": "web", "service": "access-log"},
+        "detection": {"keywords": ["/.git/config"], "condition": "keywords"},
+    }
+    external = {
+        "_source": "/app/rules/sigma/web/web_source_code_enumeration.yml",
+        "title": "Source Code Enumeration Detection by Keyword",
+        "level": "medium",
+        "logsource": {"product": "web", "service": "access-log"},
+        "detection": {"keywords": ["/.git/config"], "condition": "keywords"},
+    }
+    line = _line(404, "/.git/config")
+    matches = _scan_lines_with_rules(
+        tmp_path, [line], [external, internal], http_filter=False
+    )
+    assert {match.rule_name for match in matches} == {
+        "Web exploitation attempt recorded in logs",
+        "Source Code Enumeration Detection by Keyword",
+    }
+
+
+def test_scanner_and_sqli_findings_on_same_line_are_both_kept(tmp_path):
+    scanner = {
+        "_source": "/app/rules/internal/web-logs/web_scanner_user_agents.yml",
+        "title": "Vulnerability scanner user agent",
+        "level": "low",
+        "logsource": {"product": "web", "service": "access-log"},
+        "detection": {"keywords": ["sqlmap/"], "condition": "keywords"},
+    }
+    sqli = {
+        "_source": "/app/rules/sigma/web/web_sql_injection_in_access_logs.yml",
+        "title": "SQL Injection Strings In URI",
+        "level": "high",
+        "logsource": {"product": "web", "service": "access-log"},
+        "detection": {"keywords": ["' OR "], "condition": "keywords"},
+    }
+    line = (
+        "192.168.1.56 - - [04/Jun/2026:13:27:10 +0200] "
+        "\"GET /?id=1'%20OR%201=1 HTTP/1.1\" 200 512 \"-\" \"sqlmap/1.7.2\""
+    )
+    matches = _scan_lines_with_rules(
+        tmp_path, [line], [scanner, sqli], http_filter=False
+    )
+    assert {match.rule_name for match in matches} == {
+        "Vulnerability scanner user agent",
+        "SQL Injection Strings In URI",
+    }
 
 
 def test_http_403_many_aggregate_into_one_finding(tmp_path):

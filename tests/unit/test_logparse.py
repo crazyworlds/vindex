@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from vindex.core.logparse import detect_format, parse_line
+import pytest
+
+from vindex.core.logparse import _normalize_sql_text, detect_format, parse_line
 
 
 def test_apache_combined_fields_and_aliases():
@@ -22,6 +24,70 @@ def test_apache_combined_fields_and_aliases():
     assert fields["status"] == 200
     assert fields["sc-status"] == 200
     assert fields["user_agent"].startswith("sqlmap")
+
+
+def test_apache_path_decoded_normalises_url_encoding():
+    line = (
+        '1.2.3.4 - - [10/Oct/2000:13:55:36 -0700] '
+        '"GET /search?q=select%2F%2A%2A%2Fcase%20when HTTP/1.0" '
+        '200 10 "-" "Mozilla/5.0"'
+    )
+    fields, _fmt = parse_line(line)
+
+    assert fields["path"] == "/search?q=select%2F%2A%2A%2Fcase%20when"
+    assert fields["path_decoded"] == "/search?q=select/**/case when"
+    assert fields["path_sql"] == "/search?q=select case when"
+
+
+def test_apache_user_agent_sql_normalisation():
+    line = (
+        '1.2.3.4 - - [10/Oct/2000:13:55:36 -0700] '
+        '"GET / HTTP/1.0" 200 10 "-" '
+        '"Mozilla/5.0 (SELECT%2F%2A%2A%2FCASE%20WHEN%201=1 THEN 1 END)"'
+    )
+    fields, _fmt = parse_line(line)
+
+    assert fields["user_agent"].startswith("Mozilla/5.0")
+    assert fields["user_agent_sql"] == (
+        "mozilla/5.0 (select case when 1=1 then 1 end)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [
+        (
+            "/?id=1%2527%2520OR%25201%253D1",
+            "/?id=1' or 1=1",
+        ),
+        (
+            "/?id=1%20/*!50000UNION*/%20/*!50000SELECT*/%20x%20FROM%20y",
+            "/?id=1 union select x from y",
+        ),
+        (
+            "/?id=1%20UN/**/ION%20SEL/**/ECT%20username/**/FROM%20users",
+            "/?id=1 union select username from users",
+        ),
+        (
+            "/?id=1%20%u0055NION%20%u0053ELECT%20x",
+            "/?id=1 union select x",
+        ),
+        (
+            "/?id=1%20AND%20%S%L%E%E%P%28%35%29",
+            "/?id=1 and sleep(5)",
+        ),
+        (
+            "/?id=1%EF%BC%87%20OR%20&#x31;=1",
+            "/?id=1' or 1=1",
+        ),
+        (
+            "/?id=1%27%01OR%01%271%27=%271",
+            "/?id=1' or '1'='1",
+        ),
+    ],
+)
+def test_normalize_sql_text_undoes_tamper_encodings(raw, normalized):
+    assert _normalize_sql_text(raw) == normalized
 
 
 def test_json_line_is_flattened_and_aliased():

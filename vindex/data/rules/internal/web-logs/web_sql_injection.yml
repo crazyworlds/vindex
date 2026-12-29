@@ -1,0 +1,92 @@
+title: SQL injection attempt in web request
+id: 8f5e2b41-6d7c-49a3-b1c2-4e9f0a6d3c58
+status: experimental
+description: >
+  Detects SQL injection syntax in web access-log request targets or the
+  User-Agent header. Runs on the normalised ``path_sql`` and
+  ``user_agent_sql`` fields: nested %XX/%uXXXX/HTML/Unicode encoding is
+  undone, comments are expanded or removed (keyword splits such as
+  SEL/**/ECT rejoin to SELECT) and whitespace/control characters are
+  canonicalised, covering common automatic tamper tools (random case and
+  comments, space2comment/hash/blank, versioned comments, percentage,
+  charencode, ...) rather than a fixed literal list. Requests returning HTTP
+  404 are excluded. Successful requests (2xx/5xx) are HIGH; the log scanner
+  policy raises a successful GET whose response body is at least 100 KB to
+  CRITICAL (``logs.sql_injection_critical_bytes``) and caps other failed
+  statuses at MEDIUM.
+references:
+  - https://attack.mitre.org/techniques/T1190/
+  - https://owasp.org/www-community/attacks/SQL_Injection
+author: Vindex
+date: 2026-12-29
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - web
+logsource:
+  product: web
+  service: access-log
+detection:
+  selection_sqli:
+    path_sql|re|i: &sqli_patterns
+      - >-
+        \bunion\b[\s\S]{0,30}?\bselect\b
+      - >-
+        \bunion(?:all|distinct)?select\b
+      - >-
+        \bselect\b[\s\S]{0,160}?\b(?:case|when|then|else|end|cast|convert|concat|concat_ws|group_concat|sleep|benchmark|pg_sleep|information_schema|load_file|extractvalue|updatexml|xp_cmdshell|dual|ascii|char|chr|substring|substr|mid|hex|unhex|md5|sha1|json_extract|json_keys|json_arrayagg|json_objectagg|elt|make_set|export_set|version|database|current_user|session_user|system_user)\b
+      - >-
+        \bselect\b[\s\S]{0,80}?@@\w+
+      - >-
+        \bselect\b[\s\S]{0,120}?\bfrom\b[\s\S]{0,160}?\b(?:where|union|order\s+by|group\s+by|having|limit|into|for\s+xml)\b
+      - >-
+        \bselect\b[\s\S]{0,20}?\*[\s\S]{0,20}?\bfrom\b
+      - >-
+        \b(?:select|union|insert|update|delete|drop|alter|create|truncate|exec|execute|sleep|benchmark|load_file|extractvalue|updatexml|information_schema|xp_cmdshell)(?:union|select|from|where|case|when|then|else|end|cast|convert|concat|group_concat|sleep|benchmark|load_file|extractvalue|updatexml|information_schema|xp_cmdshell)\b
+      - >-
+        (?:['"(;]|\b(?:and|or|not|exists|in|where|union)\b)[\s\S]{0,60}?\bselect\b[\s\S]{0,140}?\bfrom\b
+      - >-
+        \b(?:and|or)\b[\s\S]{0,20}?\(\s*select\b
+      - >-
+        \border[\s#-]+by[\s#-]+(?:\d+|\(\s*select\b)
+      - >-
+        \b(?:and|or)\b[\s#-]*\(*\s*(?:'[^']*'?|"[^"]*"?|\d{1,10}|0x[0-9a-f]+|[a-z_][\w.-]{0,40})\s*(?:=|<>|!=|>=|<=|>|<|\blike\b|\bbetween\b|\bin\s*\(|\bis\s+not\b)\s*(?:'[^']*'?|"[^"]*"?|\d{1,10}|0x[0-9a-f]+|[a-z_][\w.-]{0,40})
+      - >-
+        \b(?:and|or)\b[\s#-]*\(*\s*(?:select\b|sleep[\s#-]*\(|benchmark[\s#-]*\(|pg_sleep[\s#-]*\(|load_file[\s#-]*\(|extractvalue[\s#-]*\(|updatexml[\s#-]*\(|true\b|false\b)
+      - >-
+        \b(?:sleep|benchmark|pg_sleep|extractvalue|updatexml|load_file|randomblob|zeroblob|pg_read_file|pg_ls_dir|lo_import|gtid_subset|xp_cmdshell|dbms_pipe\s*\.\s*receive_message|dbms_lock\s*\.\s*sleep|utl_inaddr\s*\.\s*get_host_address|utl_http\s*\.\s*request)[\s#-]*\(
+      - >-
+        \bfloor[\s#-]*\([\s#-]*rand[\s#-]*\(
+      - >-
+        \bexp[\s#-]*\([\s#-]*~
+      - >-
+        \bcast[\s#-]*\([\s\S]{0,80}?\bas\b[\s\S]{0,20}?\b(?:char|varchar|nchar|nvarchar|int|integer|bigint|smallint|numeric|decimal|date|datetime|time|text|xml|signed|unsigned|binary|float|real|double)\b
+      - >-
+        (?:['"(]|\b(?:and|or|select|where|from|when|then|else|like|not|as)\b)[\s\S]{0,60}?\b(?:cast|convert|concat|concat_ws|group_concat|chr|char|substring|substr|mid|ascii|hex|unhex|md5|sha1|json_extract|json_keys|json_arrayagg|json_objectagg|elt|make_set|export_set|reverse|replace|length|upper|lower)[\s#-]*\(
+      - >-
+        \bcase\b[\s\S]{0,60}?\bwhen\b[\s\S]{0,100}?\bthen\b[\s\S]{0,100}?\b(?:else|end)\b
+      - >-
+        \b(?:from|join)[\s#-]+(?:information_schema|pg_catalog|performance_schema|mysql)\b
+      - >-
+        \binformation_schema\s*\.|\b(?:sysobjects|syscolumns|sys\.objects|sys\.columns|mysql\.user|pg_class|pg_user)\b
+      - >-
+        \b(?:into[\s#-]+(?:out|dump)file|for[\s#-]+xml[\s#-]+path|procedure[\s#-]+analyse|procedures?[\s#-]+analysis|waitfor[\s#-]+delay|load[\s#-]+data[\s#-]+local|openrowset|opendatasource|sp_executesql)\b
+      - >-
+        \bdbms_\w+\b|\bctxsys\s*\.|\bordsys\s*\.|\butl_\w+\s*\.|\bxp_\w+\b
+      - >-
+        ;[\s#-]*(?:select|insert|update|delete|drop|alter|create|truncate|exec|execute|declare|waitfor)\b
+      - >-
+        @@\w+
+      - >-
+        ['"]\s*(?:--|#|/\*)
+      - >-
+        \b(?:and|or)\b[\s#-]*!?[\s#-]*(?:\d{1,10}|['"]?[a-z0-9_]+['"]?)[\s#-]*(?:--|#|/\*)
+  selection_user_agent_sqli:
+    user_agent_sql|re|i: *sqli_patterns
+  filter_main_status:
+    sc-status: 404
+  condition: (selection_sqli or selection_user_agent_sqli) and not filter_main_status
+falsepositives:
+  - Legitimate security scanners authorised by the site owner
+  - Application search parameters that intentionally contain SQL-like text
+level: high

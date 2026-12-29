@@ -191,6 +191,12 @@ class LogsConfig(BaseModel):
     # that produce an aggregated recon/fuzzing finding. Below this threshold the
     # matches are discarded.
     http_repeat_threshold: int = 5
+    # SQL-injection severity policy for web logs (internal and downloaded
+    # rules): HTTP 404 probes are discarded; successful requests (2xx/5xx) are
+    # HIGH; a successful GET whose response body is at least this many bytes is
+    # CRITICAL; other failed statuses are capped at MEDIUM. Ordinary HTML
+    # pages are ~20-40 KB, so the default only escalates large transfers.
+    sql_injection_critical_bytes: int = 100_000
     # Firewall IOC handling:
     # - outbound traffic toward an IOC destination keeps its original severity
     #   (potential C2/lateral-movement behaviour, never downgraded);

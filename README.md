@@ -494,7 +494,7 @@ content, stored web shells, credentials and attack artifacts.
 | `rules/internal/drupal` | injected body content and PHP input filter enabled |
 | `rules/internal/magento`, `rules/internal/prestashop`, `rules/internal/moodle` | store URL and configuration hijack, script injection |
 | `rules/internal/phpmyadmin` | `pma__history` SQL writing files or enabling server-side execution |
-| `rules/internal/web-logs` | Log4Shell, traversal, SQLi, webshell probes and scanner user agents in log tables |
+| `rules/internal/web-logs` | Log4Shell, traversal, SQLi in request targets or User-Agent (high; critical on successful GET >=100 KB; 404 excluded), webshell probes and scanner user agents in log tables |
 
 ```yaml
 scan:

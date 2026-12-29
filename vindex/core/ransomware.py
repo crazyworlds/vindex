@@ -225,6 +225,12 @@ _BENIGN_TAILS = frozenset(
     ".backup .disabled .dist .sample .example .1 .2 .3".split()
 )
 
+
+def _is_numeric_tail(tail: str) -> bool:
+    """Pure numeric tails (``.1``, ``.4``, ``.14``) are log/file rotations."""
+    return bool(re.fullmatch(r"\.\d+", tail))
+
+
 # Common final extensions: a file with an unknown extension appended after one
 # of these (``report.pdf.hyflock``) is a classic ransomware rename.
 _KNOWN_EXTENSIONS = frozenset(
@@ -257,7 +263,7 @@ def _sibling_tail(name: str, siblings: frozenset[str]) -> str | None:
     """
 
     tail = Path(name).suffix.lower()
-    if not tail or tail in _BENIGN_TAILS:
+    if not tail or tail in _BENIGN_TAILS or _is_numeric_tail(tail):
         return None
     stem = name[: -len(tail)]
     if "." not in stem or stem not in siblings:
@@ -274,7 +280,12 @@ def _appended_tail(name: str) -> str | None:
     """
 
     tail = Path(name).suffix.lower()
-    if not tail or tail in _BENIGN_TAILS or tail in _KNOWN_EXTENSIONS:
+    if (
+        not tail
+        or tail in _BENIGN_TAILS
+        or tail in _KNOWN_EXTENSIONS
+        or _is_numeric_tail(tail)
+    ):
         return None
     previous = Path(name[: -len(tail)]).suffix.lower()
     if not previous:
@@ -291,7 +302,12 @@ def _appended_tail(name: str) -> str | None:
 def _custom_tail(name: str) -> str | None:
     """Final extension when it is not a known/benign file type (``a.hyflock``)."""
     tail = Path(name).suffix.lower()
-    if not tail or tail in _BENIGN_TAILS or tail in _KNOWN_EXTENSIONS:
+    if (
+        not tail
+        or tail in _BENIGN_TAILS
+        or tail in _KNOWN_EXTENSIONS
+        or _is_numeric_tail(tail)
+    ):
         return None
     return tail
 
@@ -306,6 +322,8 @@ def _is_note_candidate(path: Path) -> bool:
     suffix = path.suffix.lower()
     if suffix in _TEXT_SUFFIXES:
         return True
+    if _is_numeric_tail(suffix):
+        return False
     return suffix not in _KNOWN_EXTENSIONS and suffix not in _BENIGN_TAILS
 
 

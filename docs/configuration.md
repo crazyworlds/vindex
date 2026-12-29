@@ -73,6 +73,7 @@ logs:
   http_filter: true         # drop/aggregate unsucceeded web requests (4xx)
   http_failed_statuses: [400, 401, 403, 404, 405, 501]   # 5xx never dropped
   http_repeat_threshold: 5
+  sql_injection_critical_bytes: 100000  # successful GET SQLi >= bytes -> CRITICAL
   firewall_filter: true
   firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
   firewall_blocked_actions: [blocked, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
@@ -362,6 +363,7 @@ logs:
   http_filter: true           # drop/aggregate unsucceeded web requests (see below)
   http_failed_statuses: [400, 401, 403, 404, 405, 501]  # 5xx is never dropped
   http_repeat_threshold: 5    # min repeated failed requests to emit an aggregate
+  sql_injection_critical_bytes: 100000  # successful GET SQLi body >= bytes -> CRITICAL
   firewall_filter: true       # direction-aware IOC firewall handling (outbound vs inbound)
   firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
   firewall_blocked_actions: [blocked, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
@@ -489,6 +491,25 @@ finding once `http_repeat_threshold` is reached. `5xx` is never dropped (a
 server error often means the exploit worked); statuses not in
 `http_failed_statuses` are kept unchanged. Set `http_filter: false` or
 `http_failed_statuses: []` to disable.
+
+For SQL-injection log matches (internal and downloaded rules), HTTP 404
+requests are discarded; successful requests (2xx/5xx) are rated `HIGH`; a
+successful `GET` whose `body_bytes_sent` is at least
+`sql_injection_critical_bytes` (default 100000) is raised to `CRITICAL`; other
+failed statuses are capped at `MEDIUM`. The bundled SQL-injection rule checks
+both the decoded request target and the `User-Agent` header, so payloads
+injected into either field are matched.
+
+Independently of the rule, any remaining web-log finding whose HTTP request
+ended with `403` or `404` is downgraded by one severity level (`CRITICAL` ->
+`HIGH` -> `MEDIUM` -> `LOW` -> `INFO`).
+
+When a downloaded Sigma rule detects the same category on the same log event
+as a bundled internal rule (for example SQLi), the duplicate downloaded finding
+is discarded. Distinct findings on the same line (for example a scanner
+User-Agent and an SQLi payload) are all kept. Aggregation groups rotated files
+that share the same base name (`access.log`, `access.log.1`,
+`access.log-20261216-00`).
 
 `logs.firewall_filter` applies direction-aware IOC handling to firewall rows:
 outbound traffic to an IOC keeps its severity (potential C2/lateral movement),

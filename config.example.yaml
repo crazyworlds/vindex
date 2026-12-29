@@ -90,6 +90,9 @@ logs:
   # into one aggregated recon/fuzzing finding. 5xx is never dropped.
   http_failed_statuses: [400, 401, 403, 404, 405, 501]
   http_repeat_threshold: 5     # min repeated failed requests to emit an aggregate
+  # SQLi severity policy: successful requests are HIGH; a successful GET whose
+  # response body is at least this many bytes is escalated to CRITICAL.
+  sql_injection_critical_bytes: 100000
 
 evtx:
   # Windows Event Log (.evtx) scanning: records are flattened to Sigma fields

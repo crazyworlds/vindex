@@ -54,6 +54,7 @@ _CONTEXT_KEYS = (
     "method",
     "path",
     "status",
+    "body_bytes_sent",
     "user_agent",
     "vhost",
     "src_ip",
@@ -564,6 +565,15 @@ def _file_size(path: Path) -> int:
         return 0
 
 
+def _int_value(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 class LogScanner:
     """Scans log files line by line with Sigma rules and IOC indicators."""
 
@@ -654,9 +664,6 @@ class LogScanner:
                 on_error=lambda exc: enum_errors.append(str(exc)),
             )
         )
-        if self.custody is not None:
-            for path in paths:
-                self.custody.add_file(path, module="logs")
         started = time.monotonic()
         done = 0
         progress_lines = 0
@@ -775,8 +782,30 @@ class LogScanner:
             matches.extend(found)
             lines += count
 
+        matches = self._apply_sql_injection_policy(matches)
+        matches = self._apply_log_event_deduplication(matches)
         matches = self._apply_http_filter(matches)
+        matches = self._apply_http_failure_downgrade(matches)
         matches = self._apply_firewall_filter(matches)
+
+        if self.custody is not None:
+            if paths:
+                if self._cache.enabled:
+                    hashes = [path_hashes.get(path) for path in paths]
+                else:
+                    hashes = list(
+                        await asyncio.gather(
+                            *(asyncio.to_thread(hash_file, path) for path in paths)
+                        )
+                    )
+                for path, sha256 in zip(paths, hashes, strict=True):
+                    self.custody.add_file(
+                        path,
+                        module="logs",
+                        status="scanned" if sha256 is not None else "unreadable",
+                        digest=sha256,
+                        hash_it=False,
+                    )
 
         return [
             ScanResult(
@@ -1312,6 +1341,131 @@ class LogScanner:
             matches.append(match)
         return matches
 
+    def _apply_sql_injection_policy(self, matches: list[RuleMatch]) -> list[RuleMatch]:
+        """Apply the SQL-injection severity policy to log matches.
+
+        This covers both bundled internal rules and downloaded SigmaHQ rules
+        (whose YAML can change independently):
+
+        * HTTP 404 probes are discarded;
+        * successful requests (2xx/5xx) are HIGH;
+        * a successful GET whose transferred response body is at least
+          ``sql_injection_critical_bytes`` is CRITICAL;
+        * 403 responses are downgraded one level by the generic HTTP failure
+          policy;
+        * other failed statuses are capped at MEDIUM.
+        """
+
+        threshold = max(0, int(self.config.sql_injection_critical_bytes))
+        kept: list[RuleMatch] = []
+        for match in matches:
+            meta = match.meta or {}
+            if meta.get("module") != "logs":
+                kept.append(match)
+                continue
+            if match.rule_type == "IOC":
+                kept.append(match)
+                continue
+            descriptor = f"{match.rule_name} {match.rule_id}".lower()
+            if not (
+                "sqli" in descriptor
+                or ("sql" in descriptor and "injection" in descriptor)
+            ):
+                kept.append(match)
+                continue
+            status = _int_value(meta.get("status"))
+            if status == 404:
+                continue
+            original = match.severity
+            severity = str(original).upper()
+            if status is not None and not (
+                200 <= status < 300 or 500 <= status < 600
+            ):
+                # 403 is handled by _apply_http_failure_downgrade so a
+                # CRITICAL/HIGH match is reduced by exactly one level, not
+                # capped twice. Other failed statuses keep the SQLi policy.
+                if status != 403 and severity in ("CRITICAL", "HIGH"):
+                    match.severity = "MEDIUM"
+            elif status is not None:
+                method = str(meta.get("method") or meta.get("cs-method") or "").upper()
+                transferred = None
+                for key in ("body_bytes_sent", "bytes", "sc-bytes", "size"):
+                    transferred = _int_value(meta.get(key))
+                    if transferred is not None:
+                        break
+                if method == "GET" and transferred is not None and transferred >= threshold:
+                    match.severity = "CRITICAL"
+                else:
+                    match.severity = "HIGH"
+            if match.severity != original:
+                meta["severity_original"] = original
+            kept.append(match)
+        return kept
+
+    @staticmethod
+    def _rule_family(match: RuleMatch) -> str | None:
+        """Return a category key only for findings that express the same thing.
+
+        Different rules may legitimately match the same log line for different
+        reasons (for example a scanner User-Agent and a SQLi payload): those
+        findings must not be collapsed into one.
+        """
+
+        descriptor = f"{match.rule_name} {match.rule_id}".lower()
+        if "sqli" in descriptor or (
+            "sql" in descriptor and "injection" in descriptor
+        ):
+            return "sql_injection"
+        title = " ".join(str(match.rule_name or "").lower().split())
+        return f"title:{title}" if title else None
+
+    def _apply_log_event_deduplication(self, matches: list[RuleMatch]) -> list[RuleMatch]:
+        """Drop downloaded findings that duplicate the same bundled detection.
+
+        Deduplication is scoped to the same detection category on the same log
+        event (for example the bundled SQLi rule and the downloaded SQLi rule).
+        Distinct findings on the same line, such as a scanner User-Agent and an
+        SQLi payload, are all preserved.
+        """
+
+        internal_events: set[tuple[str, int, str]] = set()
+        for match in matches:
+            meta = match.meta or {}
+            if meta.get("module") != "logs" or match.rule_type == "IOC":
+                continue
+            source = str(meta.get("source") or "").replace("\\", "/")
+            if "/internal/" not in source:
+                continue
+            family = self._rule_family(match)
+            if family is None:
+                continue
+            file_value = meta.get("file")
+            line_no = _int_value(meta.get("line"))
+            if file_value and line_no is not None:
+                internal_events.add((str(file_value), line_no, family))
+        if not internal_events:
+            return matches
+        kept: list[RuleMatch] = []
+        for match in matches:
+            meta = match.meta or {}
+            if meta.get("module") != "logs" or match.rule_type == "IOC":
+                kept.append(match)
+                continue
+            source = str(meta.get("source") or "").replace("\\", "/")
+            file_value = meta.get("file")
+            line_no = _int_value(meta.get("line"))
+            family = self._rule_family(match)
+            if (
+                "/internal/" not in source
+                and file_value
+                and line_no is not None
+                and family is not None
+                and (str(file_value), line_no, family) in internal_events
+            ):
+                continue
+            kept.append(match)
+        return kept
+
     def _apply_http_filter(self, matches: list[RuleMatch]) -> list[RuleMatch]:
         """Reduce noise from failed web requests.
 
@@ -1341,6 +1495,12 @@ class LogScanner:
             if meta.get("module") != "logs":
                 kept.append(match)
                 continue
+            # IOC hits on a failed request are still evidence (e.g. a known
+            # malicious client or user-agent probing a 404): never treat them
+            # as HTTP noise.
+            if match.rule_type == "IOC":
+                kept.append(match)
+                continue
             status = meta.get("status")
             if status is None:
                 kept.append(match)
@@ -1361,6 +1521,29 @@ class LogScanner:
                 continue  # too few failed requests: discard as noise
             kept.append(self._aggregate_failed(items))
 
+        return kept
+
+    def _apply_http_failure_downgrade(self, matches: list[RuleMatch]) -> list[RuleMatch]:
+        """Downgrade web-log findings whose request ended in HTTP 403/404.
+
+        A denied or missing resource is weaker evidence than a successful
+        request, so the alert is reduced by one severity level (CRITICAL ->
+        HIGH -> MEDIUM -> LOW -> INFO).  This runs after the HTTP noise filter
+        so both individual matches and repeated-probe aggregates are scaled.
+        """
+
+        kept: list[RuleMatch] = []
+        for match in matches:
+            meta = match.meta or {}
+            if meta.get("module") != "logs":
+                kept.append(match)
+                continue
+            status = _int_value(meta.get("status"))
+            if status is None:
+                status = _int_value(meta.get("http_status"))
+            if status in (403, 404):
+                self._downgrade_match(match, meta)
+            kept.append(match)
         return kept
 
     def _apply_firewall_filter(self, matches: list[RuleMatch]) -> list[RuleMatch]:

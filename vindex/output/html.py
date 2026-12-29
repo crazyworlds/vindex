@@ -1633,8 +1633,11 @@ _ENTITY_USER_KEYS = frozenset(
         "modifiedby",
     }
 )
+# A dotted quad immediately preceded by ``product/`` is a software version
+# (Chrome/119.0.0.0, Edg/121.0.0.0), not a network address. URL hosts
+# (``http://119.0.0.0``) are preceded by ``//`` and still match.
 _ENTITY_IPV4_RE = re.compile(
-    r"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}"
+    r"(?<![\w.])(?<![\w-]/)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}"
     r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])"
 )
 _ENTITY_IPV6_RE = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{1,4}(?![\w:])")

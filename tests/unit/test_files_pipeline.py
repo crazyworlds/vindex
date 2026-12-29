@@ -150,6 +150,43 @@ def test_subdirectories_are_enumerated(tmp_path):
         scanner.close()
 
 
+def test_file_scanner_defers_custody_hashing_to_scan_pipeline(tmp_path, monkeypatch):
+    """Auto/custody registration must not pre-hash every input before scanning.
+
+    The scan pipeline computes the SHA-256 from bytes it already reads; files
+    skipped by max_file_size are recorded as skipped without being hashed.
+    """
+    import hashlib
+    from pathlib import Path
+
+    from vindex.core import custody as custody_mod
+    from vindex.core.custody import EvidenceManifest
+
+    small = tmp_path / "small.txt"
+    small.write_text("hello", encoding="utf-8")
+    large = tmp_path / "large.tar.gz"
+    large.write_bytes(b"x" * 100)
+
+    manifest = EvidenceManifest()
+    settings = _settings(tmp_path, workers=2, max_file_size=50)
+
+    def _fail_hash(path):
+        raise AssertionError(f"pre-scan hash_file called for {path}")
+
+    monkeypatch.setattr(custody_mod, "hash_file", _fail_hash)
+    scanner = FileScanner(settings, [], None, custody=manifest)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+
+    assert result.rows_scanned == 2
+    entries = {Path(entry.path).name: entry for entry in manifest.entries}
+    assert entries["small.txt"].status == "scanned"
+    assert entries["small.txt"].sha256 == hashlib.sha256(b"hello").hexdigest()
+    assert entries["large.tar.gz"].status == "skipped"
+    assert entries["large.tar.gz"].sha256 is None
+
 def test_missing_paths_raises(tmp_path):
     settings = VindexSettings.model_validate(
         {"scan": {"modules": ["files"]}, "files": {"paths": []}, "iocs": {"dirs": []}}
@@ -384,8 +421,14 @@ def test_is_log_file_recognizes_log_files():
     assert _is_log_file(Path("/var/log/nginx/error.log"))
     assert _is_log_file(Path("/var/log/app.log"))
     assert _is_log_file(Path("/var/log/syslog"))
+    assert _is_log_file(Path("/evidence/apache2_log/access.log-20261216-00"))
+    assert _is_log_file(Path("/evidence/apache2_log/error.log-20261216-00"))
+    assert _is_log_file(Path("/evidence/apache2_log/access.log.4"))
+    assert _is_log_file(Path("/evidence/apache2_log/other_vhosts_access.log.5"))
+    assert _is_log_file(Path("/evidence/apache2_log/error.log.3_old"))
     assert not _is_log_file(Path("/var/www/html/index.php"))
     assert not _is_log_file(Path("/var/www/html/app/config.php"))
+    assert not _is_log_file(Path("/var/www/html/error.log.php"))
     assert not _is_log_file(Path("/tmp/data.bin"))
 
 
@@ -451,6 +494,15 @@ def test_yara_gated_families_are_skipped_on_log_files(tmp_path):
         gated2 = scanner._match_yara(Path("/var/log/app.log"), data, "h")
         assert all(m.rule_name != "GenericCapability" for m in gated2)
         assert any(m.rule_name == "WebShellDetector" for m in gated2)
+        # Rotated daily logs inside an evidence directory not named ``log``.
+        for log_path in (
+            Path("/evidence/apache2_log/access.log-20261216-00"),
+            Path("/evidence/apache2_log/error.log.4"),
+            Path("/evidence/apache2_log/error.log.3_old"),
+        ):
+            gated3 = scanner._match_yara(log_path, data, "h")
+            assert all(m.rule_name != "GenericCapability" for m in gated3)
+            assert any(m.rule_name == "WebShellDetector" for m in gated3)
         # But a non-log text file is scanned by both rules.
         both = scanner._match_yara(Path("readme.txt"), data, "h")
         assert {m.rule_name for m in both} == {"GenericCapability", "WebShellDetector"}

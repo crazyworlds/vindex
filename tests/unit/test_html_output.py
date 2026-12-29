@@ -1129,6 +1129,32 @@ def test_aggregated_log_sample_renders_sample_lines_not_raw_json(tmp_path):
     assert "{&quot;log_format&quot;" not in html
 
 
+def test_entity_extraction_ignores_user_agent_version_as_ip():
+    from vindex.output.html import _row_entity_refs
+
+    row = {
+        "origin": "logs",
+        "meta": {"module": "logs", "remote_addr": "10.0.0.1"},
+        "matched_data": {
+            "line": (
+                '192.168.10.26 - - [22/Feb/2026:16:56:33 +0100] '
+                '"GET /wp-config.php HTTP/1.1" 200 203 "-" '
+                '"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                'Chrome/119.0.0.0 Safari/537.36 Edg/121.0.0.0" '
+                'referer=http://198.51.100.7/'
+            )
+        },
+    }
+
+    refs = _row_entity_refs(row)
+    ips = {value for entity_type, value, _field in refs if entity_type == "ip"}
+
+    assert "10.0.0.1" in ips
+    assert "198.51.100.7" in ips
+    assert "119.0.0.0" not in ips
+    assert "121.0.0.0" not in ips
+
+
 def test_interactive_ui_controls_and_triage_present(tmp_path):
     """The report exposes theme toggle, severity bar, collapsible overview
     sections, sorting/triage filters, CSV export, and print styles."""

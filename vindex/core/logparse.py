@@ -8,10 +8,14 @@ by SigmaHQ web rules (``c-ip``, ``cs-method``, ``cs-uri-stem``, ...).
 from __future__ import annotations
 
 import csv
+import html
 import json
 import re
 import shlex
+import unicodedata
+from functools import lru_cache
 from typing import Any
+from urllib.parse import unquote_plus
 
 _APACHE = re.compile(
     r'^(?P<remote_addr>\S+) (?P<ident>\S+) (?P<remote_user>\S+) '
@@ -2021,6 +2025,131 @@ def _has_text_value(value: Any) -> bool:
     return value is not None and bool(str(value).strip())
 
 
+# SQL words used by the comment-normaliser below to decide whether a
+# ``/*...*/`` between two letter runs separates tokens or splits a keyword
+# (sqlmap's ``randomcomments`` tamper inserts comments inside keywords).
+_SQL_KEYWORDS = frozenset(
+    """
+    all alter analyse analysis and as ascii between benchmark by case cast
+    char chr concat concat_ws convert create current_user database
+    declare delete distinct drop dumpfile dual elt end exec execute exists
+    exp extractvalue false floor for from group group_concat having hex if in
+    information_schema insert into is join json_extract json_keys left like
+    limit load_file make_set md5 mid not null offset on or order outfile
+    pg_catalog pg_class pg_sleep pg_user procedure procedures rand replace
+    select session_user set sha1 sleep substring substr system_user table then
+    true truncate union unhex update updatexml user using values version when
+    where waitfor xp_cmdshell
+    """.split()
+)
+_U_ESCAPE_RE = re.compile(r"%u([0-9a-fA-F]{4})")
+_PERCENT_LETTER_RE = re.compile(r"%([A-Za-z])")
+_VERSIONED_COMMENT_RE = re.compile(r"/\*!\d*\s*(.*?)\*/", re.DOTALL)
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_WHITESPACE_RE = re.compile(r"\s+")
+_QUOTE_TRANSLATION = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201a": "'",
+        "\u201b": "'",
+        "\u2032": "'",
+        "\u02bc": "'",
+        "\uff07": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u201f": '"',
+        "\u2033": '"',
+        "\uff02": '"',
+    }
+)
+
+
+def _strip_sql_comments(text: str) -> str:
+    """Remove ``/*...*/`` comments without corrupting split SQL keywords.
+
+    ``SEL/**/ECT`` becomes ``SELECT`` while ``SELECT/**/username`` keeps a
+    space.  This handles ``randomcomments``/``space2comment`` tamper output
+    while still leaving the surrounding token boundaries intact.
+    """
+
+    chunks: list[str] = []
+    last_word = ""
+    pos = 0
+
+    def feed(segment: str) -> None:
+        nonlocal last_word
+        if not segment:
+            return
+        chunks.append(segment)
+        trailing = re.search(r"[a-z0-9_]*$", segment)
+        tail = trailing.group(0) if trailing else ""
+        if tail and len(tail) == len(segment):
+            last_word += tail
+        else:
+            last_word = tail
+
+    for match in _BLOCK_COMMENT_RE.finditer(text):
+        feed(text[pos : match.start()])
+        pos = match.end()
+        right_match = re.match(r"[a-z0-9_]+", text[pos:])
+        right_word = right_match.group(0) if right_match else ""
+        join = False
+        if last_word and right_word:
+            combined = last_word + right_word
+            if (
+                last_word not in _SQL_KEYWORDS
+                and right_word not in _SQL_KEYWORDS
+                and (
+                    combined in _SQL_KEYWORDS
+                    or any(keyword.startswith(combined) for keyword in _SQL_KEYWORDS)
+                )
+            ):
+                join = True
+        if not join:
+            chunks.append(" ")
+            last_word = ""
+    feed(text[pos:])
+    return "".join(chunks)
+
+
+@lru_cache(maxsize=8192)
+def _normalize_sql_text(raw: str) -> str:
+    """Canonicalise a request target for SQL-injection detection.
+
+    Undoes nested URL / ``%uXXXX`` / HTML / Unicode-quote encoding, lowercases,
+    expands MySQL versioned comments, removes block comments and collapses
+    whitespace/control characters.  This neutralises common automatic tamper
+    transforms (random case, comments, whitespace substitutions, encoding
+    layers) before the Sigma regexes run.
+    """
+
+    text = raw
+    for _ in range(3):
+        before = text
+        text = _U_ESCAPE_RE.sub(
+            lambda match: chr(int(match.group(1), 16)), text
+        )
+        text = unquote_plus(text)
+        text = html.unescape(text)
+        text = unicodedata.normalize("NFKC", text)
+        if text == before:
+            break
+    text = text.translate(_QUOTE_TRANSLATION)
+    # sqlmap's ``percentage`` tamper prefixes characters with '%' (e.g.
+    # ``%S%E%L%E%C%T``); valid %XX escapes have already been decoded above.
+    text = _PERCENT_LETTER_RE.sub(r"\1", text)
+    text = text.lower()
+    text = _VERSIONED_COMMENT_RE.sub(
+        lambda match: " " + match.group(1).strip() + " ", text
+    )
+    text = _strip_sql_comments(text)
+    text = _CONTROL_RE.sub(" ", text)
+    return _WHITESPACE_RE.sub(" ", text).strip()
+
+
 def _add_aliases(fields: dict[str, Any]) -> None:
     for canonical, aliases in _ALIASES.items():
         value = fields.get(canonical)
@@ -2036,6 +2165,18 @@ def _add_aliases(fields: dict[str, Any]) -> None:
         fields.setdefault(canonical, value)
         for alias in aliases:
             fields.setdefault(alias, value)
+    # URL-decoded request target for rules that need to normalise %XX
+    # encoding and '+' separators, plus a broader SQL-oriented canonical form
+    # (encoding layers, comments, whitespace, case) for injection rules.
+    path = fields.get("path")
+    if _has_text_value(path):
+        fields.setdefault("path_decoded", unquote_plus(str(path)))
+        fields.setdefault("path_sql", _normalize_sql_text(str(path)))
+    # Same canonicalisation for the User-Agent header: tools can append or
+    # inject SQL payloads there instead of (or in addition to) the URI.
+    user_agent = fields.get("user_agent")
+    if _has_text_value(user_agent):
+        fields.setdefault("user_agent_sql", _normalize_sql_text(str(user_agent)))
 
 
 # -- CSV log rows ------------------------------------------------------------

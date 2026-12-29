@@ -32,7 +32,9 @@ required. Rules use only the Sigma subset supported by Vindex (see
 | prestashop | `prestashop_config_hijack.yml` | Sigma | high | Script injection in `PS_SHOP_DOMAIN*` and configuration values |
 | moodle | `moodle_siteurl_hijack.yml` | Sigma | high | `siteurl`/`wwwroot` pointing outside http(s) |
 | phpmyadmin | `phpmyadmin_dangerous_sql.yml` | Sigma | high | `pma__history` SQL using `INTO OUTFILE`, `LOAD_FILE`, `general_log`, `sys_exec` |
-| web-logs | `web_exploit_attempts.yml` | Sigma | high | Log4Shell, traversal, SQLi, webshell and `.env`/`.git` probes in log tables |
+| web-logs | `web_exploit_attempts.yml` | Sigma | high | Log4Shell, traversal, webshell and `.env`/`.git` probes in log tables; sensitive-file probes returning HTTP 200 are routed to verify-content |
+| web-logs | `web_sensitive_probe_verify_content.yml` | Sigma | medium | sensitive file/config probe (including `?s=` queries) returning HTTP 200; verify response content instead of assuming exposure |
+| web-logs | `web_sql_injection.yml` | Sigma | high | SQLi syntax (including comment/case/encoding-tampered payloads) in decoded request targets or User-Agent; HTTP 404 excluded; successful GET with >=100 KB response escalates to critical |
 | web-logs | `web_scanner_user_agents.yml` | Sigma | low | sqlmap, nikto, nuclei, wpscan and other scanners |
 
 ## SQL scenarios

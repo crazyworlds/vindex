@@ -33,26 +33,31 @@ from vindex.core.logparse import detect_format
 from vindex.core.paths import expand_paths
 
 _EVTX_MAGIC = b"ElfFile\x00"
-_SNIFF_BYTES = 65_536
+_SNIFF_BYTES = 16_384
 _SNIFF_LINES = 50
 _SNIFF_RATIO = 0.6
 
 # Extensions stripped before matching a log file name (``access.log.gz``).
 _COMPRESSED_SUFFIXES = (".gz",)
 
+# Rotation suffixes appended to a log name: ``.1``, ``-20260101``,
+# ``-20261216-00`` (Apache daily/hourly), ``.3_old``.  Kept intentionally
+# narrow so names such as ``error.log.php`` are not mistaken for logs.
+_LOG_ROTATION = r"(?:[._-](?:\d+(?:[._-]\d+)*|old|new|bak|backup|copy|archive))*"
 # Well-known log file names, including common rotations (``.1``, ``-20260101``).
 _LOG_NAME_RE = re.compile(
     r"^(?:"
     r"syslog|messages|secure|maillog|mail|cron|dmesg|kern|daemon|boot|"
     r"wtmp|btmp|lastlog|faillog|"
-    r"access[_-]?log|error[_-]?log|auth\.log|audit\.log|mainlog|freshclam"
-    r")(?:[-._]\d+(?:\.gz)?|[-._]\d{8}(?:\.gz)?)?$",
+    r"access[_-]?log|error[_-]?log|auth\.log|audit\.log|mainlog|freshclam|"
+    r"ssl_request_log|ssl_error_log"
+    r")" + _LOG_ROTATION + r"(?:\.gz)?$",
     re.IGNORECASE,
 )
 # Samba per-daemon logs: log.smbd, log.cleanupd, log.192.168.31.124.
 _SAMBA_LOG_RE = re.compile(r"^log\.[\w.]+$", re.IGNORECASE)
-# Any ``*.log`` file, optional numeric rotation and gzip suffix.
-_LOG_EXT_RE = re.compile(r"\.log(?:\.\d+)?(?:\.gz)?$", re.IGNORECASE)
+# Any ``*.log`` file with optional rotation and gzip suffix.
+_LOG_EXT_RE = re.compile(r"\.log" + _LOG_ROTATION + r"(?:\.gz)?$", re.IGNORECASE)
 # ``*.audit`` files (auditd) are line-oriented logs too.
 _LOG_AUDIT_RE = re.compile(r"\.audit(?:\.\d+)?(?:\.gz)?$", re.IGNORECASE)
 # CSV/TSV exports (firewall, EDR, SIEM/Wazuh exports) are parsed by the logs
@@ -75,12 +80,16 @@ _NON_LOG_SUFFIXES = frozenset(
         ".zip", ".gz", ".bz2", ".xz", ".7z", ".rar", ".tar", ".tgz", ".jar",
         ".war", ".class", ".py", ".pyc", ".rb", ".pl", ".pm", ".go", ".rs",
         ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".java", ".kt", ".swift",
-        ".sh", ".bash", ".zsh", ".bat", ".ps1", ".sql", ".xml", ".yaml",
-        ".yml", ".toml", ".ini", ".conf", ".cfg", ".env", ".md", ".rst",
-        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".tsv",
-        ".db", ".sqlite", ".sqlite3", ".mdb", ".exe", ".dll", ".so",
+        ".sh", ".bash", ".zsh", ".bat", ".ps1", ".sql", ".xml", ".json",
+        ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".env", ".md",
+        ".rst", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv",
+        ".tsv", ".db", ".sqlite", ".sqlite3", ".mdb", ".exe", ".dll", ".so",
         ".dylib", ".bin", ".o", ".obj", ".iso", ".img", ".fat", ".vhd",
-        ".vmdk", ".evtx", ".e01", ".dd", ".raw", ".ttf", ".woff", ".woff2",
+        ".vmdk", ".evtx", ".e01", ".dd", ".raw", ".ttf", ".otf", ".woff",
+        ".woff2", ".eot", ".mp3", ".mp4", ".wav", ".ogg", ".flac", ".m4a",
+        ".mkv", ".avi", ".mov", ".wmv", ".webm", ".twig", ".mustache", ".hbs",
+        ".tpl", ".latte", ".po", ".pot", ".mo", ".vue", ".svelte",
+        ".tsx", ".jsx", ".ts", ".wasm",
     }
 )
 
@@ -92,6 +101,25 @@ _APACHE_OR_SYSLOG = frozenset(
         "cups_access", "cups_error", "apt", "app", "vpcflow", "aws_alb",
         "zeek", "xorg", "alternatives", "cisco_asa", "pfsense", "paloalto",
     }
+)
+
+# Known non-EVTX extensions still eligible for the renamed-EVTX magic check.
+# Web assets, images, source files and archives are skipped without opening
+# them: on a large web root opening every file just to read 8 bytes is the
+# dominant cost of --auto classification.
+_EVTX_MAGIC_SKIP_SUFFIXES = _NON_LOG_SUFFIXES - {".bin"}
+
+# Ransom-note content checks during auto classification are limited to likely
+# candidates. Reading up to 256 KB of every text/html file in a large tree is
+# expensive and duplicates what the ransomware module does during its scan.
+_NOTE_TEXT_SUFFIXES = frozenset(
+    {"", ".txt", ".html", ".htm", ".hta", ".rtf", ".md", ".log", ".url"}
+)
+_NOTE_NAME_HINT_RE = re.compile(
+    r"ransom|decrypt|encrypt|restore|recover|unlock|readme|your[ _-]?files|"
+    r"files[ _-]?encrypted|how[ _-]?to|instruction|payment|bitcoin|wallet|"
+    r"leak|stolen|crypto",
+    re.IGNORECASE,
 )
 
 
@@ -115,10 +143,15 @@ class AutoDetection:
 def _is_evtx(path: Path) -> bool:
     """Check the extension first, then the EVTX header magic."""
 
-    if path.suffix.lower() == ".evtx":
+    suffix = path.suffix.lower()
+    if suffix == ".evtx":
         return True
+    if suffix in _EVTX_MAGIC_SKIP_SUFFIXES:
+        return False
     try:
-        with path.open("rb") as handle:
+        # Unbuffered: the buffered reader pre-fetches 8 KiB per file, which is
+        # very slow on large web trees when checking just the 8-byte magic.
+        with path.open("rb", buffering=0) as handle:
             return handle.read(len(_EVTX_MAGIC)) == _EVTX_MAGIC
     except OSError:
         return False
@@ -227,12 +260,25 @@ def classify_file(path: Path) -> str:
     return "files"
 
 
+def _might_be_ransom_note(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix and suffix in _NON_LOG_SUFFIXES and suffix not in _NOTE_TEXT_SUFFIXES:
+        return False
+    # Content is read only when the filename itself looks like a note (or the
+    # note was renamed with a custom/ransomware extension). Treating every
+    # unknown extension (Twig templates, PO files, vendor assets, ...) as a
+    # note made auto-classification read most of a web root before scanning.
+    return bool(_NOTE_NAME_HINT_RE.search(path.name))
+
+
 def _has_ransomware_indicator(path: Path) -> bool:
     from vindex.core import ransomware
 
     if ransomware.is_encrypted_suffix(path):
         return True
-    return ransomware.is_ransom_note_file(path)
+    if not _might_be_ransom_note(path):
+        return False
+    return ransomware.is_ransom_note_file(path, limit=64 * 1024)
 
 
 def detect_targets(

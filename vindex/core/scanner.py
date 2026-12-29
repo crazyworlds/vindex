@@ -1699,7 +1699,12 @@ class Scanner:
             return []
 
         out_dir = Path(self.settings.output.output_dir).expanduser()
-        outcome = ransomware.run(roots, out_dir, self.run_stamp, custody=self.custody)
+        # Walk/score files off the event loop: this tree can be large, and
+        # running it inline froze progress and delayed worker startup for the
+        # other modules.
+        outcome = await asyncio.to_thread(
+            ransomware.run, roots, out_dir, self.run_stamp, custody=self.custody
+        )
         report = outcome["result"]
         source = ", ".join(str(root) for root in roots)
         for key, detail in (

@@ -16,7 +16,9 @@ one record per event.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 from typing import Any
 
 from vindex.models import RuleMatch
@@ -102,19 +104,42 @@ def _first_field(view: dict[str, Any], names: tuple[str, ...]) -> tuple[str, str
     return "", ""
 
 
+_LOG_ROTATION_SUFFIX = re.compile(r"(?i)[_.-]\d[\w.-]*$")
+_COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz", ".zip")
+
+
+def _log_source_key(file_text: str) -> str:
+    """Group rotated files (access.log.1, access.log-20261216-00) together."""
+
+    path = PurePosixPath(file_text.replace("\\", "/"))
+    name = path.name
+    for suffix in _COMPRESSED_SUFFIXES:
+        if name.lower().endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    base = _LOG_ROTATION_SUFFIX.sub("", name) or name
+    return str(path.with_name(base))
+
+
 def _group_key(
     match: RuleMatch,
 ) -> tuple[str, str, str, str, str, str]:
     view = _lower_lookup(match)
     host_name, host = _first_field(view, _HOST_FIELDS)
     if not host:
-        host_name = "file"
-        host = _text(
+        file_value = (
             (match.meta or {}).get("file")
             or (match.matched_data or {}).get("file")
             or match.table
             or ""
         )
+        origin = match.origin or str((match.meta or {}).get("module") or "")
+        if origin in ("logs", "evtx") and file_value:
+            host_name = "log_source"
+            host = _text(_log_source_key(str(file_value)))
+        else:
+            host_name = "file"
+            host = _text(file_value)
     subject_name, subject = _first_field(view, _SUBJECT_FIELDS)
     event_id = _text(
         view.get("eventid")
@@ -123,7 +148,10 @@ def _group_key(
         or ""
     )
     channel = _text(view.get("channel") or (match.meta or {}).get("channel") or "")
-    rule_key = match.rule_id or match.rule_name or ""
+    # Include the rule name as well as the id: the HTTP post-filter rewrites
+    # failed-request findings to "... (repeated 404 probes)" while keeping the
+    # original rule_id, and those must not be folded into successful findings.
+    rule_key = f"{match.rule_id or ''}:{match.rule_name or ''}"
     origin = match.origin or str((match.meta or {}).get("module") or "")
     return (
         origin,
@@ -163,8 +191,26 @@ def _sample_location(match: RuleMatch) -> dict[str, Any]:
     return sample
 
 
+_SEVERITY_ORDER = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+
+
+def _occurrences(item: RuleMatch) -> int:
+    """Count events represented by one finding (handles nested aggregation)."""
+
+    value = (item.meta or {}).get("occurrences", 1)
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 1
+
+
 def _aggregate(items: list[RuleMatch], key: tuple[str, str, str, str, str, str]) -> RuleMatch:
     first = items[0]
+    total_occurrences = sum(_occurrences(item) for item in items)
+    severity = max(
+        (str(item.severity).upper() for item in items),
+        key=lambda value: _SEVERITY_ORDER.get(value, -1),
+    )
     times = [stamp for item in items if (stamp := _match_time(item)) is not None]
     first_seen = min(times) if times else _match_time(first)
     last_seen = max(times) if times else first_seen
@@ -172,7 +218,7 @@ def _aggregate(items: list[RuleMatch], key: tuple[str, str, str, str, str, str])
     meta.update(
         {
             "aggregated": True,
-            "occurrences": len(items),
+            "occurrences": total_occurrences,
             "first_seen": first_seen.isoformat() if first_seen else None,
             "last_seen": last_seen.isoformat() if last_seen else None,
             "aggregation_key": {
@@ -189,12 +235,12 @@ def _aggregate(items: list[RuleMatch], key: tuple[str, str, str, str, str, str])
     matched_data: dict[str, Any] = (
         dict(first.matched_data) if isinstance(first.matched_data, dict) else {}
     )
-    matched_data["occurrences"] = len(items)
+    matched_data["occurrences"] = total_occurrences
     return RuleMatch(
         rule_id=first.rule_id,
         rule_type=first.rule_type,
         rule_name=first.rule_name,
-        severity=first.severity,
+        severity=severity,
         tags=list(first.tags),
         meta=meta,
         matched_data=matched_data,

@@ -1,0 +1,60 @@
+title: 'Sensitive file probe returned HTTP 200 - verify response content'
+id: 6f2b8a91-4c7d-4e3a-9b51-2d8e7f6a1c39
+status: experimental
+description: >
+  A request to a sensitive file or configuration path returned HTTP 200. Web
+  servers with catch-all rewrites, search pages, WAFs or empty PHP responses
+  can return 200 even when the file is absent, while a real exposure may return
+  a small or large body. Access logs alone cannot prove exposure, so report
+  this separately for content verification instead of escalating it as
+  confirmed exploitation. The same rule covers any query string (including
+  ``?s=``) so probes cannot evade detection by appending parameters.
+references:
+  - https://attack.mitre.org/techniques/T1083/
+  - https://attack.mitre.org/techniques/T1190/
+author: Vindex
+date: 2026-12-29
+tags:
+  - attack.discovery
+  - attack.initial-access
+  - attack.t1083
+  - attack.t1190
+  - web
+logsource:
+  product: web
+  service: access-log
+detection:
+  selection_sensitive_web:
+    - path|contains: &sensitive_keywords
+        - 'wp-config.php'
+        - '/.env'
+        - '/.git/config'
+        - 'actuator/env'
+        - 'solr/admin'
+    - uri|contains: *sensitive_keywords
+    - cs-uri-stem|contains: *sensitive_keywords
+    - request_uri|contains: *sensitive_keywords
+    - url|contains: *sensitive_keywords
+    - request_url|contains: *sensitive_keywords
+    - request|contains: *sensitive_keywords
+  selection_sensitive_line:
+    - line|contains: *sensitive_keywords
+    - message|contains: *sensitive_keywords
+  filter_has_request_field:
+    - path|exists: true
+    - uri|exists: true
+    - cs-uri-stem|exists: true
+    - request_uri|exists: true
+    - url|exists: true
+    - request_url|exists: true
+    - request|exists: true
+  selection_success:
+    - status: 200
+    - sc-status: 200
+  condition: >-
+    (selection_sensitive_web or (selection_sensitive_line and not filter_has_request_field))
+    and selection_success
+falsepositives:
+  - Legitimate administration or diagnostics accessing a configuration path
+  - Catch-all, search, error or WAF response returning HTTP 200
+level: medium

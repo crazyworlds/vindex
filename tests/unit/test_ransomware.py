@@ -101,6 +101,22 @@ def test_analyze_detects_custom_extension_named_in_note(tmp_path: Path) -> None:
     assert finding.severity == "HIGH"
 
 
+def test_numeric_log_rotation_suffixes_are_not_ransomware(tmp_path: Path) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    for base in ("access.log", "error.log", "other_vhosts_access.log"):
+        _touch(root / base)
+    for number in range(1, 15):
+        for base in ("access.log", "error.log", "other_vhosts_access.log"):
+            _touch(root / f"{base}.{number}")
+
+    report = ransomware.analyze([root])
+
+    assert report.suffixes == {}
+    assert not ransomware.is_encrypted_suffix(root / "access.log.4")
+    assert not ransomware.is_encrypted_suffix(root / "error.log.5")
+
+
 def test_known_compound_extensions_are_not_ransomware_tails(tmp_path: Path) -> None:
     root = tmp_path / "normal"
     root.mkdir()

@@ -88,6 +88,26 @@ def test_logs_detected_by_name_content_and_rotations(tmp_path: Path) -> None:
         assert classify_file(path) == "logs", path
 
 
+def test_logs_detected_with_apache_daily_and_legacy_rotations(tmp_path: Path) -> None:
+    from vindex.core.autodetect import _is_log_name
+
+    names = (
+        "access.log-20261216-00",
+        "error.log-20261216-00",
+        "access.log.4",
+        "other_vhosts_access.log.5",
+        "error.log.3_old",
+        "ssl_request_log-20260614",
+    )
+    for name in names:
+        assert _is_log_name(Path(name)), name
+        path = tmp_path / name
+        path.write_text("", encoding="utf-8")
+        assert classify_file(path) == "logs", name
+    assert not _is_log_name(Path("error.log.php"))
+    assert not _is_log_name(Path("config.php"))
+
+
 def test_non_logs_go_to_files_module(tmp_path: Path) -> None:
     php = tmp_path / "shell.php"
     php.write_text("<?php system($_GET['c']); ?>", encoding="utf-8")
@@ -100,6 +120,30 @@ def test_non_logs_go_to_files_module(tmp_path: Path) -> None:
 
     for path in (php, html, binary, text):
         assert classify_file(path) == "files", path
+
+
+def test_auto_detection_does_not_read_ordinary_web_assets(tmp_path: Path, monkeypatch):
+    web = tmp_path / "www"
+    web.mkdir()
+    (web / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"x" * 1024)
+    (web / "index.html").write_text("<html>hello</html>", encoding="utf-8")
+    (web / "app.js").write_text("console.log('hello');", encoding="utf-8")
+    (web / "style.css").write_text("body { color: red; }", encoding="utf-8")
+    (web / "template.twig").write_text("{{ page.title }}", encoding="utf-8")
+    (web / "messages.po").write_text('msgid "hello"', encoding="utf-8")
+
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def tracked(self: Path, *args, **kwargs):
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracked)
+    detection = detect_targets([str(web)])
+
+    assert len(detection.files) == 6
+    assert opened == []
 
 
 def test_detect_targets_routes_and_respects_exclude(tmp_path: Path) -> None:

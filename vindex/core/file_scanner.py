@@ -128,12 +128,18 @@ def _is_log_file(path: Path) -> bool:
     Log files are plain text; generic YARA malware/capability rules match
     incidental strings in them. Only specific rule families are gated on log
     files (see ``_LOG_GATED_YARA_DIRS``), so other YARA rules still run.
+
+    Rotated names such as ``access.log.4``, ``access.log-20261216-00`` and
+    ``error.log.3_old`` are recognised as logs even when the directory is not
+    named ``log``/``logs`` (for example an evidence folder ``apache2_log``).
     """
     lowered = path.as_posix().lower()
-    if path.suffix.lower() == ".log":
-        return True
     log_segments = ("/log/", "/logs/", "/logging/")
-    return any(segment in lowered for segment in log_segments)
+    if any(segment in lowered for segment in log_segments):
+        return True
+    from vindex.core.autodetect import _is_log_name
+
+    return _is_log_name(path)
 
 
 def _is_webshell_rule(rule_name: str, source: str) -> bool:
@@ -306,9 +312,6 @@ class FileScanner:
                 enumerate_seconds = time.perf_counter() - started
         else:
             paths = list(paths)
-        if self.custody is not None:
-            for path in paths:
-                self.custody.add_file(path, module="files")
         self.stats["enumerate"] = enumerate_seconds or 0.0
         workers = max(1, self.settings.scan.effective_max_workers)
 
@@ -319,18 +322,38 @@ class FileScanner:
 
         window = asyncio.Semaphore(max(workers * 4, _READ_AHEAD))
         chunk_limit = max(1, workers * 4)
+        custody_records: dict[Path, tuple[str, str | None, str]] = {}
 
         async def _process_one(path: Path) -> Any:
             async with window:
+                stage: tuple[Path, bytes | None, str | None, str | None] | None = None
                 try:
                     t0 = time.perf_counter()
                     stage = await self._call(self._prepare, path)
                     self.stats["read"] += time.perf_counter() - t0
                     if stage[1]:
                         self.stats["bytes"] += len(stage[1])
-                    return await self._match_stage(stage)
+                    item = await self._match_stage(stage)
+                    if self.custody is not None:
+                        _path, data, error, digest = stage
+                        if error is not None:
+                            custody_records[path] = ("unreadable", None, error[:500])
+                        elif data is None:
+                            custody_records[path] = (
+                                "skipped",
+                                None,
+                                "larger than files.max_file_size "
+                                f"({self.config.max_file_size} bytes)",
+                            )
+                        else:
+                            custody_records[path] = ("scanned", digest, "")
+                    return item
                 except Exception as exc:
-                    return ErrorMatch(f"{path}: {type(exc).__name__}: {exc}")
+                    message = f"{path}: {type(exc).__name__}: {exc}"
+                    if self.custody is not None:
+                        digest = stage[3] if stage is not None else None
+                        custody_records[path] = ("error", digest, message[:500])
+                    return ErrorMatch(message)
 
         pending_chunk: list[Any] = []
         tasks = [asyncio.create_task(_process_one(path)) for path in paths]
@@ -347,31 +370,57 @@ class FileScanner:
                 pending_chunk = []
         if pending_chunk and on_chunk is not None:
             await on_chunk(pending_chunk)
+        if self.custody is not None:
+            # Register entries in enumeration order, but only after the scan
+            # pipeline starts: hashing every input before scanning delayed the
+            # scan (and worker processes) for minutes on large trees.
+            for path in paths:
+                status, digest, detail = custody_records.get(
+                    path, ("error", None, "not processed")
+                )
+                self.custody.add_file(
+                    path,
+                    module="files",
+                    status=status,
+                    digest=digest,
+                    detail=detail,
+                    hash_it=False,
+                )
         return result
 
     # -- per file -----------------------------------------------------------
 
-    def _prepare(self, path: Path) -> tuple[Path, bytes | None, str | None]:
-        """Read a file (I/O stage) and return ``(path, data, error)``."""
+    def _prepare(
+        self, path: Path
+    ) -> tuple[Path, bytes | None, str | None, str | None]:
+        """Read a file (I/O stage) and return ``(path, data, error, sha256)``."""
 
         try:
             stat = path.stat()
             if self.config.max_file_size and stat.st_size > self.config.max_file_size:
-                return path, None, None
-            return path, path.read_bytes(), None
+                return path, None, None, None
+            data = path.read_bytes()
+            digest = (
+                sha256_hex(data)
+                if self.custody is not None or self._cache.enabled
+                else None
+            )
+            return path, data, None, digest
         except OSError as exc:
-            return path, None, f"{path}: {exc}"
+            return path, None, f"{path}: {exc}", None
 
-    async def _match_stage(self, stage: tuple[Path, bytes | None, str | None]) -> Any:
+    async def _match_stage(
+        self, stage: tuple[Path, bytes | None, str | None, str | None]
+    ) -> Any:
         """Run the CPU stage (hash + YARA + IOC) for one file in a thread."""
 
-        path, data, error = stage
+        path, data, error, digest = stage
         if error is not None:
             return ErrorMatch(error)
         if data is None:
             return []
         if self._cache.enabled:
-            sha256 = await self._call(sha256_hex, data)
+            sha256 = digest or await self._call(sha256_hex, data)
             reused = self._cache.reuse(path, sha256)
             if reused is not None:
                 matches, _rows = reused

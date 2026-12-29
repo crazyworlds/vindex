@@ -175,3 +175,76 @@ def test_scanner_postprocess_applies_suppression_then_aggregation():
     processed = scanner._postprocess_stream_matches(matches)
     assert len(processed) == 1
     assert processed[0].meta["occurrences"] == 5
+
+
+def test_nested_aggregated_matches_sum_occurrences_and_keep_highest_severity():
+    start = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    matches = [
+        _evtx_match(
+            record=index,
+            timestamp=start + timedelta(seconds=index),
+            fields={"Computer": "HOST1", "IpAddress": "203.0.113.10"},
+            meta={"occurrences": occurrences},
+        )
+        for index, occurrences in enumerate([10, 1, 1, 1, 1])
+    ]
+    matches[2].severity = "CRITICAL"
+    result = aggregate_repeated_findings(matches, threshold=5)
+    assert len(result) == 1
+    assert result[0].meta["occurrences"] == 14
+    assert result[0].severity == "CRITICAL"
+
+
+def test_repeated_http_findings_do_not_merge_with_original_rule():
+    start = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    normal = [
+        _evtx_match(
+            record=index,
+            timestamp=start + timedelta(seconds=index),
+            fields={"Computer": "HOST1", "IpAddress": "203.0.113.10"},
+            rule="Probe",
+            rule_id="sigma:probe",
+            origin="logs",
+        )
+        for index in range(4)
+    ]
+    repeated = [
+        _evtx_match(
+            record=100 + index,
+            timestamp=start + timedelta(seconds=index),
+            fields={"Computer": "HOST1", "IpAddress": "203.0.113.10"},
+            rule="Probe (repeated 404 probes)",
+            rule_id="sigma:probe",
+            origin="logs",
+        )
+        for index in range(2)
+    ]
+    result = aggregate_repeated_findings([*normal, *repeated], threshold=5)
+    assert len(result) == 6
+
+
+def test_rotated_log_files_group_by_base_log_source():
+    start = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    files = [
+        "access.log",
+        "access.log.1",
+        "access.log-20261216-00",
+        "access.log-20261216-01",
+        "access.log.2.gz",
+    ]
+    matches = [
+        _evtx_match(
+            record=index,
+            timestamp=start + timedelta(seconds=index),
+            fields={"IpAddress": "203.0.113.10"},
+            origin="logs",
+            meta={"file": f"/var/log/apache2/{name}"},
+        )
+        for index, name in enumerate(files)
+    ]
+    result = aggregate_repeated_findings(matches, threshold=5)
+    assert len(result) == 1
+    assert result[0].meta["occurrences"] == 5
+    assert result[0].meta["aggregation_key"]["host"] == (
+        "log_source:/var/log/apache2/access.log"
+    )
