@@ -25,7 +25,11 @@ from vindex.db.base import RowBatch  # noqa: F401  (re-exported for type hints)
 from vindex.exceptions import RuleError
 from vindex.models import ColumnInfo, RuleMatch
 from vindex.rules.base import AbstractRuleEngine, CompiledRule
-from vindex.rules.yara_engine import detect_filetype  # noqa: F401  (re-exported)
+from vindex.rules.yara_engine import (  # noqa: F401  (detect_filetype re-exported)
+    YARA_CONTEXT_LIMIT,
+    detect_filetype,
+    match_context_record,
+)
 from vindex.rules.yara_prune import drop_noise_rules, prune_fingerprint
 
 # Result of a pruning pass, per source file: ``None`` means the file is used
@@ -95,9 +99,16 @@ class YaraXHit:
     must not outlive the thread that produced them.
     """
 
-    __slots__ = ("rule", "identifier", "tags", "namespace", "strings")
+    __slots__ = (
+        "rule",
+        "identifier",
+        "tags",
+        "namespace",
+        "strings",
+        "string_contexts",
+    )
 
-    def __init__(self, rule: Any) -> None:
+    def __init__(self, rule: Any, data: Any = None) -> None:
         self.rule = rule.identifier
         self.identifier = rule.identifier
         self.tags = [str(tag) for tag in rule.tags]
@@ -111,6 +122,32 @@ class YaraXHit:
             for pattern in rule.patterns
             if not hasattr(pattern, "matches") or pattern.matches
         ]
+        self.string_contexts: list[dict[str, Any]] = []
+        if data is None:
+            return
+        for pattern in getattr(rule, "patterns", None) or []:
+            identifier = getattr(pattern, "identifier", "")
+            matches = getattr(pattern, "matches", None)
+            if not matches:
+                continue
+            try:
+                iterator = iter(matches)
+            except TypeError:
+                continue
+            for item in iterator:
+                try:
+                    offset = int(item.offset)
+                    length = int(
+                        getattr(item, "length", getattr(item, "matched_length", 0))
+                        or 0
+                    )
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                self.string_contexts.append(
+                    match_context_record(data, identifier, offset, length)
+                )
+                if len(self.string_contexts) >= YARA_CONTEXT_LIMIT:
+                    return
 
 
 class YaraXCompiledRule(CompiledRule):
@@ -192,7 +229,7 @@ class YaraXCompiledRule(CompiledRule):
             results = scanner.scan(payload)
             # Copy everything out before returning: Rule/Pattern objects are
             # thread-affine as well.
-            return [YaraXHit(rule) for rule in results.matching_rules]
+            return [YaraXHit(rule, data) for rule in results.matching_rules]
 
         try:
             try:

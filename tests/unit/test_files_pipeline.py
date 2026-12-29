@@ -879,3 +879,70 @@ def test_textual_iocs_suppressed_in_svg_and_documentation(tmp_path):
     finally:
         scanner.close()
     assert result.matches == []
+
+
+class _FunctionThroughObjectHit(_Hit):
+    rule = "function_through_object"
+
+
+class _FunctionThroughObjectRule(_Rule):
+    def match(self, data, externals=None, fast=False, timeout=0):
+        return [_FunctionThroughObjectHit()]
+
+    def source_for(self, hit):
+        return "rules/external/yara/malware/MALW_Magento_suspicious.yar"
+
+
+def test_generic_bracket_obfuscation_rule_skips_javascript(tmp_path):
+    from pathlib import Path
+
+    scanner = FileScanner(
+        _settings(tmp_path, workers=1), [_FunctionThroughObjectRule()], None
+    )
+    try:
+        assert (
+            scanner._match_yara(
+                Path("jquery-form.js"), b"return window['eval']('(' + s + ')');", "h"
+            )
+            == []
+        )
+        assert (
+            len(scanner._match_yara(Path("template.php"), b"<?php $o['eval'];", "h"))
+            == 1
+        )
+    finally:
+        scanner.close()
+
+
+def test_yara_match_includes_context_snippet_around_string(tmp_path):
+    from vindex.rules.yara_engine import YaraEngine
+
+    rule_file = tmp_path / "rule.yar"
+    rule_file.write_text(
+        "rule context_probe { strings: $ = \"['eval']\" condition: any of them }",
+        encoding="utf-8",
+    )
+    target = tmp_path / "library.js"
+    target.write_text(
+        "var x = 1;\nreturn window['eval']('(' + s + ')');\n",
+        encoding="utf-8",
+    )
+    compiled = YaraEngine().compile(rule_file)
+    scanner = FileScanner(_settings(tmp_path, workers=1), [compiled], None)
+    try:
+        result = asyncio.run(scanner.scan())
+    finally:
+        scanner.close()
+    match = next(
+        m
+        for m in result.matches
+        if m.rule_name == "context_probe"
+        and m.meta.get("file") == str(target)
+    )
+    contexts = match.meta["string_context"]
+    assert contexts
+    assert contexts[0]["id"] == "$"
+    assert contexts[0]["match"] == "['eval']"
+    assert "window['eval']" in contexts[0]["context"]
+    assert contexts[0]["offset"] > 0
+    assert match.matched_data["string_context"] == contexts

@@ -59,6 +59,69 @@ DEFAULT_EXTERNALS: dict[str, object] = {
     "owner": "",
 }
 
+# Snippet shown around each matched YARA string, THOR-style, so false positives
+# such as `$b` in minified JS or `$` in a security scanner can be judged without
+# opening the file.
+YARA_CONTEXT_WINDOW = 40
+YARA_CONTEXT_LIMIT = 12
+_YARA_MATCH_PREVIEW = 160
+
+
+def _display_bytes(raw: bytes) -> str:
+    text = raw.decode("utf-8", errors="replace")
+    return "".join(
+        ch
+        if ch in "\n\t" or (ord(ch) >= 32 and ord(ch) != 127)
+        else "."
+        for ch in text
+    )
+
+
+def match_context_record(
+    data: bytes, identifier: object, offset: int, length: int
+) -> dict[str, Any]:
+    """Build one human-readable context snippet around a YARA string match."""
+
+    offset = max(0, int(offset))
+    length = max(0, int(length))
+    preview_len = min(length, _YARA_MATCH_PREVIEW)
+    start = max(0, offset - YARA_CONTEXT_WINDOW)
+    end = min(
+        len(data), offset + preview_len + YARA_CONTEXT_WINDOW
+    )
+    return {
+        "id": str(identifier),
+        "offset": offset,
+        "length": length,
+        "match": _display_bytes(bytes(data[offset : offset + preview_len])),
+        "context": _display_bytes(bytes(data[start:end])),
+    }
+
+
+def yara_hit_contexts(hit: Any, data: bytes) -> list[dict[str, Any]]:
+    """Extract context snippets from a yara-python/YARA-X hit."""
+
+    provided = getattr(hit, "string_contexts", None)
+    if provided:
+        return list(provided)[:YARA_CONTEXT_LIMIT]
+    contexts: list[dict[str, Any]] = []
+    for item in getattr(hit, "strings", None) or []:
+        identifier = getattr(item, "identifier", item)
+        instances = getattr(item, "instances", None) or []
+        for instance in instances:
+            try:
+                offset = int(instance.offset)
+                length = getattr(
+                    instance, "matched_length", getattr(instance, "length", 0)
+                )
+                length = int(length or 0)
+            except (AttributeError, TypeError, ValueError):
+                continue
+            contexts.append(match_context_record(data, identifier, offset, length))
+            if len(contexts) >= YARA_CONTEXT_LIMIT:
+                return contexts
+    return contexts
+
 
 def detect_filetype(data: bytes) -> str:
     """Best-effort file type name used by THOR/signature-base style rules.

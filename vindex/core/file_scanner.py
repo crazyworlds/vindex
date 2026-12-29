@@ -22,7 +22,11 @@ from vindex.core.scan_cache import FileScanCache, sha256_hex
 from vindex.exceptions import VindexError
 from vindex.ioc.matcher import IOCMatcher
 from vindex.models import RuleMatch, ScanResult
-from vindex.rules.yara_engine import YaraCompiledRule, detect_filetype
+from vindex.rules.yara_engine import (
+    YaraCompiledRule,
+    detect_filetype,
+    yara_hit_contexts,
+)
 
 _CHUNK = 1_048_576
 _OVERLAP = 512
@@ -99,6 +103,10 @@ _YARA_EXTENSION_GATE: dict[str, frozenset[str]] = {
     "PoetRat_Python": frozenset({".py"}),
     "header_evasion": frozenset({".pdf"}),
 }
+# Generic bracket-access obfuscation matches ordinary JS libraries
+# (window['eval'] in jquery-form.js); keep it for server-side sources only.
+_JS_GATED_YARA_RULE_NAMES = frozenset({"function_through_object"})
+_JS_WEB_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"})
 # Structural heuristics that match ordinary files regardless of intent.
 # Kept as a runtime gate in addition to pruning the downloaded rule source.
 _SUPPRESSED_YARA_RULE_NAMES = frozenset({"invalid_xref_numbers"})
@@ -714,6 +722,11 @@ class FileScanner:
                 if rule_name in _YARA_EXTENSION_GATE:
                     if logic_path.suffix.lower() not in _YARA_EXTENSION_GATE[rule_name]:
                         continue
+                if (
+                    rule_name in _JS_GATED_YARA_RULE_NAMES
+                    and logic_path.suffix.lower() in _JS_WEB_SUFFIXES
+                ):
+                    continue
                 tags = [str(tag) for tag in (getattr(hit, "tags", None) or [])]
                 severity = next(
                     (tag.upper() for tag in tags if tag.upper() in _SEVERITIES),
@@ -730,6 +743,10 @@ class FileScanner:
                     str(getattr(item, "identifier", item))
                     for item in (getattr(hit, "strings", None) or [])
                 ][:20]
+                contexts = yara_hit_contexts(hit, data)
+                context_meta = (
+                    {"string_context": contexts} if contexts else {}
+                )
                 member_meta = (
                     {"archive_member": archive_member}
                     if archive_member is not None
@@ -750,6 +767,7 @@ class FileScanner:
                             "size": len(data),
                             "sha256": sha256,
                             "strings": strings,
+                            **context_meta,
                             **_file_metadata(path),
                             **member_meta,
                         },
@@ -757,6 +775,7 @@ class FileScanner:
                             "file": str(path),
                             "sha256": sha256,
                             "strings": strings,
+                            **context_meta,
                             **_file_metadata(path),
                             **member_meta,
                         },
