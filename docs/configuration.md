@@ -47,7 +47,7 @@ scan:
 
 files:
   paths: []
-  exclude: ["**/.git/**", "**/node_modules/**"]
+  exclude: ["**/.git/**", "**/node_modules/**", "**/__pycache__/**", "**/.venv/**", "**/venv/**"]
   max_file_size: 67108864
   follow_symlinks: false
   hash_matching: true
@@ -56,8 +56,11 @@ files:
 
 logs:
   paths: []
+  exclude: []
   format: auto              # auto | apache | nginx | json | syslog | kv | raw | csv | ...
-  sigma_dirs: ["rules/internal/web-logs"]
+  # sigma_dirs defaults to the bundled internal web-logs pack
+  # (vindex/data/rules/internal/web-logs; persistent: ~/.local/vindex/internal/web-logs).
+  # sigma_dirs: ["rules/external/sigma"]   # override to add/replace dirs
   max_line_length: 65536
   csv_delimiter: auto
   csv_quotechar: '"'
@@ -76,7 +79,7 @@ logs:
   sql_injection_critical_bytes: 100000  # successful GET SQLi >= bytes -> CRITICAL
   firewall_filter: true
   firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
-  firewall_blocked_actions: [blocked, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
+  firewall_blocked_actions: [blocked, block, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
   firewall_repeat_threshold: 5
   firewall_inbound_repeat_threshold: 15
 
@@ -115,6 +118,9 @@ exports:
   timezone: "UTC"           # IANA tz for exports without a numeric offset
 
 rules:
+  # Defaults include the bundled internal packs (vindex/data/rules/internal,
+  # or ~/.local/vindex/internal in persistent mode); overriding a list replaces
+  # the default, so add the bundled paths explicitly if you need them.
   yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
   yara_db_dirs: []          # YARA on database cells when yara_db_full is false
   yara_db_full: true        # apply the whole yara_dirs set to database cells
@@ -122,14 +128,14 @@ rules:
   sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
   sigma_mode: "sql"
   dsl_dirs: []
-  python_dirs: []           # defaults to the bundled internal database packs
+  python_dirs: []           # default: bundled internal database packs
   cache_dir: "~/.cache/vindex/rules"
 
 iocs:
   dirs: ["rules/external/iocs"]
-  misp_files: ["rules/external/iocs/misp_export.json"]
-  stix_files: ["rules/external/iocs/stix_bundle.json"]
-  csv_files: ["rules/external/iocs/hashes.csv", "rules/external/iocs/ips.csv"]
+  misp_files: []            # e.g. ["rules/external/iocs/misp_export.json"]
+  stix_files: []            # e.g. ["rules/external/iocs/stix_bundle.json"]
+  csv_files: []             # e.g. ["rules/external/iocs/hashes.csv", "rules/external/iocs/ips.csv"]
   # Reverse IOCs (allowlist): indicators never reported as IOC findings.
   whitelist: ["10.0.0.5", "domain:corp.example"]   # inline, optional type: prefix
   whitelist_files: []   # CSV (IOC schema), MISP/STIX or plain text (one per line)
@@ -196,6 +202,9 @@ clean:
   default_action: "quarantine"   # quarantine | delete | restore | ignore
   max_quarantine_size: 1073741824
   quarantine_retention_days: 30
+
+# The `update` and `scenarios` sections are documented in their dedicated
+# sections below.
 ```
 
 ## Sections
@@ -204,11 +213,11 @@ clean:
 |---------|---------|
 | `database` | Connection URI and/or structured settings (SQLite, MySQL, PostgreSQL) |
 | `scan` | Enabled modules (`sql`, `files`, `logs`, `evtx`), table selection, batching, parallelism, YARA limits/engine, repeat aggregation |
-| `files` | File paths, excludes, size limit, YARA dirs, IOC/hash matching, fast mode/timeout |
+| `files` | File paths, excludes, size limit, IOC/hash matching, YARA fast mode/timeout |
 | `logs` | Log paths, line format, Sigma dirs, line length, CSV schema, HTTP/firewall noise filtering, IOC matching |
 | `evtx` | EVTX paths, Sigma/Hayabusa dirs, YARA on record XML, time window, reconciliation |
 | `ransomware` | Directory trees inspected for ransom notes and encrypted-file suffixes |
-| `custody` | Chain-of-custody manifest and run record written next to every scan |
+| `custody` | Chain-of-custody manifest and run record for scanned input files |
 | `timeline` | Chronological Timesketch-compatible event export |
 | `plaso` | Timeline export in the plaso log2timeline (L2T) CSV format |
 | `exports` | CSV / key=value network-auth exports analysed as informational context |
@@ -235,8 +244,10 @@ Settings are resolved in this order, each layer overriding the previous one:
 3. the YAML file passed with `--config`
 4. CLI flags
 
-Any top-level section can be overridden with a `VINDEX_`-prefixed variable
-(for example `VINDEX_LOG_LEVEL=DEBUG`).
+A top-level section is overridden with a `VINDEX_`-prefixed variable holding a
+JSON object (for example `VINDEX_LOGGING='{"level":"DEBUG"}'` or
+`VINDEX_SCAN='{"batch_size":5000}'`). Flattened names such as
+`VINDEX_LOG_LEVEL` are not supported.
 
 ### `${ENV:VAR}` interpolation
 
@@ -290,7 +301,10 @@ output:
 
 `output.output_dir` sets the directory used for report files when a handler has
 no explicit `path`; it defaults to `~/.local/vindex/results` and is expanded
-with `~`. Handlers configured with an explicit `path` are unaffected.
+with `~`. Handlers configured with an explicit `path` are unaffected. When
+`output.handlers` is empty, a scan writes
+`<output_dir>/scan_<timestamp>.{html,jsonl,csv}` there (and adds a `sqlite`
+handler automatically).
 
 The `table` handler writes `id`, `scan_id`, `rule_id`, `rule_type`,
 `rule_name`, `severity`, `tags`, `matched_data`, `row_pk`, `table_name`,
@@ -347,7 +361,8 @@ files:
 logs:
   paths: ["/var/log/nginx/*.log", "/var/log/apache2/*.log*"]
   format: auto                # auto | apache | nginx | json | syslog | kv | raw | csv | audit | mail | firewall | dhcp | dns | web_error | nginx_error | samba | postgres | mysql | clamav | dpkg | pylog | dnsmasq | haproxy | openvpn | squid | cups_access | cups_error | apt | app | vpcflow | aws_alb | zeek | xorg | alternatives | cisco_asa | pfsense | paloalto
-  sigma_dirs: ["rules/internal/web-logs"]
+  # sigma_dirs defaults to the bundled web-logs pack
+  # (persistent mode: ~/.local/vindex/internal/web-logs); override to add/replace.
   max_line_length: 65536
   csv_delimiter: auto         # auto | "," | ";" | "\t" | "|"
   csv_quotechar: '"'
@@ -366,7 +381,7 @@ logs:
   sql_injection_critical_bytes: 100000  # successful GET SQLi body >= bytes -> CRITICAL
   firewall_filter: true       # direction-aware IOC firewall handling (outbound vs inbound)
   firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
-  firewall_blocked_actions: [blocked, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
+  firewall_blocked_actions: [blocked, block, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
   firewall_repeat_threshold: 5  # generic blocked-IOC repeat threshold
   firewall_inbound_repeat_threshold: 15  # min inbound external-IOC hits before it is a finding
 
@@ -383,8 +398,9 @@ evtx:
   external_events: []         # Wazuh/Elastic/Hayabusa timelines for reconciliation
 ```
 
-Files are checked with YARA (the `yara-python` dependency is installed by default), sha256/sha1/md5,
-filename and text IOCs. Logs are parsed line by line: Apache/Nginx combined and
+Files are checked with YARA (both `yara-python` and `yara-x` are installed by default; `scan.yara_engine: auto` uses the hybrid engine), sha256/sha1/md5,
+filename and text IOCs. ZIP/JAR/OOXML members are also scanned in memory with
+bounded depth/size (see `docs/rules.md`). Logs are parsed line by line: Apache/Nginx combined and
 error logs, JSON/JSONL (nested objects also expose dotted fields such as
 `alert.signature` or `userIdentity.type`), BSD/ISO-8601/RFC 5424 syslog,
 `key=value`, CSV/TSV, Linux audit, SSH/sudo/PAM/cron (structured auth fields),
@@ -452,12 +468,12 @@ Two filters keep large log sets manageable:
   generic JSON/KV/raw logs, and Linux rules for syslog. Field-based rules run
   through the same compatibility check for concrete formats, while CSV/Zeek
   rows also validate `service` against `Channel` and category-required fields.
-  Rules without a `logsource` (the curated `rules/internal/web-logs` pack)
+  Rules without a `logsource` (the bundled internal `web-logs` pack)
   always run.
 
 With `use_processes: true` the files are scanned by worker processes, which is
 what makes the full SigmaHQ set practical on multi-million-line logs. Keep
-`sigma_dirs` limited to `rules/internal/web-logs` for a fast web-log profile,
+`sigma_dirs` limited to the bundled `web-logs` pack for a fast web-log profile,
 and add the external Sigma sets when full coverage is needed.
 
 ### YARA engine and performance
@@ -479,7 +495,9 @@ For database cells, `rules.yara_db_full: true` (default) applies the whole
 smaller subset in `rules.yara_db_dirs` when full coverage is too expensive for
 large schemas. `rules.python_dirs` defaults to the bundled internal database
 packs (`db`, `generic`, `joomla`, `wordpress`, `drupal`, `magento`, `moodle`,
-`phpmyadmin`, `prestashop`); add external directories to extend it.
+`phpmyadmin`, `prestashop`); add external directories to extend it, or include
+`~/.local/vindex/internal/<pack>` / `vindex/data/rules/internal/<pack>` if you
+override the list.
 
 ### HTTP and firewall noise filters
 
@@ -591,12 +609,17 @@ path, four an absolute one.
 
 ```yaml
 update:
+  # Custom upstream archives (defaults are the official YARA-Rules, SigmaHQ
+  # and Hayabusa-rules repositories).
+  # yara_url: https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip
+  # sigma_url: https://github.com/SigmaHQ/sigma/archive/refs/heads/master.zip
+  # hayabusa_url: https://github.com/Yamato-Security/hayabusa-rules/archive/refs/heads/main.zip
   sigma_dest: rules/external/sigma
   yara_dest: rules/external/yara
   hayabusa_dest: rules/external/hayabusa
   extra_rules_dir: rules/external/extra
   ioc_dir: rules/external/iocs
-  feeds: [tweetfeed, c2intel-domains, et-compromised, openphish]
+  feeds: [tweetfeed, c2intel-domains, c2intel-ips, et-compromised, spamhaus-drop, openphish]
   # The standard public set (signature-base YARA and C2 IOCs, Trellix YARA,
   # ESET YARA, Citizen Lab YARA, bartblaze YARA, ReversingLabs YARA,
   # YARA-Forge core, Blocklist Project ransomware, Tor exit nodes, mthcht
@@ -636,6 +659,11 @@ update:
   configured but skipped.
 * Add the resulting directories to `rules.sigma_dirs`, `rules.yara_dirs` and
   `iocs.dirs` to use them during a scan.
+* The feed set is selected under `update.feeds`; the deprecated `--feed` flag
+  only maps to `--only feeds` and does not filter individual feeds.
+* `vindex update --list` and `--dry-run` are handled by the repo-local update
+  path: with the default persistent install pass `--no-persistent` to list or
+  preview without installing.
 
 Always check the upstream license before redistributing downloaded rules.
 
@@ -648,7 +676,8 @@ CMS prefix (`wp_`, `jos_`, `site_`, …).
 ```yaml
 scenarios:
   enabled: true
-  dirs: ["rules/internal/scenarios"]
+  # dirs defaults to the bundled scenarios
+  # (vindex/data/rules/internal/scenarios; persistent: ~/.local/vindex/internal/scenarios)
   limit: 500
   inline:
     - name: Weak admin email domain
@@ -695,13 +724,14 @@ ransomware:
 
 ## Chain of custody and timelines
 
-Every scan writes a chain-of-custody record by default. `custody.manifest: true`
-produces `scan_<ts>.manifest.csv` (each input file with its SHA-256, size, mtime
-and what the scan did with it — scanned, duplicate, skipped) plus
-`scan_<ts>.custody.json` (tool version, host, command line, configuration digest
-and the hash of every output). `custody.dir` sets where they are written; empty
-means the output directory. Disable with `--no-custody` or
-`custody.manifest: false`.
+Scans with input files (files, logs, EVTX, exports, ransomware and external
+events) write a chain-of-custody record by default; a database-only scan has no
+input files and therefore no manifest. `custody.manifest: true` produces
+`scan_<ts>.manifest.csv` (each input file with its SHA-256, size, mtime and what
+the scan did with it — scanned, duplicate, skipped) plus `scan_<ts>.custody.json`
+(tool version, host, command line, configuration digest and the hash of every
+output). `custody.dir` sets where they are written; empty means the output
+directory. Disable with `--no-manifest` or `custody.manifest: false`.
 
 A chronological export of parsed events is available but off by default because
 a full timeline of large event logs is big:
@@ -821,7 +851,7 @@ pseudonymization:
   enabled: false
   ai_output: true
   ai_suffix: ".ai"
-  mapping_dir: "~/.cache/vindex/pseudonymization"
+  mapping_dir: "~/.local/vindex/pseudonymization"   # legacy mapping dir (compat only)
   preserve_fields:
     - "timestamp"
     - "hash_md5"
@@ -836,8 +866,8 @@ pseudonymization:
 
 When enabled, file-based handlers (jsonl, csv, sarif, html) produce **dual output**:
 a clear report for internal DFIR use and a pseudonymized `*.ai.*` twin for the
-LLM. Stream handlers (console, table) emit only the pseudonymized view. The
-HTML `.ai.*` report carries a 🔒 badge.
+LLM. Handlers without a file twin (console, table, sqlite) emit only the
+pseudonymized view. The HTML `.ai.*` report carries a 🔒 badge.
 
 Pseudonyms are **semantic and format-preserving** (emails look like emails,
 private IPs stay in RFC1918 space, credit cards stay Luhn-valid) and

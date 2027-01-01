@@ -37,15 +37,24 @@ required. Rules use only the Sigma subset supported by Vindex (see
 | web-logs | `web_sql_injection.yml` | Sigma | high | SQLi syntax (including comment/case/encoding-tampered payloads) in decoded request targets or User-Agent; HTTP 404 excluded; successful GET with >=100 KB response escalates to critical |
 | web-logs | `web_scanner_user_agents.yml` | Sigma | low | sqlmap, nikto, nuclei, wpscan and other scanners |
 
+The generic `db` pack (code patterns, account anomalies, upload profiles and
+SEO spam) is listed under `## db/ — generic database pack` below.
+
 ## SQL scenarios
 
-`rules/internal/scenarios/` contains read-only SQL joins for cross-table questions that
-per-row rules cannot answer:
+`vindex/data/rules/internal/scenarios/` contains read-only SQL joins for
+cross-table questions that per-row rules cannot answer (in persistent mode they
+are copied to `~/.local/vindex/internal/scenarios/`):
 
 | Scenario | Detects |
 |---|---|
 | `wordpress_recent_admin.yml` | every WordPress administrator account (creation date reported) |
+| `wordpress_cloned_password_hash.yml` | WordPress accounts sharing an identical password hash |
+| `wordpress_timestamp_tampering.yml` | WordPress user timestamp tampering or cloned password hash |
 | `joomla_recent_superuser.yml` | every Joomla Super Users (group 8) account |
+| `joomla_admin_personal_mail.yml` | Joomla Super User with a personal or disposable mailbox |
+| `joomla_accounts_burst.yml` | two or more Joomla Super Users created with the same registration timestamp |
+| `joomla_admin_never_logged.yml` | Joomla Super User that never logged in |
 | `magento_recent_admin.yml` | every Magento 2 admin account with a role |
 | `prestashop_superadmin.yml` | active employee with profile 1 (SuperAdmin) |
 | `moodle_recent_admin.yml` | every Moodle site administrator |
@@ -53,17 +62,27 @@ per-row rules cannot answer:
 | `drupal8_recent_admin.yml` | every Drupal 8+ administrator |
 | `db_persistence_mysql.yml` | MySQL/MariaDB triggers touching user, option or configuration tables |
 
-They run automatically when `scenarios.enabled` is true and `scenarios.dirs`
-includes `rules/internal/scenarios` (the default). Use `vindex scenarios --check` to
-validate edits and `scenarios.inline` for site-specific hunts.
+They run automatically when `scenarios.enabled` is true (the default
+`scenarios.dirs` points at the bundled scenarios). Use `vindex scenarios --check`
+to validate edits and `scenarios.inline` for site-specific hunts.
 
-`rules/internal/web-logs` is also the default rule set for the `logs` module: log lines
-are parsed and evaluated in memory, while `rules/internal/generic` and the product packs
-remain SQL-only.
+The bundled `web-logs` pack is also the default rule set for the `logs` module:
+log lines are parsed and evaluated in memory, while the database packs (`db`,
+`generic` and the product packs) remain SQL-only. The bundled directories are
+already part of the default `rules.sigma_dirs`, `rules.python_dirs`,
+`logs.sigma_dirs` and `scenarios.dirs`, so no extra configuration is required.
 
 ## Usage
 
-Point the scanner at the whole pack (or a subset):
+The bundles are active by default: `rules.sigma_dirs` and `rules.python_dirs`
+include the database packs (`db`, `generic`, `joomla`, `wordpress`, `drupal`,
+`magento`, `moodle`, `phpmyadmin`, `prestashop`), `logs.sigma_dirs` includes
+`web-logs`, and `scenarios.dirs` includes the bundled scenarios. `vindex update`
+copies the bundle into `~/.local/vindex/internal/` in persistent mode.
+
+To run a subset or add your own directories, override the relevant list and
+include the bundled paths explicitly (`~/.local/vindex/internal/<pack>` in
+persistent mode, or `vindex/data/rules/internal/<pack>` from the source tree):
 
 ```yaml
 scan:
@@ -71,24 +90,35 @@ scan:
 
 rules:
   sigma_dirs:
-    - rules/internal/generic
-    - rules/internal/joomla
-    - rules/internal/wordpress
-    - rules/internal/drupal
-    - rules/internal/magento
-    - rules/internal/prestashop
-    - rules/internal/moodle
-    - rules/internal/phpmyadmin
-    - rules/internal/web-logs
+    - rules/external/sigma
+    - ~/.local/vindex/internal/db
+    - ~/.local/vindex/internal/generic
+    - ~/.local/vindex/internal/joomla
+    - ~/.local/vindex/internal/wordpress
+    - ~/.local/vindex/internal/drupal
+    - ~/.local/vindex/internal/magento
+    - ~/.local/vindex/internal/moodle
+    - ~/.local/vindex/internal/phpmyadmin
+    - ~/.local/vindex/internal/prestashop
   sigma_mode: memory
   python_dirs:
-    - rules/internal/generic
-    - rules/internal/joomla
-    - rules/internal/wordpress
+    - ~/.local/vindex/internal/db
+    - ~/.local/vindex/internal/generic
+    - ~/.local/vindex/internal/joomla
+    - ~/.local/vindex/internal/wordpress
+    - ~/.local/vindex/internal/drupal
+    - ~/.local/vindex/internal/magento
+    - ~/.local/vindex/internal/moodle
+    - ~/.local/vindex/internal/phpmyadmin
+    - ~/.local/vindex/internal/prestashop
   cache_dir: ~/.cache/vindex/rules
 
+logs:
+  sigma_dirs:
+    - ~/.local/vindex/internal/web-logs
+
 iocs:
-  dirs: ["rules/external/iocs"]
+  dirs: ["~/.local/vindex/iocs"]
   csv_files: []
 ```
 
@@ -98,9 +128,9 @@ vindex scan --config config.yaml
 ```
 
 Rules whose columns are absent from a table simply do not match, so a whole
-database can be scanned in one pass. Keep `sigma_mode: memory` when generic
-rules are enabled: the push-down optimiser only engages when every active Sigma
-rule is translatable, and these rules are not.
+database can be scanned in one pass. Keep `sigma_mode: memory` when the packs
+are enabled: the push-down optimiser only engages when every active Sigma rule
+is translatable, and these rules are not.
 
 ## Interpreting matches
 
@@ -119,8 +149,9 @@ rule is translatable, and these rules are not.
 ## Additional sources
 
 `vindex update` installs a standard public set by default: signature-base YARA
-and C2 IOCs, Trellix YARA, ESET YARA, Citizen Lab YARA (CC BY 4.0) and
-Blocklist Project ransomware domains.
+and C2 IOCs, Trellix YARA, ESET YARA, Citizen Lab YARA (CC BY 4.0), bartblaze
+YARA, ReversingLabs YARA, YARA-Forge core, Blocklist Project ransomware
+domains, Tor exit nodes and the mthcht awesome-lists.
 Extra Sigma/YARA repositories and IOC lists can be added under `update.sources`:
 
 ```yaml
@@ -142,10 +173,12 @@ Add the installed directories to the scan configuration:
 
 ```yaml
 rules:
+  # Overriding these lists replaces the bundled defaults: add the internal
+  # dirs back (~/.local/vindex/internal/<pack>) if you need them.
   sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
   yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
 iocs:
-  dirs: ["iocs", "rules/external/iocs"]
+  dirs: ["rules/external/iocs"]
 ```
 
 IOC parsers: `auto`, `urls`, `domains`, `plain_ip`, `cidr`, `mixed`,
@@ -170,8 +203,9 @@ loader:
 | `feodo` | — | legacy botnet C2 list (Feodo Tracker) |
 
 Since 21 October 2026 the abuse.ch URLhaus and ThreatFox file exports require a
-free Auth-Key. Set `ABUSECH_AUTH_KEY` in the environment; `--feed all` skips the
-keyed feeds with a warning when the key is absent.
+free Auth-Key. Set `ABUSECH_AUTH_KEY` in the environment; keyed feeds are
+skipped with a warning when the key is absent. The feed set is configured under
+`update.feeds`; the deprecated `--feed` flag only maps to `--only feeds`.
 
 ## `db/` — generic database pack
 
@@ -209,8 +243,8 @@ joins database script references with file-scan evidence:
 * MEDIUM — referenced script exists under a scanned path
 * LOW — referenced script not found (orphan reference)
 
-Cross-table checks live in `rules/internal/scenarios/` (no time window):
-Super Users with personal or disposable mailboxes, administrator lists per
-CMS, administrator accounts created in the same minute, and Super Users that
-never logged in. Custom scenarios can be added under `scenarios.dirs` and
-`scenarios.inline`.
+Cross-table checks live in `vindex/data/rules/internal/scenarios/` (no time
+window): administrator lists per CMS, WordPress cloned password hashes and
+timestamp tampering, Super Users with personal or disposable mailboxes, Joomla
+accounts created in a burst, and Super Users that never logged in. Custom
+scenarios can be added under `scenarios.dirs` and `scenarios.inline`.

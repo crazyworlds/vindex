@@ -9,6 +9,7 @@ scan:
   scan_id: null              # auto-generate if null
   yara_max_blob_size: 67108864   # 64MB, 0 = no limit
   yara_chunk_size: 1048576       # 1MB streaming chunks
+  yara_engine: "auto"            # auto (hybrid YARA-X + yara-python) | yara-x | yara-python
   # Collapse repeated log/EVTX findings for the same rule, asset and primary
   # subject (IP/account/process/path) into one finding with meta.occurrences.
   aggregate_repeats: true
@@ -48,7 +49,9 @@ files:
   exclude:
     - "**/.git/**"
     - "**/node_modules/**"
+    - "**/__pycache__/**"
     - "**/.venv/**"
+    - "**/venv/**"
   max_file_size: 67108864
   follow_symlinks: false
   hash_matching: true
@@ -59,8 +62,10 @@ logs:
   # Log scanning parses each line and evaluates Sigma rules in memory.
   paths: []                  # files, directories or globs (supports .gz)
   exclude: []
-  format: auto               # auto | apache | nginx | json | syslog | kv | raw | csv
-  sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma", "rules/internal/web-logs"]
+  format: auto               # auto | apache | nginx | json | syslog | kv | raw | csv | ... (see docs/configuration.md)
+  # Default: bundled internal web-logs pack (plus the persistent Sigma dir).
+  # Overriding this list replaces the default.
+  # sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
   max_line_length: 65536
   # CSV logs: .csv/.tsv/.csv.gz/.tsv.gz are parsed as CSV automatically in
   # format auto (or force every file with format: csv). Dotted headers expose
@@ -93,6 +98,12 @@ logs:
   # SQLi severity policy: successful requests are HIGH; a successful GET whose
   # response body is at least this many bytes is escalated to CRITICAL.
   sql_injection_critical_bytes: 100000
+  # Direction-aware IOC handling for firewall logs.
+  firewall_filter: true
+  firewall_allowed_actions: [allowed, allow, accept, accepted, permit, permitted, pass, passed, success, ok]
+  firewall_blocked_actions: [blocked, block, deny, denied, drop, dropped, reject, rejected, discard, discarded, failure, failed, fail]
+  firewall_repeat_threshold: 5
+  firewall_inbound_repeat_threshold: 15
 
 evtx:
   # Windows Event Log (.evtx) scanning: records are flattened to Sigma fields
@@ -114,14 +125,22 @@ evtx:
   yara_dirs: []
   auto_log_yara: true       # apply LOG_*/EVTX_* rules from rules.yara_dirs to EVTX
   max_record_length: 65536   # skip record XML larger than this many bytes
+  since: null                # ISO-8601 lower bound; naive values are read as UTC
+  until: null                # ISO-8601 upper bound; naive values are read as UTC
+  external_events: []        # Wazuh/Elastic/Hayabusa timelines for reconciliation
 
 rules:
-  # Downloaded sets live in rules/external/ (ignored); curated packs in rules/internal/.
-  yara_dirs: ["rules/internal/yara", "rules/external/yara", "rules/external/extra/yara"]
+  # Downloaded sets live in rules/external/ (ignored); the curated packs are
+  # bundled in the package (vindex/data/rules/internal, copied to
+  # ~/.local/vindex/internal by `vindex update`) and are part of the defaults.
+  # Overriding a directory list replaces the default, so add the bundled paths
+  # back explicitly (~/.local/vindex/internal/<pack>) if you need them.
+  # Default: bundled internal/yara + the two directories below.
+  # yara_dirs: ["rules/external/yara", "rules/external/extra/yara"]
   # Subset applied to database cells when `yara_db_full` is false. The
   # webshell rules of signature-base cover PHP shells not present in the
-  # curated packs. Set to [] to disable.
-  yara_db_dirs: ["rules/external/extra/yara/signature-base/yara/webshells"]
+  # curated packs.
+  yara_db_dirs: []           # e.g. ["rules/external/extra/yara/signature-base/yara/webshells"]
   # Apply the whole `yara_dirs` set to database cells (default): widest
   # coverage on custom applications. Repeated cell values are matched once and
   # matching runs in worker threads, so it overlaps the file stage. For very
@@ -134,16 +153,14 @@ rules:
     - "**/includes/**"
     - "**/index*.yar"
     - "**/*_index.yar"
-  sigma_dirs: ["rules/external/sigma"]
+  # Default: bundled database packs + rules/external/sigma + rules/external/extra/sigma.
+  # sigma_dirs: ["rules/external/sigma", "rules/external/extra/sigma"]
   sigma_mode: "sql"          # "sql" | "memory" | "auto"
   dsl_dirs: []
-  python_dirs: []
+  # Default: the bundled internal database packs (db, generic, joomla, wordpress,
+  # drupal, magento, moodle, phpmyadmin, prestashop).
+  # python_dirs: ["rules/external/python"]
   cache_dir: "~/.cache/vindex/rules"
-  # Curated database post-exploitation rules (see rules/internal/README.md). Add
-  # them alongside the downloaded sets, and use sigma_mode "memory": pack rules
-  # such as injected-content checks are not translatable to SQL.
-  # sigma_dirs: ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
-  # python_dirs: ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
 
 network:
   # Corporate/NAT/egress ranges that are not RFC1918 (for example the public
@@ -177,7 +194,7 @@ suppress: []
 
 iocs:
   dirs: ["rules/external/iocs"]   # written by `vindex update --only all`
-  misp_files: []   # e.g. ["rules/internal/iocs/misp_export.json"]
+  misp_files: []   # e.g. ["rules/external/iocs/misp_export.json"]
   stix_files: []
   csv_files: []
   # Reverse IOCs (allowlist): never reported as findings. Inline values accept
@@ -199,6 +216,11 @@ update:
   hayabusa_dest: "rules/external/hayabusa"
   extra_rules_dir: "rules/external/extra"
   ioc_dir: "rules/external/iocs"
+  # Persistent install directory (~/.local/vindex by default); `vindex update`
+  # installs here unless --no-persistent is passed.
+  persistent_dir: "~/.local/vindex"
+  # Propose a re-download at scan startup when the install is older than this.
+  freshness_days: 7
   feeds:
     - tweetfeed
     - c2intel-domains
@@ -225,26 +247,28 @@ update:
   # with the same name overrides the standard one. `include` uses shell-style
   # globs on archive paths.
   #
+  # The standard set above already installs signature-base (YARA + C2 IOCs),
+  # YARA-Rules (base archive, GPL-2.0), Trellix, ESET, Citizen Lab, bartblaze,
+  # ReversingLabs, YARA-Forge core, Blocklist Project, Tor and mthcht lists;
+  # uncomment an entry below only to override or extend one of them.
   sources:
-    # Signature-base (Neo23x0) — YARA rules + C2/filename IOCs (DRL 1.1)
-    - name: signature-base
-      kind: yara
-      url: "https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip"
-      include: ["yara/*.yar", "yara/**/*.yar"]
-    - name: signature-base-c2
-      kind: ioc
-      url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt"
-      parser: mixed
+    # Additional signature-base IOC list (not part of the standard set).
     - name: signature-base-filenames
       kind: ioc
       url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/filename-iocs.txt"
       parser: regex_list
 
-    # YARA-Rules community repository (MIT)
-    - name: yara-rules
-      kind: yara
-      url: "https://github.com/Yara-Rules/rules/archive/refs/heads/master.zip"
-      include: ["**/*.yar"]
+    # Override examples (same name as a standard source replaces it).
+    # - name: signature-base
+    #   kind: yara
+    #   url: "https://github.com/Neo23x0/signature-base/archive/refs/heads/master.zip"
+    #   include: ["yara/*.yar", "yara/**/*.yar"]
+    # - name: signature-base-c2
+    #   kind: ioc
+    #   url: "https://raw.githubusercontent.com/Neo23x0/signature-base/master/iocs/c2-iocs.txt"
+    #   parser: mixed
+    #   tags: ["apt", "c2"]
+    #   severity: HIGH
 
     # YARA-Forge override example: "core" is installed by default; uncomment
     # and switch the asset to the "extended" or "full" package for more rules.
@@ -274,7 +298,9 @@ scenarios:
   # Moodle/Drupal admins, generic trigger check). They run at the end of a scan
   # and are skipped when their tables are missing.
   enabled: true
-  dirs: ["rules/internal/scenarios"]
+  # Default: bundled internal scenarios (vindex/data/rules/internal/scenarios;
+  # persistent: ~/.local/vindex/internal/scenarios).
+  # dirs: ["my_scenarios"]
   limit: 500
   inline: []
   # inline:
@@ -287,9 +313,12 @@ scenarios:
   #       SELECT id, email FROM {users} WHERE email LIKE '%@example.test'
 
 output:
+  # Directory used for report files when a handler has no explicit path (and
+  # for the default handlers when output.handlers is empty).
+  output_dir: "~/.local/vindex/results"
   # If no handlers are configured, Vindex writes a self-contained HTML summary
-  # (report_<timestamp>.html) plus complete results/scan_<timestamp>.jsonl and .csv streams,
-  # so every finding is always available.
+  # (scan_<timestamp>.html) plus complete scan_<timestamp>.jsonl and .csv streams
+  # under output_dir, so every finding is always available.
   handlers:
     # Unified output DB: findings, IOCs, timeline, checkpoints, file cache,
     # pseudonymization mappings and scan history. If omitted, the scanner adds
@@ -325,7 +354,7 @@ pseudonymization:
   enabled: false
   ai_output: true                    # also emit *.ai.* files for file handlers
   ai_suffix: ".ai"                   # suffix inserted before the file extension
-  mapping_dir: "~/.cache/vindex/pseudonymization"  # legacy per-scan mapping files only
+  mapping_dir: "~/.local/vindex/pseudonymization"  # legacy per-scan mapping files only
   preserve_fields:                   # never pseudonymize these (non-identifying)
     - "timestamp"
     - "hash_md5"
@@ -339,6 +368,43 @@ pseudonymization:
     # - name: "matricola_dipendente"
     #   pattern: "^MAT-\\d{6}$"
     #   generator: "vindex.pseudo.custom:matricola_generator"
+
+ransomware:
+  # Trees inspected for ransom notes / encrypted-file suffixes. Also enabled
+  # automatically on --auto target trees when indicators are found.
+  paths: []
+
+custody:
+  # Chain-of-custody manifest + run record for scans with input files.
+  manifest: true
+  dir: ""                    # empty = output directory
+
+timeline:
+  enabled: false             # export a Timesketch-compatible timeline CSV
+  scope: "all"               # all | matches
+  path: ""                   # empty = <output_dir>/scan_<ts>_timeline.csv
+  work_dir: ""               # scratch dir for per-worker shards (set at run time)
+
+plaso:
+  enabled: false             # export the timeline as plaso log2timeline (L2T) CSV
+  path: ""                   # empty = <output_dir>/scan_<ts>_plaso.csv
+
+exports:
+  # CSV / key=value network-auth exports analysed as informational context.
+  paths: []
+  internal: []               # legacy; prefer network.internal
+  timezone: "UTC"            # IANA tz for exports without a numeric offset
+
+clean:
+  # Eradication and recovery (`vindex clean ...`).
+  quarantine_dir: "~/.local/vindex/quarantine"
+  backup_dir: "~/.local/vindex/backups"
+  skip_backup: false
+  require_confirmation: true
+  dry_run: false
+  default_action: "quarantine"   # quarantine | delete | restore | ignore
+  max_quarantine_size: 1073741824  # 1 GB
+  quarantine_retention_days: 30
 
 logging:
   level: "INFO"

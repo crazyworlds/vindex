@@ -7,7 +7,8 @@ rules, custom DSL rules, Python callables, and IOCs.
 
 Supported platforms are Linux, Windows and macOS (x86_64 10.13+, arm64 11+;
 wheels for CPython 3.11–3.13, with the 4.5.2 universal2 wheel on older macOS).
-BSD builds `yara-python` and `pydantic-core` from source. Always install inside
+BSD builds third-party extensions from source (Rust toolchain for `pydantic-core`
+and `yara-x`, C compiler/OpenSSL for `yara-python`). Always install inside
 a virtual environment; installing into the system Python is discouraged and
 blocked by default on modern distributions (PEP 668).
 
@@ -23,8 +24,9 @@ pip install .                  # everything: SQLite, YARA, Sigma, EVTX (python-e
 # pip install -e ".[dev]"      # development (editable + pytest + ruff + mypy)
 ```
 
-The `vindex` console script is installed into the environment. Alternatively
-run `python run.py`. Remember to `deactivate` when finished, and delete
+Released versions are published to PyPI as `vindex-dfir`
+(`pip install vindex-dfir`). The `vindex` console script is installed into the
+environment. Alternatively run `python run.py`. Remember to `deactivate` when finished, and delete
 `.venv/` to start over.
 
 ## Upgrading
@@ -58,6 +60,7 @@ reinstall when dependencies change.
 
 ```bash
 vindex init-config --out config.yaml
+vindex init-config --out config.yaml --preset minimal   # essential sections only
 ```
 
 Edit `config.yaml` and set at least `database.uri`. Supported URI schemes:
@@ -70,10 +73,10 @@ Edit `config.yaml` and set at least `database.uri`. Supported URI schemes:
 
 ## First run: download the rules
 
-**Run `vindex update` before anything else.** Vindex only ships the curated
-`rules/internal/` packs; the bulk of the YARA, Sigma and IOC rule sets is
-downloaded. Without this step `rules/external/` is empty and scans find almost
-nothing.
+**Run `vindex update` before anything else.** Vindex only ships the bundled
+internal packs (`vindex/data/rules/internal/`); the bulk of the YARA, Sigma and
+IOC rule sets is downloaded. Without this step `rules/external/` is empty and
+scans find almost nothing.
 
 ```bash
 vindex update            # = --only all: base archives + extra sources + IOC feeds
@@ -122,9 +125,11 @@ vindex scan --no-persistent --config config.yaml --db-uri "sqlite:///target.db"
 The persistent directories are:
 - `~/.local/vindex/rules/yara` — official YARA rule set
 - `~/.local/vindex/rules/sigma` — official Sigma rule set
+- `~/.local/vindex/rules/hayabusa` — Hayabusa-rules trees (EVTX)
 - `~/.local/vindex/rules/extra/{yara,sigma}/<source>` — extra repositories (signature-base, Trellix, …)
 - `~/.local/vindex/iocs/` — one CSV per IOC feed
 - `~/.local/vindex/internal/` — the internal rule packs bundled with Vindex, copied there on every `vindex update`
+- `~/.local/vindex/whitelist/` — user-maintained reverse IOCs (allowlist)
 
 Configure them under `update.persistent_dir` and `update.freshness_days` (see
 `docs/configuration.md`).
@@ -190,19 +195,28 @@ vindex update --config config.yaml
 vindex update --only sources
 vindex update --only feeds
 vindex update --only emergency   # sources + feeds, skip base archives
-vindex update --list
+vindex update --list --no-persistent           # preview the repo-local plan
+vindex update --dry-run --no-persistent        # preview without changes
 ```
 
-`vindex update --only all` refreshes the official YARA
-and SigmaHQ archives (including `rules-emerging-threats`), the standard public
-APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, bartblaze, ReversingLabs,
-YARA-Forge core, Blocklist Project, Tor exit nodes, mthcht awesome-lists), every additional
-repository/IOC list declared under `update.sources`, and the
-feeds listed under `update.feeds`. Set `standard_sources: false` to skip the
-built-in set; user sources are appended and a same-name entry overrides a
-standard one.
-Extra rules land in `rules/external/extra/sigma/<name>` or `rules/external/extra/yara/<name>`;
-IOC sources become one CSV per source in `rules/external/iocs/`.
+`vindex update --only all` refreshes the official YARA-Rules, SigmaHQ
+(including `rules-emerging-threats`) and Hayabusa-rules archives, the standard
+public APT/IOC set (signature-base, Trellix, ESET, Citizen Lab, bartblaze,
+ReversingLabs, YARA-Forge core, Blocklist Project, Tor exit nodes, mthcht
+awesome-lists), every additional repository/IOC list declared under
+`update.sources`, and the feeds listed under `update.feeds`. Set
+`standard_sources: false` to skip the built-in set; user sources are appended
+and a same-name entry overrides a standard one.
+In a persistent install (default) the content lands under
+`~/.local/vindex/` (`rules/yara`, `rules/sigma`, `rules/hayabusa`,
+`rules/extra/<kind>/<name>`, `iocs/`, `internal/`); with `--no-persistent` extra
+rules land in `rules/external/extra/sigma/<name>` or
+`rules/external/extra/yara/<name>` and IOC sources become one CSV per source in
+`rules/external/iocs/`.
+
+`vindex update --list` and `--dry-run` are handled by the repo-local update
+path; because the persistent install is the default, pass `--no-persistent`
+when you only want to list or preview.
 
 ```yaml
 update:
@@ -234,52 +248,69 @@ vindex update --only sources
 vindex update --only all   # default: base + sources + feeds
 ```
 
-Downloads the official YARA-Rules and SigmaHQ archives and flattens them into
-the destination directories.
+Downloads the official YARA-Rules, SigmaHQ and Hayabusa-rules archives and
+flattens them into the destination directories (persistent by default;
+`--no-persistent` writes to `rules/external/`).
 
 ## Update IOC feeds
 
 ```bash
-vindex update --list
 vindex update --only feeds
-vindex update --only feeds --feed tweetfeed,c2intel-domains,et-compromised
 ```
 
-Feeds are normalised to the CSV format read by the IOC loader. `urlhaus` and
-`threatfox` require a free abuse.ch Auth-Key:
+Feeds are normalised to the CSV format read by the IOC loader. The feed set is
+configured under `update.feeds` (defaults: `tweetfeed`, `c2intel-domains`,
+`c2intel-ips`, `et-compromised`, `spamhaus-drop`, `openphish`; `feodo` is also
+available). To change the set, edit `update.feeds` in the config, for example:
+
+```yaml
+update:
+  feeds: [tweetfeed, c2intel-ips, et-compromised]
+```
+
+`urlhaus` and `threatfox` require a free abuse.ch Auth-Key:
 
 ```bash
 export ABUSECH_AUTH_KEY="your-key"
-vindex update --only feeds --feed urlhaus,threatfox
 ```
 
-`--feed all` skips the keyed feeds with a warning when the key is absent. Point
-`iocs.dirs` at the destination directory to use the feeds during a scan.
+`vindex update --only feeds --feed urlhaus,threatfox` is still accepted for
+backward compatibility, but `--feed` is deprecated: it only maps to
+`--only feeds` and does not select individual feeds. Keyed feeds are skipped
+with a warning when the key is absent. Point `iocs.dirs` at the destination
+directory to use the feeds during a scan (persistent mode adds
+`~/.local/vindex/iocs` automatically).
 
 ## Post-exploitation packs
 
-`rules/internal/` ships curated rules for database contents: Joomla/JCE (CVE-2026-48907),
-WordPress options and content, Drupal body fields, plus generic web shell,
-obfuscated JavaScript, SQL injection, reverse shell and credential detection.
-Add them next to the downloaded rule sets:
+Vindex bundles curated rules for database contents in
+`vindex/data/rules/internal/` (copied to `~/.local/vindex/internal/` on
+`vindex update`): the generic `db` pack (code patterns, account anomalies,
+upload profiles, SEO spam), generic web shell, obfuscated JavaScript, SQL
+injection, reverse shell and credential detection, Joomla/JCE (CVE-2026-48907),
+WordPress options and content, Drupal body fields, Magento/PrestaShop/Moodle
+configuration and phpMyAdmin history. The bundled packs are already part of the
+default `rules.sigma_dirs`, `rules.python_dirs`, `logs.sigma_dirs` and
+`scenarios.dirs`, so no extra configuration is needed.
 
-```yaml
-rules:
-  sigma_dirs: ["rules/external/sigma", "rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
-  sigma_mode: memory
-  python_dirs: ["rules/internal/db", "rules/internal/generic", "rules/internal/joomla", "rules/internal/wordpress"]
-```
+If you override a rule directory list, include the bundled paths again
+(`~/.local/vindex/internal/<pack>` in persistent mode, or
+`vindex/data/rules/internal/<pack>` from the source tree), for example
+`sigma_dirs: ["rules/external/sigma", "~/.local/vindex/internal/generic"]`
+alongside your other directories.
 
 Use `sigma_mode: memory` when a pack rule cannot be translated to SQL; the
 push-down optimiser only engages when every active Sigma rule is translatable.
-See `rules/internal/README.md` for the rule catalog and false-positive guidance.
+See `vindex/data/rules/internal/README.md` for the rule catalog and
+false-positive guidance.
 
 ## Correlation scenarios
 
 Scenarios are read-only SQL joins executed after the table scan. The bundled
-ones list every administrator account (with its creation date, no time window)
-for WordPress, Joomla, Magento 2, PrestaShop, Moodle and Drupal 7/8+, plus a
-generic MySQL trigger check:
+ones (enabled by default) list every administrator account (with its creation
+date, no time window) for WordPress, Joomla, Magento 2, PrestaShop, Moodle and
+Drupal 7/8+, Joomla mailbox/burst/never-logged checks, WordPress cloned-hash
+and timestamp-tampering checks, plus a generic MySQL trigger check:
 
 ```bash
 vindex scenarios --config config.yaml        # list active scenarios
@@ -316,12 +347,13 @@ files:
 logs:
   paths: ["/var/log/nginx/*.log*"]
   format: auto
-  sigma_dirs: ["rules/internal/web-logs"]
+  # sigma_dirs defaults to the bundled web-logs pack (plus the persistent
+  # Sigma directory in persistent mode)
 
 evtx:
   paths: ["/evidence/*.evtx"]
   extra_sigma_dirs: []       # added to rules.sigma_dirs for EVTX
-  yara_dirs: ["rules/internal/yara", "rules/external/yara", "rules/external/extra/yara"]
+  yara_dirs: []              # opt-in extra YARA on record XML; LOG_*/EVTX_* from rules.yara_dirs are automatic
 ```
 
 File scanning applies YARA rules, file hashes (sha256/sha1/md5), filename IOCs
@@ -329,8 +361,9 @@ and text IOCs. Log scanning parses Apache/Nginx combined, JSON, syslog,
 `key=value`, raw lines and CSV (`.csv`/`.tsv`, also `.gz`; configurable
 delimiter, quote/escape chars, header or explicit columns, encoding,
 JSON-cell flattening, explicit header→field mapping and custom aliases), evaluates
-the Sigma rules in `logs.sigma_dirs` (default `rules/internal/web-logs`) and
-matches IOCs on every line. Field rules
+the Sigma rules in `logs.sigma_dirs` (default: the bundled `web-logs` pack, in
+persistent mode `~/.local/vindex/internal/web-logs`) and matches IOCs on every
+line. Field rules
 are gated on the fields present in the line, and keyword/negation rules run only
 for their Sigma `logsource`; with `scan.use_processes: true` files are spread
 across worker processes. Findings carry the
@@ -358,9 +391,12 @@ so one large log also parallelizes across workers.
 - `rules.yara_exclude` skips companion files (`utils/`, `deprecated/`,
   `includes/`, `index*.yar`) that are not standalone detections. A file that
   fails to compile is skipped individually; the rest keeps running.
-- YARA is **not** applied to database cells by default (`rules.yara_db_dirs`
-  is empty): the curated Sigma/Python packs cover DB contents, while generic
-  file rules only add noise and scan time.
+- By default the whole `rules.yara_dirs` set is applied to database cells
+  (`rules.yara_db_full: true`); repeated cell values are matched once per
+  compiled set and matching runs in worker threads so it overlaps the file
+  stage. For very large schemas set `rules.yara_db_full: false` and point
+  `rules.yara_db_dirs` at a cheap subset (for example signature-base
+  webshells), or leave it empty to disable YARA on DB cells.
 - `scan.max_workers` defaults to auto (`min(8, cpu_count)`): YARA releases the
   GIL, and 8 workers are typically several times faster than 1–4. Set an
   explicit value to override; disk throughput may become the limit on
@@ -402,19 +438,22 @@ vindex scan --config config.yaml --db-uri "sqlite:///target.db"
 | `--tables` | Comma-separated table list (supports `schema.*`) |
 | `--exclude-tables` | Comma-separated table exclusions |
 | `--files` / `--files-exclude` | File paths to scan / exclude globs (repeatable) |
-| `--files-max-size` / `--follow-symlinks` / `--yara-fast` | File scan limits and YARA fast mode |
+| `--files-max-size` / `--files-yara-timeout` | File size limit and per-file YARA timeout |
+| `--files-follow-symlinks` / `--files-yara-fast` | Follow symlinks; fast YARA mode (boolean flags) |
 | `--logs` / `--logs-exclude` / `--logs-format` / `--logs-sigma-dirs` | Log paths, excludes, format override and Sigma dirs |
-| `--evtx` / `--evtx-exclude` / `--evtx-since` / `--evtx-until` | EVTX paths and time window |
+| `--evtx` / `--evtx-exclude` / `--since` / `--until` | EVTX paths, excludes and time window |
 | `--ransomware` | Directory tree to inspect for ransom notes/encrypted suffixes |
+| `--exports` | CSV/`key=value` network/auth export for informational context |
 | `--external-events` | Wazuh/Elastic/Hayabusa export to reconcile against EVTX |
-| `--timeline` / `--plaso` | Export a Timesketch / plaso timeline CSV |
-| `--no-custody` | Skip the chain-of-custody manifest and run record |
+| `--timeline` / `--timeline-scope` / `--plaso` | Export a Timesketch / plaso timeline CSV |
+| `--no-manifest` | Skip the chain-of-custody manifest and run record |
 | `--batch-size` | Rows per batch (default: from config, 10000) |
 | `--workers` | Parallel table workers (default: auto = min(8, cpu_count)) |
 | `--resume / --no-resume` | Resume from a checkpoint (defaults to config) |
 | `--yara-engine` | `auto` \| `yara-python` \| `yara-x` |
-| `--output TYPE[:PATH]` | Output handler: jsonl, csv, sarif, console, table, html, sqlite |
-| `--output-replace` | Replace configured output handlers with the CLI ones || `--ai-report / --no-ai-report` | Enable pseudonymized `.ai.*` dual output |
+| `--output TYPE[:PATH]` | Output handler: jsonl, csv, sarif, console, table, html, sqlite; merges with configured handlers by type (`@type` replaces one) |
+| `--output-replace` | Replace configured output handlers with the CLI ones |
+| `--ai-report / --no-ai-report` / `--ai-suffix` | Enable pseudonymized `.ai.*` dual output and set its suffix |
 | `--no-cache` | Ignore the compiled-rule cache |
 | `--dry-run` | Show the scan plan without scanning |
 | `-v, --verbose` | Show per-rule skip details and one progress line per file |
@@ -431,7 +470,9 @@ vindex list-tables --db-uri "sqlite:///target.db"
 ## Validate rules
 
 ```bash
-vindex test-rules --rules-dir intel
+vindex test-rules --rules-dir rules/external/sigma
+# or validate only one engine type / emit JSON
+vindex test-rules --rules-dir rules/external/sigma --type sigma --format json
 ```
 
 ## Manage checkpoints
@@ -520,11 +561,12 @@ configuration (see `docs/configuration.md`).
 
 ## Chain of custody and timelines
 
-Every scan writes a chain-of-custody manifest and run record by default. Use
-`--no-custody` to skip it, `--timeline` / `--plaso` to export a chronology:
+Scans that process input files (files, logs, EVTX, exports, ransomware and
+external events) write a chain-of-custody manifest and run record by default.
+Use `--no-manifest` to skip it, `--timeline` / `--plaso` to export a chronology:
 
 ```bash
-vindex scan --config config.yaml --db-uri "sqlite:///target.db" --no-custody
+vindex scan --config config.yaml --db-uri "sqlite:///target.db" --no-manifest
 vindex scan --config config.yaml --evtx "/evidence/*.evtx" --timeline timeline.csv
 vindex scan --config config.yaml --evtx "/evidence/*.evtx" --plaso plaso.csv
 ```
@@ -550,23 +592,31 @@ vindex scan --config config.yaml \
 | `type` | Behaviour |
 |--------|-----------|
 | `jsonl` | One JSON object per match, streamed and flushed per line |
+| `csv` | Complete, streamed one row per finding |
 | `sarif` | SARIF 2.1.0 log written when the scan finishes |
 | `console` | Rich-formatted matches plus a per-table summary |
+| `html` | Self-contained, filterable report written when the scan finishes |
 | `table` | Matches inserted into a SQLite `scan_results` table (needs a database) |
 | `sqlite` | Unified output DB (`path`): findings, IOCs, timeline, checkpoints, file cache, pseudo mappings and scan history. Added automatically when no `sqlite` handler is configured (`~/.local/vindex/vindex_output.sqlite` by default) |
 
-Every JSONL line carries `rule_id`, `rule_type` (`YARA`, `SIGMA_SQL`,
-`SIGMA_MEMORY`, `DSL`, `PYTHON`, `IOC`), `rule_name`, `severity`, `tags`,
-`meta`, `matched_data`, `row_pk`, `table` and an ISO-8601 `timestamp`. For the
-`files` and `logs` modules, `table` is the file path and `row_pk` is the line
-number (logs) or the SHA-256 (files).
+Every JSONL line carries `rule_id`, `rule_type` (`YARA`, `SIGMA_MEMORY`,
+`DSL`, `PYTHON`, `IOC`, `DB_OBJECT`, `CORRELATION`, `SCENARIO`, `RANSOMWARE`,
+`EXTERNAL`, `ANOMALY`; `SIGMA_SQL` is a reserved legacy value), `rule_name`,
+`severity`, `tags`, `meta`, `matched_data`, `row_pk`, `table` and an ISO-8601
+`timestamp`. For the `files` and `logs` modules, `table` is the file path and
+`row_pk` is the line number (logs) or the SHA-256 (files). With no handler
+configured, scan defaults write `<output_dir>/scan_<ts>.{html,jsonl,csv}`
+(default `~/.local/vindex/results`).
 
 ## Environment variables
 
 Settings resolve in this order: defaults → `VINDEX_*` environment variables
 (and a `.env` file in the working directory) → the YAML config → CLI flags.
 Inside the YAML file, `${ENV:VAR}` is expanded from the environment before
-validation (a missing variable becomes an empty string).
+validation (a missing variable becomes an empty string). `VINDEX_*` overrides a
+top-level section with a JSON value (for example
+`VINDEX_LOGGING='{"level":"DEBUG"}'`); flattened names such as
+`VINDEX_LOG_LEVEL` are not supported.
 
 ```bash
 export DB_PASSWORD="s3cret"          # referenced as ${ENV:DB_PASSWORD} in YAML

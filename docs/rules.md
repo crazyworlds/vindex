@@ -1,6 +1,8 @@
 # Rules — Vindex
 
-Vindex supports five rule types: YARA, Sigma, DSL, Python, and IOC.
+Vindex evaluates rules with five engines — YARA, Sigma, DSL, Python and IOC —
+and also reports derived findings (database objects, correlations, scenarios,
+ransomware, exports and anomalies).
 
 ## Rule metadata and severity
 
@@ -12,7 +14,7 @@ explicitly. Each match carries:
 | Field | Meaning |
 |-------|---------|
 | `rule_id` | Engine-prefixed identifier (`sigma:…`, `yara:…`, `python:…`, `ioc:…`) |
-| `rule_type` | `YARA`, `SIGMA_SQL`, `SIGMA_MEMORY`, `DSL`, `PYTHON`, `IOC` |
+| `rule_type` | `YARA`, `SIGMA_MEMORY`, `DSL`, `PYTHON`, `IOC`, `DB_OBJECT`, `CORRELATION`, `SCENARIO`, `RANSOMWARE`, `EXTERNAL`, `ANOMALY` (`SIGMA_SQL` is a reserved legacy value) |
 | `rule_name` | Human-readable title |
 | `severity` | `INFO` \| `LOW` \| `MEDIUM` \| `HIGH` \| `CRITICAL` |
 | `tags` | Tags (e.g. ATT&CK technique IDs) |
@@ -27,8 +29,9 @@ Place `.yar` or `.yara` files in `rules.yara_dirs` for the `files` module and,
 optionally, in `rules.yara_db_dirs` for database cells. By default the whole
 `rules.yara_dirs` set is also applied to database cells (`yara_db_full: true`);
 `yara_db_dirs` selects a smaller subset when full coverage is too expensive.
-Rules are compiled with `yara-python` and scanned against BINARY, TEXT, and
-JSON columns.
+Rules are compiled with the selected engine (`scan.yara_engine`: `auto` by
+default = hybrid YARA-X + `yara-python` fallback; see
+`docs/configuration.md`) and scanned against BINARY, TEXT, and JSON columns.
 
 Applying the full file-oriented YARA set to every database cell is the
 expensive option. Two optimisations make it affordable: matching runs in worker
@@ -53,7 +56,7 @@ rules:
 or list explicit directories in `rules.yara_db_dirs`. Measure with
 `time vindex scan` and choose per target.
 
-Our own YARA rules live in `rules/internal/yara/` and are loaded before the
+Our own YARA rules live in the bundled `vindex/data/rules/internal/yara/` and are loaded before the
 external sets (for example `php_obfuscated_loader.yar`, which detects staged
 `eval(strrev(htmlspecialchars_decode(gzinflate(base64_decode(...)))))` chains
 that generic webshell signatures can miss).
@@ -86,8 +89,15 @@ Two noise filters run automatically:
   crypto-constant signatures produce structural matches on JPEG, ZIP and
   document bytes when applied to arbitrary data.
 
-Both filters are reported in the docs and can be revisited by editing the
-prune list or the `_BINARY_ONLY_YARA_DIRS` constant.
+Additional runtime gates remove false positives without modifying the
+downloaded rules: `capabilities/` and `malware/` YARA families are skipped on
+plain-text log files (other rules, such as webshell detectors, still run); a
+few families are restricted by extension (`PoetRat_Python` only on `.py`,
+`header_evasion` only on `.pdf`); `function_through_object` is skipped on
+client-side JS/TS files; and `invalid_xref_numbers` is suppressed.
+
+These filters can be revisited by editing the prune list or the gate constants
+in `vindex/rules/yara_prune.py` and `vindex/core/file_scanner.py`.
 
 Example (`rules/external/yara/malicious macro.yar`):
 
@@ -104,11 +114,14 @@ rule suspicious_macro
 }
 ```
 
-Rule names are prefixed with the source filename to avoid collisions.
+Rule names are prefixed with the source filename to avoid collisions. A YARA
+hit on a file whose rule name or source path contains `webshell` is raised to
+`CRITICAL` on disk regardless of the upstream tag.
 
 ## Sigma
 
-Place Sigma YAML files in `rules.sigma_dirs`. Two modes are available:
+Place Sigma YAML files in `rules.sigma_dirs`. `rules.sigma_mode` accepts three
+values:
 
 - `sql`: translate the detection to SQL and push filtering to the database.
 - `memory`: evaluate rules in Python over row dictionaries.
@@ -131,7 +144,11 @@ candidates": a 50k-row / 100 MB table scanned in ~2.0 s in memory mode took
 
 Supported detection features:
 
-- field modifiers: `contains`, `startswith`, `endswith`, `re`, `base64`, `all`
+- field modifiers: `contains`, `startswith`, `endswith`, `re` (+`i`), `base64`,
+  `base64offset`, `cidr`, `fieldref`, `windash`, `cased`, `exists`, `all`
+- keyword selections (lists of strings matched against any field)
+- `field: null` matches missing/NULL values; `|exists` tests presence
+- string comparisons are case-insensitive (Sigma default), `|cased` opts out
 - lists are OR-ed unless `|all` is used
 - unmodified values support `*` and `?` wildcards
 - conditions: `and`, `or`, `not`, parentheses, `1 of selection*`,
@@ -157,8 +174,9 @@ configured under `sigma_mapping.overrides` in `config.yaml`.
 ## Log matching
 
 The `logs` module applies the rules in `logs.sigma_dirs` line by line. The
-default is the small curated `rules/internal/web-logs` pack; add
-`rules/external/sigma` for the full SigmaHQ set.
+default is the small curated bundled `web-logs` pack
+(`vindex/data/rules/internal/web-logs`, or `~/.local/vindex/internal/web-logs`
+in persistent mode); add `rules/external/sigma` for the full SigmaHQ set.
 
 Rule selection avoids evaluating thousands of irrelevant predicates per line:
 
@@ -214,7 +232,7 @@ Example (`rules/external/dsl/suspicious_email.json`):
 ## Python
 
 Place `.py` files in `rules.python_dirs`. Each file must expose a callable
-named `rule` that accepts a row dict and returns `bool` or a `RuleMatch`.
+named `rule` that accepts a row dict and returns `bool`, `None` or a `RuleMatch`.
 
 The rule runs in a restricted namespace (no `os`, `subprocess`, `eval`,
 `importlib`).
@@ -270,13 +288,26 @@ In the `files` module the matching scope depends on the file type:
 | --- | --- | --- | --- |
 | Text (PHP, JS, HTML, logs, JSON, …) | yes | yes | full text |
 | PE / ELF / executable extensions | yes | yes | printable strings (`strings`-style, 4+ chars, 8 MB cap) |
-| Images, archives, other binaries | yes | yes | not scanned |
+| ZIP/JAR/OOXML (and other ZIP-format) archives | archive file only | archive file | members scanned in memory (bounded) |
+| Images, other binaries | yes | yes | not scanned |
 
-Hashes are always computed and matched, so a known malware sample is detected
-whatever its format. Content indicators are restricted to text and to the
-printable strings extracted from executables: decoding arbitrary binary data
-makes short domains match byte noise inside JPEGs, which produced thousands of
-false positives in testing.
+Hashes are always computed and matched on the outer file, so a known malware
+sample is detected whatever its format. Content indicators are restricted to
+text and to the printable strings extracted from executables: decoding
+arbitrary binary data makes short domains match byte noise inside JPEGs, which
+produced thousands of false positives in testing. ZIP-format archives
+(`PK\x03\x04` magic, including JAR, DOCX/XLSX/PPTX and similar) are opened in
+memory and their members evaluated with YARA and filename/content IOCs; nested
+archives are followed up to depth 2, at most 1024 members, 8 MB per member and
+32 MB total, encrypted or oversized members are skipped, and member findings
+carry `meta.archive_member` / `matched_data.archive_member`.
+
+To cut incidental matches, textual IOC hits (domain/URL/CIDR/IP) are ignored in
+documentation files (README/LICENSE/docs, Markdown/RST/AsciiDoc), in SVG files
+and in comment-only source-code locations; vendored dependency directories
+(`vendor/`, `node_modules/`, etc.) skip filename/content IOC matching entirely
+(hash matches are still kept); CIDR hits in `.json`/`.php` config files and
+domain hits in `.ini`/blocklist files are skipped.
 
 Example CSV (`rules/external/iocs/hashes.csv`):
 
@@ -295,7 +326,8 @@ per dialect and a mapping from aliases to table-name suffixes:
 ```yaml
 scenarios:
   enabled: true
-  dirs: ["rules/internal/scenarios"]
+  # dirs defaults to the bundled scenarios
+  # (vindex/data/rules/internal/scenarios; persistent: ~/.local/vindex/internal/scenarios)
   limit: 500
   inline:
     - name: Administrator created recently
@@ -323,19 +355,23 @@ write/DDL/file keywords (`INTO`, `LOAD_FILE`, `COPY`, `SET`, …) are rejected,
 and the connector runs the statement without autocommit writes. A scenario
 whose tables are missing is skipped silently.
 
-Bundled scenarios in `rules/internal/scenarios/`:
+Bundled scenarios in `vindex/data/rules/internal/scenarios/` (enabled by
+default; no time window is applied, compare reported dates with the incident
+timeline):
 
 | Scenario | Tables |
 |---|---|
 | WordPress administrator accounts | `*_users` + `*_usermeta` |
+| WordPress accounts sharing an identical password hash | `*_users` + `*_usermeta` |
+| WordPress user timestamp tampering or cloned password hash | `*_users` + `*_usermeta` |
 | Joomla Super User accounts | `*_users` + `*_user_usergroup_map` |
-| Magento 2 administrator created recently | `admin_user` + `authorization_role` |
+| Magento 2 administrator accounts | `admin_user` + `authorization_role` |
 | PrestaShop SuperAdmin employee | `employee` |
-| Moodle site administrator created recently | `user` + `config` |
-| Drupal 7 administrator created recently | `users` + `users_roles` |
-| Drupal 8+ administrator created recently | `users_field_data` + `users_roles` |
+| Moodle site administrator accounts | `user` + `config` |
+| Drupal 7 administrator accounts | `users` + `users_roles` |
+| Drupal 8+ administrator accounts | `users_field_data` + `users_roles` |
 | Joomla Super User with personal or disposable mailbox | `*_users` + `*_user_usergroup_map` |
-| Joomla administrator accounts created in the same minute | `*_users` + `*_user_usergroup_map` |
+| Joomla administrator accounts created in a burst | `*_users` + `*_user_usergroup_map` |
 | Joomla Super User that never logged in | `*_users` + `*_user_usergroup_map` |
 | Suspicious MySQL triggers touching auth or config tables | `TRIGGERS` |
 
@@ -358,11 +394,15 @@ in the `sql` module:
 
 ## Bundled post-exploitation packs
 
-`rules/internal/` contains curated rules for database contents: Joomla/JCE
-(CVE-2026-48907), WordPress options and content, Drupal body fields, plus generic
-web shell, obfuscated JavaScript, SQL injection, reverse shell and credential
-detection. Add the pack directories to `rules.sigma_dirs` and
-`rules.python_dirs`; see `rules/internal/README.md` for the catalog and interpretation
+`vindex/data/rules/internal/` (copied to `~/.local/vindex/internal/` by
+`vindex update`) contains curated rules for database contents: the generic `db`
+pack (code patterns, account anomalies, upload profiles, SEO spam), Joomla/JCE
+(CVE-2026-48907), WordPress options and content, Drupal body fields, plus
+generic web shell, obfuscated JavaScript, SQL injection, reverse shell and
+credential detection. The bundled packs are part of the default `rules.sigma_dirs`,
+`rules.python_dirs`, `logs.sigma_dirs` and `scenarios.dirs`; if you override
+those lists, add the bundled directories back explicitly. See
+`vindex/data/rules/internal/README.md` for the catalog and interpretation
 guidance.
 
 ## THOR / Nextron signatures
@@ -395,8 +435,10 @@ To get equivalent coverage, point `update.sources` at the public upstreams:
 Citizen Lab YARA attribution: the rules downloaded from
 `citizenlab/malware-signatures` are © The Citizen Lab, University of Toronto,
 licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Vindex
-does not bundle them; `vindex update` downloads them at the user's request and
-keeps the upstream README alongside the rules. The indicator repository
+does not bundle them in the package; they are part of the default standard
+sources installed by `vindex update` (disable them with
+`standard_sources: false`), and the upstream README is kept alongside the rules.
+The indicator repository
 (`citizenlab/malware-indicators`) is CC BY-NC-SA 4.0, so it is **not** part of
 the default sources: enable it only for non-commercial use and keep the
 share-alike terms.
