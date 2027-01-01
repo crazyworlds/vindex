@@ -464,8 +464,11 @@ output database.
 
 `vindex logins` reads firewall and system logs on demand (no Sigma/YARA/IOC
 rules) and extracts admin, VPN and system login events with user, source IP,
-host, service, status and locator. It accepts files, directories, globs, CSV
-exports and `.evtx` files:
+host, service, status and locator. It accepts files, directories (walked
+recursively; symlinked directories are not followed), globs, gzip logs, CSV/TSV
+exports and `.evtx` files. With `--format auto` each file is recognized
+automatically: EVTX by extension or magic header, CSV/TSV (including `.gz`) by
+extension, and all other text logs line by line:
 
 ```bash
 vindex logins /var/log/auth.log /evidence/fortigate.log

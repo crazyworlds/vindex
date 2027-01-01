@@ -772,11 +772,17 @@ extractors cover:
 - Windows EVTX logon events (`4624`/`4625`/`4634`/`4647`/`4648`/`4776`,
   RDP session events).
 
+Paths can be files, directories (walked recursively; symlinked directories are
+not followed), globs, gzip logs and CSV/TSV exports. With `--format auto` each
+file is recognized automatically: EVTX by extension or magic header,
+CSV/TSV (including `.gz`) by extension, and all other text logs line by line;
+`--exclude` skips matching paths. `--kind`, `--status`, `--since`/`--until`
+filter the results.
+
 The optional `--output` report is standalone: `html` is a self-contained
 filterable report (accounts, events, top sources), `csv` and `json` carry every
 extracted event plus the summary. `--max-events` caps only the HTML event table
-(default 5000; `0` = unlimited). `--format auto` detects the log format per
-line/file; `--kind`, `--status`, `--since`/`--until` filter the results.
+(default 5000; `0` = unlimited).
 
 ---
 
