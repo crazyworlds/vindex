@@ -643,18 +643,67 @@ def _locator(row: dict[str, Any]) -> tuple[str, str, str]:
     return "sql", "How to find it (SQL)", query
 
 
+def _mark_string_context(value: Any, marks: list[tuple[str, str]], counter: list[int]) -> Any:
+    """Insert unique markers around matched substrings inside context snippets.
+
+    The value is still serialized with ``json.dumps`` so the JSON layout and
+    copy/paste behaviour are unchanged; markers are converted to ``<mark>``
+    only after HTML escaping.
+    """
+
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        match = value.get("match")
+        for key, item in value.items():
+            if (
+                key == "context"
+                and isinstance(item, str)
+                and isinstance(match, str)
+                and match
+                and match in item
+            ):
+                index = item.find(match)
+                counter[0] += 1
+                start = f"@@VINDEX_MARK_{counter[0]}_START@@"
+                end = f"@@VINDEX_MARK_{counter[0]}_END@@"
+                marks.append((start, end))
+                out[key] = item[:index] + start + match + end + item[index + len(match):]
+            else:
+                out[key] = _mark_string_context(item, marks, counter)
+        return out
+    if isinstance(value, list):
+        return [_mark_string_context(item, marks, counter) for item in value]
+    return value
+
+
+def _render_string_context(value: Any) -> str:
+    """Render a ``string_context`` value as escaped JSON with <mark> hits."""
+
+    marks: list[tuple[str, str]] = []
+    marked = _mark_string_context(value, marks, [0])
+    rendered = _esc(json.dumps(marked, ensure_ascii=False, indent=2, default=str))
+    for start, end in marks:
+        rendered = rendered.replace(start, "<mark>", 1)
+        rendered = rendered.replace(end, "</mark>", 1)
+    return rendered
+
+
 def _kv_rows(data: dict[str, Any], empty_msg: str) -> str:
     if not data:
         return f'<tr><td class="ev-empty" colspan="2">{empty_msg}</td></tr>'
     out: list[str] = []
     for key, value in data.items():
-        if isinstance(value, (dict, list)):
-            rendered = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+        if key == "string_context" and isinstance(value, (dict, list)):
+            rendered_html = _render_string_context(value)
         else:
-            rendered = str(value)
+            if isinstance(value, (dict, list)):
+                rendered = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+            else:
+                rendered = str(value)
+            rendered_html = _esc(rendered)
         out.append(
             f'<tr><th>{_esc(key)}</th>'
-            f'<td><pre class="val">{_esc(rendered)}</pre></td></tr>'
+            f'<td><pre class="val">{rendered_html}</pre></td></tr>'
         )
     return "".join(out)
 
@@ -921,7 +970,7 @@ def _group_logs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str], dict[str, Any]] = {}
     for row in rows:
         meta = row.get("meta") or {}
-        client = str(meta.get("remote_addr") or "")
+        client = str(meta.get("client_ip") or meta.get("remote_addr") or "")
         suffix = f"client:{client}" if client else f"file:{meta.get('file') or ''}"
         key = (str(row.get("rule_id") or ""), suffix)
         entry = groups.get(key)
@@ -1260,8 +1309,6 @@ def _logs_group_html(entry: dict[str, Any]) -> str:
     target_counts: Counter[str] = Counter()
     channel_counts: Counter[str] = Counter()
     event_id_counts: Counter[str] = Counter()
-    first_time: datetime | None = None
-    last_time: datetime | None = None
     for row in rows:
         row_meta = row.get("meta") or {}
         weight = _row_occurrences(row)
@@ -1273,15 +1320,7 @@ def _logs_group_html(entry: dict[str, Any]) -> str:
             channel_counts[str(row_meta["channel"])] += weight
         if row_meta.get("event_id") not in (None, ""):
             event_id_counts[str(row_meta["event_id"])] += weight
-        for candidate in (
-            row_meta.get("first_seen"),
-            row.get("timestamp"),
-            row_meta.get("last_seen"),
-        ):
-            when = _parse_time(candidate)
-            if when is not None:
-                first_time = when if first_time is None or when < first_time else first_time
-                last_time = when if last_time is None or when > last_time else last_time
+    first_time, last_time = _event_bounds(rows)
 
     stats = [_plural(count, "finding")]
     if target_counts:
@@ -1292,10 +1331,31 @@ def _logs_group_html(entry: dict[str, Any]) -> str:
         stats.append(f"{_fmt_int(len(event_id_counts))} event ID(s)")
     stats.append(_plural(len(file_counts), "file"))
     if first_time and last_time:
-        stats.append(f"{_format_when(first_time)} &rarr; {_format_when(last_time)}")
+        if first_time == last_time:
+            stats.append(f"Event: {_format_event_when(first_time)}")
+        else:
+            stats.append(
+                f"Events: {_format_event_when(first_time)} \u2192 "
+                f"{_format_event_when(last_time)}"
+            )
 
-    client = meta.get("remote_addr")
+    client = meta.get("client_ip") or meta.get("remote_addr")
     key_label = f"client {client}" if client else str(meta.get("file") or "")
+    http_counts, http_sensitive = _status_distribution(rows)
+    http_chips = ""
+    if http_counts:
+        if sum(http_counts.values()) > 1 or len(http_counts) > 1:
+            http_chips += _status_distribution_html(http_counts, http_sensitive)
+        else:
+            only_status = next(iter(http_counts))
+            http_chips += _http_status_chip(
+                only_status,
+                f"HTTP {only_status}",
+                sensitive=only_status in http_sensitive,
+            )
+    size_chip = _response_size_summary_html(rows)
+    if size_chip:
+        http_chips += (" " if http_chips else "") + size_chip
     occurrence_blocks: list[str] = []
     if target_counts and len(target_counts) < count:
         occurrence_blocks.append(_target_table("Top targets", target_counts))
@@ -1328,6 +1388,7 @@ def _logs_group_html(entry: dict[str, Any]) -> str:
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
     <span class="chip">{_esc(entry['rule_type'])}</span>
+    {http_chips}
     <span class="chip gcount">{_fmt_int(count)} grouped</span>
     {ioc_control}
     <span class="fmeta mono">{_esc(key_label)}</span>
@@ -1411,6 +1472,36 @@ def _finding_body(row: dict[str, Any], count: int = 1) -> str:
     rule_id_line = f'<div class="frule mono">{_esc(rule_id)}</div>' if row["rule_name"] else ""
     table = row["table"] or "&mdash;"
     meta = row.get("meta") or {}
+    occurrences = _row_occurrences(row)
+    is_log_event = (
+        str(row.get("origin") or "") in ("logs", "evtx")
+        or str(meta.get("module") or "") in ("logs", "evtx")
+        or bool(meta.get("log_format"))
+    )
+    first_event, last_event = (
+        _event_bounds([row]) if is_log_event else (None, None)
+    )
+    grouped_events = (
+        occurrences > 1
+        or bool(meta.get("aggregated"))
+        or (
+            first_event is not None
+            and last_event is not None
+            and first_event != last_event
+        )
+    )
+    ts_html = _esc(ts)
+    if is_log_event and first_event is not None:
+        if grouped_events and last_event is not None and last_event != first_event:
+            ts_html = (
+                f"Events: {_format_event_when(first_event)} \u2192 "
+                f"{_format_event_when(last_event)}"
+            )
+        elif grouped_events:
+            ts_html = f"Events: {_format_event_when(first_event)}"
+        else:
+            ts_html = _format_event_when(first_event)
+    http_chips = _row_http_chips(row, grouped=grouped_events)
     extra_chips = ""
     ioc_control = ""
     ioc_details = ""
@@ -1446,9 +1537,10 @@ def _finding_body(row: dict[str, Any], count: int = 1) -> str:
     <span class="badge b-{sev_cls}">{_esc(sev)}</span>
     <span class="fname">{_esc(rule_name)}</span>
     <span class="chip">{_esc(row['rule_type'])}</span>
+    {http_chips}
     {extra_chips}
     {ioc_control}
-    <span class="fmeta mono">{_esc(table)} &middot; pk {_esc(row['row_pk'])} &middot; {_esc(ts)}</span>
+    <span class="fmeta mono">{_esc(table)} &middot; pk {_esc(row['row_pk'])} &middot; {ts_html}</span>
   </div>
   {rule_id_line}
   <div class="ftags">{tags}</div>
@@ -1465,7 +1557,7 @@ def _finding_html(row: dict[str, Any]) -> str:
     rule_key = row.get("rule_name") or row.get("rule_id") or ""
     ioc_attr = f' data-ioc-key="{_esc(_ioc_key(row))}"' if _is_ioc_row(row) else ""
     return f"""
-<article class="finding" data-sev="{_esc(row['severity'])}" data-origin="{_esc(row['origin'])}" data-module="{_esc(row['origin'])}" data-rule-type="{_esc(row.get('rule_type') or '')}" data-count="1" data-rule="{_esc(rule_key)}"{ioc_attr}>
+<article class="finding" data-sev="{_esc(row['severity'])}" data-origin="{_esc(row['origin'])}" data-module="{_esc(row['origin'])}" data-rule-type="{_esc(row.get('rule_type') or '')}" data-count="{_row_occurrences(row)}" data-rule="{_esc(rule_key)}"{ioc_attr}>
   {_finding_body(row)}
 </article>"""
 
@@ -1500,6 +1592,259 @@ def _format_when(value: datetime | None) -> str:
     if value is None:
         return ""
     return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+_MONTH_SHORT = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+
+def _parse_time_any(value: Any) -> datetime | None:
+    """Parse a timestamp preserving its original timezone offset when possible."""
+
+    if isinstance(value, datetime):
+        when = value
+    elif isinstance(value, str) and value:
+        try:
+            when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return when
+
+
+def _format_event_when(value: datetime | None) -> str:
+    """Compact human timestamp used for event times: ``18/Feb/2026 08:28``."""
+
+    if value is None:
+        return ""
+    return (
+        f"{value.day:02d}/{_MONTH_SHORT[value.month - 1]}/{value.year:04d} "
+        f"{value.hour:02d}:{value.minute:02d}"
+    )
+
+
+def _event_bounds(rows: list[dict[str, Any]]) -> tuple[datetime | None, datetime | None]:
+    first: datetime | None = None
+    last: datetime | None = None
+    for row in rows:
+        meta = row.get("meta") or {}
+        candidates = [
+            candidate
+            for candidate in (
+                meta.get("event_first"),
+                meta.get("first_seen"),
+                meta.get("event_time"),
+                meta.get("event_last"),
+                meta.get("last_seen"),
+            )
+            if candidate not in (None, "")
+        ]
+        if not candidates:
+            candidates = [row.get("timestamp")]
+        for candidate in candidates:
+            when = _parse_time_any(candidate)
+            if when is None:
+                continue
+            if first is None or when < first:
+                first = when
+            if last is None or when > last:
+                last = when
+    return first, last
+
+
+def _row_http_status(row: dict[str, Any]) -> int | None:
+    meta = row.get("meta") or {}
+    for key in ("http_status", "status"):
+        value = meta.get(key)
+        if value is None:
+            continue
+        try:
+            status = int(str(value).strip())
+        except (TypeError, ValueError):
+            continue
+        if 100 <= status <= 599:
+            return status
+    return None
+
+
+def _row_response_size(row: dict[str, Any]) -> int | None:
+    meta = row.get("meta") or {}
+    for key in (
+        "response_size",
+        "body_bytes_sent",
+        "sent_bytes",
+        "bytes_read",
+        "sc-bytes",
+    ):
+        value = meta.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def _row_path(row: dict[str, Any]) -> str:
+    meta = row.get("meta") or {}
+    path = meta.get("path") or meta.get("uri") or meta.get("url")
+    if path:
+        return str(path)
+    data = row.get("matched_data") or {}
+    if isinstance(data, dict):
+        path = data.get("path") or data.get("uri") or data.get("url")
+        if path:
+            return str(path)
+    return ""
+
+
+_SENSITIVE_PATH_TOKENS = (
+    "admin",
+    "wp-login",
+    "wp-config",
+    "xmlrpc",
+    "phpmyadmin",
+    "phpinfo",
+    "setup",
+    "install",
+    "config",
+    "login",
+    "signin",
+    "dashboard",
+    "backup",
+    ".env",
+    ".git",
+    "webshell",
+    "shell.php",
+    "/shell",
+    "/cmd",
+    "/upload",
+    "/debug",
+    "/console",
+    "/cgi-bin",
+    "/etc/passwd",
+    "/actuator",
+    "/server-status",
+)
+
+
+def _is_sensitive_path(path: str) -> bool:
+    text = str(path or "").lower()
+    return bool(text) and any(token in text for token in _SENSITIVE_PATH_TOKENS)
+
+
+def _http_status_class(status: int, sensitive: bool = False) -> str:
+    if 200 <= status < 300:
+        return "http-2xx http-sensitive" if sensitive else "http-2xx"
+    if status in (401, 403):
+        return "http-auth"
+    if status == 404:
+        return "http-404"
+    if 500 <= status < 600:
+        return "http-5xx"
+    if 400 <= status < 500:
+        return "http-4xx"
+    if 300 <= status < 400:
+        return "http-3xx"
+    return "http-other"
+
+
+def _http_status_chip(
+    status: int, label: str | None = None, *, sensitive: bool = False
+) -> str:
+    css = _http_status_class(status, sensitive)
+    text = label if label is not None else f"HTTP {status}"
+    title = f"HTTP {status}"
+    if sensitive and 200 <= status < 300:
+        title += " on sensitive path"
+    return (
+        f'<span class="chip http-chip {css}" data-http-status="{status}" '
+        f'title="{_esc(title)}">{_esc(text)}</span>'
+    )
+
+
+def _response_size_chip(size: int, label: str | None = None) -> str:
+    text = label if label is not None else _fmt_bytes(size)
+    return (
+        f'<span class="chip http-size" data-response-size="{size}" '
+        f'title="Response size: {_fmt_int(size)} bytes">{_esc(text)}</span>'
+    )
+
+
+def _status_distribution(
+    rows: list[dict[str, Any]],
+) -> tuple[Counter[int], set[int]]:
+    counts: Counter[int] = Counter()
+    sensitive: set[int] = set()
+    for row in rows:
+        status = _row_http_status(row)
+        if status is None:
+            continue
+        weight = _row_occurrences(row)
+        counts[status] += weight
+        if 200 <= status < 300 and _is_sensitive_path(_row_path(row)):
+            sensitive.add(status)
+    return counts, sensitive
+
+
+def _status_distribution_html(counts: Counter[int], sensitive: set[int]) -> str:
+    if not counts:
+        return ""
+    ordered = list(counts.items())
+    parts = [
+        _http_status_chip(
+            status,
+            f"{status}: {_fmt_int(count)}",
+            sensitive=status in sensitive,
+        )
+        for status, count in ordered
+    ]
+    return (
+        '<span class="http-dist" aria-label="HTTP status distribution">'
+        + ' <span class="http-sep">&middot;</span> '.join(parts)
+        + "</span>"
+    )
+
+
+def _response_size_summary_html(rows: list[dict[str, Any]]) -> str:
+    sizes = [
+        size
+        for row in rows
+        if (size := _row_response_size(row)) is not None
+    ]
+    if not sizes:
+        return ""
+    smallest, largest = min(sizes), max(sizes)
+    if smallest == largest:
+        return _response_size_chip(smallest)
+    return _response_size_chip(
+        largest,
+        f"{_fmt_bytes(smallest)}\u2013{_fmt_bytes(largest)}",
+    )
+
+
+def _row_http_chips(row: dict[str, Any], grouped: bool = False) -> str:
+    counts, sensitive = _status_distribution([row])
+    bits = ""
+    if counts:
+        if grouped or sum(counts.values()) > 1 or len(counts) > 1:
+            bits += _status_distribution_html(counts, sensitive)
+        else:
+            status = next(iter(counts))
+            bits += _http_status_chip(
+                status,
+                f"HTTP {status}",
+                sensitive=status in sensitive,
+            )
+    size = _row_response_size(row)
+    if size is not None:
+        bits += (" " if bits else "") + _response_size_chip(size)
+    return bits
 
 
 def _plural(count: int, singular: str, plural: str | None = None) -> str:
@@ -2342,6 +2687,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
         '<b>Triage exclusions</b>'
         '<span><span id="iocExcludedCount">0</span> IOC(s) excluded</span>'
         '<span><span id="ruleExcludedCount">0</span> rule(s) excluded</span>'
+        '<button type="button" id="exportFlagged" title="Download flagged findings as CSV">Export Flagged</button>'
         '<button type="button" id="iocCopy">Copy whitelist CSV</button>'
         '<button type="button" id="iocRestore">Restore all</button>'
         '<span class="note">Exclusions are kept in this browser only; copy the '
@@ -2571,6 +2917,16 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   .fhead{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}}
   .fname{{font-weight:600;font-size:15px;}}
   .chip{{background:var(--panel-2);border:1px solid var(--border);border-radius:4px;padding:1px 7px;font-size:11px;color:var(--muted);}}
+  .http-chip,.http-size{{font-variant-numeric:tabular-nums;white-space:nowrap;}}
+  .http-chip.http-2xx{{background:rgba(46,160,67,.14);border-color:rgba(46,160,67,.45);color:#3fb950;}}
+  .http-chip.http-2xx.http-sensitive{{background:rgba(212,167,44,.16);border-color:rgba(212,167,44,.5);color:var(--medium);}}
+  .http-chip.http-auth{{background:rgba(68,147,248,.12);border-color:rgba(139,152,165,.55);color:#8fb8e8;}}
+  .http-chip.http-404{{background:rgba(110,118,129,.16);border-color:rgba(110,118,129,.5);color:var(--muted);}}
+  .http-chip.http-5xx{{background:rgba(209,36,47,.14);border-color:rgba(209,36,47,.5);color:#ff7b72;}}
+  .http-chip.http-3xx,.http-chip.http-4xx{{background:rgba(68,147,248,.08);border-color:rgba(68,147,248,.3);color:var(--accent);}}
+  .http-dist{{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;}}
+  .http-sep{{color:var(--muted);font-size:11px;}}
+  pre.val mark,pre.code mark,.sample mark{{background:rgba(212,167,44,.30);color:inherit;padding:0 1px;border-radius:2px;}}
   .fmeta{{color:var(--muted);font-size:12px;margin-left:auto;}}
   .finding.group{{background:linear-gradient(180deg,rgba(68,147,248,.04),var(--panel) 40%);}}
   .gcount{{background:rgba(68,147,248,.14);border-color:rgba(68,147,248,.4);color:var(--accent);}}
@@ -2838,6 +3194,7 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
   var resetFilters = document.getElementById('resetFilters');
   var exportVisibleCsv = document.getElementById('exportVisibleCsv');
   var exportEntitiesCsv = document.getElementById('exportEntitiesCsv');
+  var exportFlagged = document.getElementById('exportFlagged');
   var moduleFilter = document.getElementById('moduleFilter');
   var viewFindingsBtn = document.getElementById('viewFindings');
   var viewEntitiesBtn = document.getElementById('viewEntities');
@@ -3064,14 +3421,23 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
       if (el.textContent) parts.push(el.textContent);
     }});
     var src = parts.join(' ');
-    var re = /\\d{{4}}-\\d{{2}}-\\d{{2}}[T ]\\d{{2}}:\\d{{2}}:\\d{{2}}(?:\\.\\d+)?(?:\\s*UTC|[Zz]|[+-]\\d{{2}}:?\\d{{2}})?/g;
     var times = [];
     var m;
+    var re = /\\d{{4}}-\\d{{2}}-\\d{{2}}[T ]\\d{{2}}:\\d{{2}}:\\d{{2}}(?:\\.\\d+)?(?:\\s*UTC|[Zz]|[+-]\\d{{2}}:?\\d{{2}})?/g;
     while ((m = re.exec(src)) !== null) {{
       var raw = m[0].replace(/\\s*UTC$/i, 'Z').replace(' ', 'T');
       raw = raw.replace(/(\\.\\d{{3}})\\d+/, '$1');
       var ms = Date.parse(raw);
       if (!isNaN(ms)) times.push(ms);
+    }}
+    var months = {{jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11}};
+    var evtRe = /\\b(\\d{{2}})\\/([A-Za-z]{{3}})\\/(\\d{{4}}) (\\d{{2}}):(\\d{{2}})(?::(\\d{{2}}))?\\b/g;
+    while ((m = evtRe.exec(src)) !== null) {{
+      var mon = months[(m[2] || '').toLowerCase()];
+      if (mon === undefined) continue;
+      var evtMs = Date.UTC(parseInt(m[3], 10), mon, parseInt(m[1], 10),
+        parseInt(m[4], 10), parseInt(m[5], 10), parseInt(m[6] || '0', 10));
+      if (!isNaN(evtMs)) times.push(evtMs);
     }}
     if (!times.length) return ['', ''];
     return [String(Math.min.apply(null, times)), String(Math.max.apply(null, times))];
@@ -3418,6 +3784,59 @@ def _render(title: str, entries: list[dict[str, Any]], summary: dict[str, Any]) 
     var link = document.createElement('a');
     link.href = url;
     link.download = 'vindex-findings-filtered.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function(){{ URL.revokeObjectURL(url); }}, 1000);
+  }});
+  if (exportFlagged) exportFlagged.addEventListener('click', function(){{
+    var lines = ['severity,origin,rule_type,rule,count,triage,http_status,response_size,event_first,event_last,meta,snippet'];
+    function msIso(value){{
+      if (!value) return '';
+      var n = parseInt(value, 10);
+      if (isNaN(n)) return '';
+      try {{ return new Date(n).toISOString(); }} catch (e) {{ return ''; }}
+    }}
+    function extractSnippet(a){{
+      var texts = [];
+      Array.prototype.forEach.call(a.querySelectorAll('.sample pre.val, .codewrap pre.code'), function(pre){{
+        if (pre && pre.textContent) texts.push(pre.textContent.trim());
+      }});
+      if (!texts.length) {{
+        var pre = a.querySelector('pre.val, pre.code');
+        if (pre && pre.textContent) texts.push(pre.textContent.trim());
+      }}
+      return texts.slice(0, 3).join(' | ').replace(/\\s+/g, ' ').slice(0, 600);
+    }}
+    arts.forEach(function(a){{
+      if (a.getAttribute('data-triage') !== 'flagged') return;
+      var fmeta = a.querySelector('.fmeta');
+      var statusChips = Array.prototype.slice.call(a.querySelectorAll('.http-chip'))
+        .map(function(c){{ return (c.textContent || '').trim(); }})
+        .filter(function(v){{ return v; }});
+      var sizeChips = Array.prototype.slice.call(a.querySelectorAll('.http-size'))
+        .map(function(c){{ return (c.textContent || '').trim(); }})
+        .filter(function(v){{ return v; }});
+      lines.push([
+        csvField(a.getAttribute('data-sev') || ''),
+        csvField(a.getAttribute('data-origin') || ''),
+        csvField(a.getAttribute('data-rule-type') || ''),
+        csvField(a.getAttribute('data-rule') || ''),
+        csvField(a.getAttribute('data-count') || '1'),
+        csvField(a.getAttribute('data-triage') || 'flagged'),
+        csvField(statusChips.join('; ')),
+        csvField(sizeChips.join('; ')),
+        csvField(msIso(a.getAttribute('data-ts-start'))),
+        csvField(msIso(a.getAttribute('data-ts-end'))),
+        csvField(fmeta ? fmeta.textContent.trim() : ''),
+        csvField(extractSnippet(a))
+      ].join(','));
+    }});
+    var blob = new Blob([lines.join('\\n') + '\\n'], {{type:'text/csv;charset=utf-8'}});
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'vindex-findings-flagged.csv';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

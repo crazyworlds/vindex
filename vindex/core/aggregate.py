@@ -221,6 +221,8 @@ def _aggregate(items: list[RuleMatch], key: tuple[str, str, str, str, str, str])
             "occurrences": total_occurrences,
             "first_seen": first_seen.isoformat() if first_seen else None,
             "last_seen": last_seen.isoformat() if last_seen else None,
+            "event_first": first_seen.isoformat() if first_seen else None,
+            "event_last": last_seen.isoformat() if last_seen else None,
             "aggregation_key": {
                 "host": key[2],
                 "event": key[3],

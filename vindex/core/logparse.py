@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import csv
 import html
+import ipaddress
 import json
 import re
 import shlex
 import unicodedata
+from datetime import UTC, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote_plus
@@ -22,6 +24,7 @@ _APACHE = re.compile(
     r'\[(?P<time_local>[^\]]+)\] "(?P<request>[^"]*)" '
     r'(?P<status>\d{3}) (?P<body_bytes_sent>\S+)'
     r'(?: "(?P<referer>[^"]*)" "(?P<user_agent>[^"]*)")?'
+    r'(?P<extra>.*)$'
 )
 _SYSLOG = re.compile(
     r"^(?P<timestamp>[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+"
@@ -404,7 +407,7 @@ _ALIASES: dict[str, tuple[str, ...]] = {
         "useragent",
     ),
     "referer": ("cs-referer", "referrer", "http_referer"),
-    "body_bytes_sent": ("bytes", "sc-bytes", "size"),
+    "body_bytes_sent": ("bytes", "sc-bytes", "size", "bytes_read", "sent_bytes"),
     # Linux Audit
     "audit_type": ("type",),
     "pid": ("process_id",),
@@ -1080,10 +1083,124 @@ def parse_line(line: str, fmt: str = "auto") -> tuple[dict[str, Any], str]:
     return fields, selected
 
 
+_PRIVATE_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("::/128"),
+)
+
+
+def _parse_ip_candidate(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    text = str(value or "").strip().strip('"').strip("'")
+    if not text or text.lower() in ("-", "unknown", "null"):
+        return None
+    if text.startswith("["):
+        host = text[1:].split("]", 1)[0]
+        text = host
+    elif text.count(":") == 1:
+        host, port = text.rsplit(":", 1)
+        if port.isdigit():
+            text = host
+    try:
+        return ipaddress.ip_address(text)
+    except ValueError:
+        return None
+
+
+def _is_private_ip(address: Any) -> bool:
+    if address.version == 4 and address.is_loopback:
+        return True
+    if address.version == 6 and address.ipv4_mapped is not None:
+        return _is_private_ip(address.ipv4_mapped)
+    return any(
+        address.version == network.version and address in network
+        for network in _PRIVATE_NETWORKS
+    )
+
+
+def _first_public_forwarded_ip(value: str) -> str:
+    for token in re.split(r"[\s,;]+", str(value or "")):
+        if not token:
+            continue
+        address = _parse_ip_candidate(token)
+        if address is not None and not _is_private_ip(address):
+            return str(address)
+    return ""
+
+
+def _extract_forwarded_fields(fields: dict[str, Any], extra: str) -> None:
+    """Parse optional X-Forwarded-For / real-IP columns on custom web logs.
+
+    Custom Apache/Nginx formats often append headers after the combined log
+    fields, either as ``xff=...`` / ``real_ip=...`` key-value pairs or as a
+    trailing quoted field (the X-Forwarded-For list). A valid public client
+    address replaces ``client_ip`` while the originating proxy address is kept
+    in ``proxy_ip``.
+    """
+
+    tail = (extra or "").strip()
+    if not tail:
+        return
+    forwarded: str | None = None
+    real_ip: str | None = None
+    for item in _KV.finditer(tail):
+        key = item.group("key").lower().replace("_", "-")
+        value = item.group("dq") or item.group("sq") or item.group("bare") or ""
+        value = value.strip()
+        if not value:
+            continue
+        if key in (
+            "x-forwarded-for",
+            "forwarded-for",
+            "xff",
+            "forwardedfor",
+        ):
+            forwarded = value
+        elif key in ("x-real-ip", "real-ip", "realip", "realipheader"):
+            real_ip = value
+    if forwarded is None and real_ip is None:
+        # Typical custom log: ..."referer" "user-agent" "203.0.113.5, 10.0.0.1"
+        # Also accept an unquoted single value.
+        candidate = tail
+        if len(candidate) >= 2 and candidate[0] == candidate[-1] == '"':
+            candidate = candidate[1:-1]
+        tokens = re.split(r"[\s,;]+", candidate)
+        if any(_parse_ip_candidate(token) is not None for token in tokens if token):
+            forwarded = candidate.strip()
+
+    if forwarded is not None:
+        fields.setdefault("forwarded_for", forwarded)
+    if real_ip is not None:
+        fields.setdefault("real_ip", real_ip)
+
+    selected = ""
+    for candidate in (real_ip, forwarded):
+        if candidate:
+            selected = _first_public_forwarded_ip(candidate)
+            if selected:
+                break
+    if not selected:
+        return
+    original = str(fields.get("remote_addr") or fields.get("client_ip") or "").strip()
+    if original and original != selected:
+        fields["proxy_ip"] = original
+    fields["client_ip"] = selected
+    fields["src_ip"] = selected
+    fields["c-ip"] = selected
+
+
 def _fields_from_apache_match(match: re.Match[str], vhost: str | None) -> dict[str, Any]:
     fields: dict[str, Any] = {
         key: value for key, value in match.groupdict().items() if value is not None
     }
+    extra = fields.pop("extra", "")
     if vhost:
         fields["vhost"] = vhost
     request = fields.pop("request", "")
@@ -1099,6 +1216,7 @@ def _fields_from_apache_match(match: re.Match[str], vhost: str | None) -> dict[s
             fields["status"] = int(fields["status"])
         except ValueError:
             pass
+    _extract_forwarded_fields(fields, extra)
     return fields
 
 
@@ -2150,6 +2268,78 @@ def _normalize_sql_text(raw: str) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
+_HTTP_STATUS_KEYS = (
+    "http_status",
+    "status_code",
+    "response_status",
+    "sc-status",
+    "status",
+    "elb_status_code",
+)
+_RESPONSE_SIZE_KEYS = (
+    "response_size",
+    "body_bytes_sent",
+    "sent_bytes",
+    "sc-bytes",
+    "bytes_read",
+    "bytes",
+    "size",
+)
+_WEB_CONTEXT_KEYS = (
+    "method",
+    "http_method",
+    "cs-method",
+    "path",
+    "uri",
+    "request",
+    "request_uri",
+    "user_agent",
+)
+
+
+def _as_nonnegative_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if value.is_integer() and value >= 0 else None
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def _add_http_metrics(fields: dict[str, Any]) -> None:
+    """Expose dedicated ``http_status`` / ``response_size`` fields.
+
+    Web access logs (Apache/Nginx, HAProxy, Squid, CUPS, ALB, CSV/JSON
+    exports) carry the response code and byte count under vendor-specific
+    names. Normalising them once in the parser lets rules, metadata and the
+    HTML report use the same two compact fields.
+    """
+
+    status: int | None = None
+    for key in _HTTP_STATUS_KEYS:
+        parsed = _as_nonnegative_int(fields.get(key))
+        if parsed is not None and 100 <= parsed <= 599:
+            status = parsed
+            break
+    if status is not None:
+        fields["http_status"] = status
+
+    web_context = status is not None or any(
+        _has_text_value(fields.get(key)) for key in _WEB_CONTEXT_KEYS
+    )
+    if not web_context:
+        return
+    for key in _RESPONSE_SIZE_KEYS:
+        parsed = _as_nonnegative_int(fields.get(key))
+        if parsed is not None:
+            fields["response_size"] = parsed
+            return
+
+
 def _add_aliases(fields: dict[str, Any]) -> None:
     for canonical, aliases in _ALIASES.items():
         value = fields.get(canonical)
@@ -2177,6 +2367,145 @@ def _add_aliases(fields: dict[str, Any]) -> None:
     user_agent = fields.get("user_agent")
     if _has_text_value(user_agent):
         fields.setdefault("user_agent_sql", _normalize_sql_text(str(user_agent)))
+    _add_http_metrics(fields)
+
+
+_MONTH_NUMBERS = {
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "aug": 8,
+    "sep": 9,
+    "oct": 10,
+    "nov": 11,
+    "dec": 12,
+}
+_WEB_TIME = re.compile(
+    r"^(?P<day>\d{1,2})/(?P<month>[A-Za-z]{3})/(?P<year>\d{4})"
+    r"[:\s](?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
+    r"(?:[.,](?P<fraction>\d+))?\s*(?P<zone>[+-]\d{2}:?\d{2}|[A-Za-z]{2,5})?$"
+)
+_PALO_TIME = re.compile(
+    r"^(?P<year>\d{4})/(?P<month>\d{2})/(?P<day>\d{2})[ T]"
+    r"(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
+)
+
+
+def _parse_timezone(value: str | None) -> timezone:
+    if not value:
+        return UTC
+    text = value.strip()
+    upper = text.upper()
+    if upper in ("UTC", "GMT", "Z"):
+        return UTC
+    if re.fullmatch(r"[+-]\d{4}", text):
+        sign = 1 if text[0] == "+" else -1
+        hours = int(text[1:3])
+        minutes = int(text[3:5])
+        return timezone(sign * timedelta(hours=hours, minutes=minutes))
+    if re.fullmatch(r"[+-]\d{2}:\d{2}", text):
+        sign = 1 if text[0] == "+" else -1
+        hours = int(text[1:3])
+        minutes = int(text[4:6])
+        return timezone(sign * timedelta(hours=hours, minutes=minutes))
+    return UTC
+
+
+def _parse_time_value(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    text = str(value).strip()
+    if not text or text in ("-", "0"):
+        return None
+    # Unix epoch (Squid native access logs).
+    if re.fullmatch(r"\d{9,}(?:\.\d+)?", text):
+        try:
+            return datetime.fromtimestamp(float(text), tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    match = _WEB_TIME.match(text)
+    if match is not None:
+        month = _MONTH_NUMBERS.get(match.group("month").lower())
+        if month is not None:
+            fraction = (match.group("fraction") or "")[:6].ljust(6, "0")
+            try:
+                return datetime(
+                    int(match.group("year")),
+                    month,
+                    int(match.group("day")),
+                    int(match.group("hour")),
+                    int(match.group("minute")),
+                    int(match.group("second")),
+                    int(fraction or 0),
+                    tzinfo=_parse_timezone(match.group("zone")),
+                )
+            except ValueError:
+                return None
+    match = _PALO_TIME.match(text)
+    if match is not None:
+        try:
+            return datetime(
+                int(match.group("year")),
+                int(match.group("month")),
+                int(match.group("day")),
+                int(match.group("hour")),
+                int(match.group("minute")),
+                int(match.group("second")),
+                tzinfo=UTC,
+            )
+        except ValueError:
+            return None
+    normalised = text.replace(",", ".")
+    if normalised.endswith(("Z", "z")):
+        normalised = normalised[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(normalised)
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    # BSD syslog (no year) and ClamAV/ctime style stamps.
+    try:
+        parsed = datetime.strptime(
+            f"{datetime.now(UTC).year} {text}", "%Y %b %d %H:%M:%S"
+        )
+        return parsed.replace(tzinfo=UTC)
+    except ValueError:
+        pass
+    for fmt in ("%a %b %d %H:%M:%S %Y", "%Y %b %d %H:%M:%S"):
+        try:
+            parsed = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        return parsed.replace(tzinfo=UTC)
+    return None
+
+
+def parse_event_time(fields: dict[str, Any]) -> datetime | None:
+    """Return the event timestamp parsed from log fields (or ``None``)."""
+
+    for key in (
+        "event_time",
+        "timestamp",
+        "time_local",
+        "accept_date",
+        "receive_time",
+        "generated_time",
+    ):
+        parsed = _parse_time_value(fields.get(key))
+        if parsed is not None:
+            return parsed
+    if fields.get("date") and fields.get("time"):
+        parsed = _parse_time_value(f"{fields['date']} {fields['time']}")
+        if parsed is not None:
+            return parsed
+    return None
 
 
 # -- CSV log rows ------------------------------------------------------------

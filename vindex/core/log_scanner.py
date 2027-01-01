@@ -15,18 +15,24 @@ import time
 import zlib
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from vindex.config import VindexSettings, effective_internal_networks
 from vindex.core.custody import EvidenceManifest
-from vindex.core.logparse import csv_row_fields, parse_line, prepare_csv_headers
-from vindex.core.scan_cache import FileScanCache, hash_file
+from vindex.core.logparse import (
+    csv_row_fields,
+    parse_event_time,
+    parse_line,
+    prepare_csv_headers,
+)
 from vindex.core.logsource import (
     category_required_fields_present,
     channel_matches_service,
 )
 from vindex.core.paths import expand_paths
+from vindex.core.scan_cache import FileScanCache, hash_file
 from vindex.exceptions import VindexError
 from vindex.ioc.loader import load_configured, load_configured_whitelist
 from vindex.ioc.matcher import IOCMatcher
@@ -54,11 +60,17 @@ _CONTEXT_KEYS = (
     "method",
     "path",
     "status",
+    "http_status",
     "body_bytes_sent",
+    "response_size",
     "user_agent",
     "vhost",
     "src_ip",
     "dst_ip",
+    "client_ip",
+    "proxy_ip",
+    "forwarded_for",
+    "real_ip",
     "src_port",
     "dst_port",
     "action",
@@ -1262,6 +1274,7 @@ class LogScanner:
         eval_fields = self.sigma_engine.prepare_row(fields)
         context: dict[str, Any] = {}
         context_ready = False
+        event_time: datetime | None = None
         for rule in candidates:
             if not self.sigma_engine.evaluate(rule, eval_fields, prepared=True):
                 continue
@@ -1271,6 +1284,9 @@ class LogScanner:
                     for key in _CONTEXT_KEYS
                     if fields.get(key) not in (None, "")
                 }
+                event_time = parse_event_time(fields)
+                if event_time is not None:
+                    context["event_time"] = event_time.isoformat()
                 context_ready = True
             matched: dict[str, Any] = {
                 "line": line[:_EXCERPT],
@@ -1297,6 +1313,7 @@ class LogScanner:
                     row_pk=line_no,
                     table=str(path),
                     origin="logs",
+                    timestamp=event_time or datetime.now(UTC),
                 )
             )
         return matches
@@ -1327,6 +1344,10 @@ class LogScanner:
             match.meta["file"] = str(path)
             match.meta["line"] = line_no
             match.meta["log_format"] = fmt
+            event_time = parse_event_time(fields) if fields else None
+            if event_time is not None:
+                match.meta["event_time"] = event_time.isoformat()
+                match.timestamp = event_time
             if fields:
                 for key in _CONTEXT_KEYS:
                     if fields.get(key) not in (None, ""):
@@ -1513,7 +1534,12 @@ class LogScanner:
             if status_int not in failed:
                 kept.append(match)
                 continue
-            client = str(meta.get("remote_addr") or meta.get("client") or "")
+            client = str(
+                meta.get("client_ip")
+                or meta.get("remote_addr")
+                or meta.get("client")
+                or ""
+            )
             groups.setdefault((match.rule_id, client, status_int), []).append(match)
 
         for (_rule_id, _client, _status), items in groups.items():
@@ -1791,6 +1817,13 @@ class LogScanner:
                     }
                 )
         meta = dict(first.meta)
+        times = [
+            match.timestamp
+            for match in items
+            if isinstance(match.timestamp, datetime)
+        ]
+        first_time = min(times) if times else first.timestamp
+        last_time = max(times) if times else first.timestamp
         meta.update(
             {
                 "aggregated": True,
@@ -1799,6 +1832,10 @@ class LogScanner:
                 "client": first.meta.get("remote_addr") or first.meta.get("client"),
                 "distinct_targets": len(targets),
                 "targets": targets[:20],
+                "first_seen": first_time.isoformat() if first_time else None,
+                "last_seen": last_time.isoformat() if last_time else None,
+                "event_first": first_time.isoformat() if first_time else None,
+                "event_last": last_time.isoformat() if last_time else None,
             }
         )
         return RuleMatch(
@@ -1817,5 +1854,5 @@ class LogScanner:
             row_pk=first.row_pk,
             table=first.table,
             origin=first.origin or "logs",
-            timestamp=first.timestamp,
+            timestamp=first_time,
         )

@@ -1185,3 +1185,88 @@ def test_interactive_ui_controls_and_triage_present(tmp_path):
     assert "extractTimestampRange" in html
     assert 'data-ts-start' in html
     assert 'data-ts-end' in html
+
+
+def test_log_http_chips_distribution_and_event_times(tmp_path):
+    from datetime import UTC, datetime
+
+    def row(rule_id, client, status, line, when, path="/admin", size=512):
+        return RuleMatch(
+            rule_id=rule_id,
+            rule_type="SIGMA_MEMORY",
+            rule_name="probe",
+            severity="HIGH",
+            origin="logs",
+            table="/var/log/access.log",
+            row_pk=line,
+            timestamp=when,
+            meta={
+                "module": "logs",
+                "file": "/var/log/access.log",
+                "line": line,
+                "remote_addr": client,
+                "path": path,
+                "http_status": status,
+                "response_size": size,
+            },
+            matched_data={"line": f"{client} {path} {status}"},
+        )
+
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        row("sigma:single", "10.0.0.1", 200, 1, datetime(2026, 2, 18, 8, 28, tzinfo=UTC))
+    )
+    handler.write_match(
+        row("sigma:group", "10.0.0.2", 200, 2, datetime(2026, 2, 18, 8, 28, tzinfo=UTC))
+    )
+    handler.write_match(
+        row("sigma:group", "10.0.0.2", 403, 3, datetime(2026, 2, 22, 1, 13, tzinfo=UTC))
+    )
+    handler.finalize()
+
+    html = p.read_text(encoding="utf-8")
+    # 2xx on /admin is amber; size chip and exact event timestamp on single.
+    assert "http-2xx http-sensitive" in html
+    assert 'data-response-size="512"' in html
+    assert "18/Feb/2026 08:28" in html
+    # Grouped card shows status distribution and event interval.
+    assert "200: 1" in html and "403: 1" in html
+    assert "Events: 18/Feb/2026 08:28" in html
+    assert "22/Feb/2026 01:13" in html
+    assert "\u2192" in html
+
+
+def test_string_context_is_highlighted_and_export_flagged_present(tmp_path):
+    p = tmp_path / "report.html"
+    handler = HTMLHandler(str(p))
+    handler.write_match(
+        RuleMatch(
+            rule_id="yara:ctx",
+            rule_type="YARA",
+            rule_name="ctx",
+            severity="HIGH",
+            origin="files",
+            table="/var/www/x.php",
+            row_pk="h",
+            meta={"module": "files", "file": "/var/www/x.php", "sha256": "h"},
+            matched_data={
+                "string_context": [
+                    {
+                        "id": "$a",
+                        "offset": 4,
+                        "length": 6,
+                        "match": "'eval'",
+                        "context": "x = 'eval'('a')",
+                    }
+                ]
+            },
+        )
+    )
+    handler.finalize()
+    html = p.read_text(encoding="utf-8")
+    assert "<mark>" in html and "</mark>" in html
+    assert 'id="exportFlagged"' in html
+    assert "Export Flagged" in html
+    assert "vindex-findings-flagged.csv" in html
+    assert "data-triage') !== 'flagged'" in html

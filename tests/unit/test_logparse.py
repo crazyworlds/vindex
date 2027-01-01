@@ -747,3 +747,44 @@ def test_json_nested_fields_are_flattened():
     assert fields["alert.signature"] == "ET MALWARE"
     assert fields["dst_ip"] == "5.6.7.8"
     assert fields["dst_port"] == 443
+
+
+def test_apache_http_metrics_and_forwarded_for():
+    line = (
+        '10.0.0.1 - - [18/Feb/2026:08:28:00 +0100] '
+        '"GET /admin HTTP/1.1" 403 512 "-" "UA" "203.0.113.9, 10.0.0.1"'
+    )
+    fields, fmt = parse_line(line)
+    assert fmt == "apache"
+    assert fields["http_status"] == 403
+    assert fields["response_size"] == 512
+    assert fields["client_ip"] == "203.0.113.9"
+    assert fields["proxy_ip"] == "10.0.0.1"
+    assert fields["forwarded_for"] == "203.0.113.9, 10.0.0.1"
+
+
+def test_private_forwarded_for_does_not_replace_client_ip():
+    line = (
+        '10.0.0.1 - - [18/Feb/2026:08:28:00 +0100] '
+        '"GET /admin HTTP/1.1" 200 0 "-" "UA" xff=192.168.1.9'
+    )
+    fields, _fmt = parse_line(line)
+    assert fields["client_ip"] == "10.0.0.1"
+    assert "proxy_ip" not in fields
+    assert fields["forwarded_for"] == "192.168.1.9"
+
+
+def test_parse_event_time_apache_and_unix_epoch():
+    from datetime import UTC, datetime
+
+    from vindex.core.logparse import parse_event_time
+
+    fields, _fmt = parse_line(
+        '10.0.0.1 - - [18/Feb/2026:08:28:00 +0100] "GET / HTTP/1.1" 200 0'
+    )
+    stamp = parse_event_time(fields)
+    assert stamp is not None
+    assert stamp.isoformat() == "2026-02-18T08:28:00+01:00"
+    assert parse_event_time({"timestamp": "1700000000.123"}) == datetime(
+        2023, 11, 14, 22, 13, 20, 123000, tzinfo=UTC
+    )
