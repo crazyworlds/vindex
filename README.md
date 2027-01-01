@@ -281,6 +281,7 @@ config file as shown above.
 | Command | Purpose |
 |---------|---------|
 | `vindex scan` | Scan database contents, files and/or logs against rules and IOCs |
+| `vindex logins <paths...>` | Extract admin, VPN and system login events from logs on demand (no rules) and optionally write a standalone HTML/CSV/JSON report |
 | `vindex list-tables` | Show tables and columns of a database |
 | `vindex test-rules` | Validate rule syntax without scanning |
 | `vindex update` | Update base rules, extra sources and IOC feeds (`--only base\|sources\|feeds\|emergency\|all`) |
@@ -743,6 +744,39 @@ vindex clean run --scan-id <id> --action quarantine --dry-run
 
 `clean run` backs up and hashes an item before any destructive action unless
 `--skip-backup` is set; settings live in the `clean` configuration section.
+
+### On-demand login extraction
+
+`vindex logins` extracts authentication events from logs without evaluating
+Sigma/YARA/IOC rules, so you can review who logged in where even when no rule
+matches:
+
+```bash
+vindex logins /var/log/auth.log /evidence/firewall.log
+vindex logins /evidence/fortigate.log --kind vpn --status failure,success
+vindex logins /evidence/logs --since 2026-12-01 --output logins.html
+vindex logins /evidence/fw.csv --report-format json --output logins.json
+```
+
+Each event is normalized to a category (`admin`, `vpn` or `system`), status
+(`success`, `failure` or `logout`), account, source address, host, service,
+method, product, event name and evidence locator (`file:line`). Built-in
+extractors cover:
+
+- firewall admin/VPN logs (FortiGate KV/CSV, Check Point, Cisco ASA/FTD,
+  pfSense/OPNsense web UI, Palo Alto/GlobalProtect) and generic firewall
+  exports;
+- OpenVPN and Linux authentication logs (sshd, PAM, `login`, `su`, dropbear,
+  `systemd-logind`, auditd `USER_LOGIN`/`USER_AUTH`);
+- generic JSON/CSV/KV exports with login fields;
+- Windows EVTX logon events (`4624`/`4625`/`4634`/`4647`/`4648`/`4776`,
+  RDP session events).
+
+The optional `--output` report is standalone: `html` is a self-contained
+filterable report (accounts, events, top sources), `csv` and `json` carry every
+extracted event plus the summary. `--max-events` caps only the HTML event table
+(default 5000; `0` = unlimited). `--format auto` detects the log format per
+line/file; `--kind`, `--status`, `--since`/`--until` filter the results.
 
 ---
 

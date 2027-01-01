@@ -1474,6 +1474,264 @@ def scan(
 
     _run_async(_scan())
 
+
+@app.command()
+def logins(
+    paths: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="Log file, directory, glob or .evtx to inspect (repeatable). "
+            "Defaults to logs.paths from the configuration.",
+            show_default=False,
+        ),
+    ] = None,
+    config: Annotated[
+        str | None,
+        typer.Option(
+            "--config",
+            "-c",
+            help="YAML configuration file (defaults are used when absent).",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    log_format: Annotated[
+        str,
+        typer.Option(
+            "--format",
+            "-f",
+            help="Log format override: auto, syslog, firewall, openvpn, cisco_asa, "
+            "pfsense, paloalto, csv, json, kv, ... (default: auto).",
+            callback=_consume_help_value,
+        ),
+    ] = "auto",
+    kind: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--kind",
+            help="Category filter: admin, vpn, system (repeatable or comma-separated; "
+            "default: all).",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    status: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--status",
+            help="Status filter: success, failure, logout (repeatable or "
+            "comma-separated; default: all).",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    since: Annotated[
+        str | None,
+        typer.Option(
+            "--since",
+            help="Keep only events at or after this ISO-8601 time (naive = UTC).",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    until: Annotated[
+        str | None,
+        typer.Option(
+            "--until",
+            help="Keep only events at or before this ISO-8601 time (naive = UTC).",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    exclude: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--exclude",
+            help="Exclude glob pattern for input paths (repeatable).",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    output: Annotated[
+        str | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Write a standalone report (.html, .csv or .json; format inferred "
+            "from the suffix unless --report-format is set).",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    report_format: Annotated[
+        str | None,
+        typer.Option(
+            "--report-format",
+            help="Standalone report format: html, csv, json.",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    title: Annotated[
+        str | None,
+        typer.Option(
+            "--title",
+            help="Title shown in the HTML report.",
+            callback=_consume_help_value,
+        ),
+    ] = None,
+    max_events: Annotated[
+        int,
+        typer.Option(
+            "--max-events",
+            help="Maximum login events rendered in the HTML report (0 = unlimited).",
+            callback=_consume_help_value,
+        ),
+    ] = 5000,
+) -> None:
+    """Extract admin, VPN and system logins from logs on demand (no rules)."""
+
+    from rich.table import Table
+
+    from vindex.core.logins import (
+        KINDS,
+        LOG_FORMATS,
+        STATUSES,
+        collect_login_events,
+        split_choices,
+        summarize_login_events,
+    )
+    from vindex.core.timewindow import parse_bound
+    from vindex.output.login_report import infer_report_format, write_login_report
+
+    try:
+        settings = load_config(config)
+    except (OSError, ValueError, VindexError) as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1) from None
+
+    fmt = (log_format or "auto").strip().lower()
+    if fmt not in LOG_FORMATS:
+        console.print(
+            f"[red]Error: unknown log format {log_format!r}. "
+            f"Available: {', '.join(sorted(LOG_FORMATS))}[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        kind_filter = split_choices(kind, KINDS, "kind")
+        status_filter = split_choices(status, STATUSES, "status")
+        since_dt = parse_bound(since, "--since")
+        until_dt = parse_bound(until, "--until")
+        if output:
+            infer_report_format(output, report_format)
+    except (ValueError, VindexError) as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1) from None
+
+    target_paths = list(paths or [])
+    if not target_paths:
+        target_paths = list(settings.logs.paths)
+    if not target_paths:
+        console.print(
+            "[red]Error: no log path given. Pass one or more paths or set "
+            "logs.paths in the configuration.[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    exclude_patterns = list(settings.logs.exclude) + list(exclude or [])
+    report = collect_login_events(
+        target_paths,
+        fmt=fmt,
+        exclude=exclude_patterns,
+        kinds=kind_filter,
+        statuses=status_filter,
+        since=since_dt,
+        until=until_dt,
+        config=settings.logs,
+    )
+    summary = summarize_login_events(report.events)
+
+    if report.errors:
+        for error in report.errors[:20]:
+            err_console.print(f"[yellow]warning: {error}[/yellow]")
+        if len(report.errors) > 20:
+            err_console.print(
+                f"[yellow]warning: {len(report.errors) - 20} more error(s) "
+                "not shown[/yellow]"
+            )
+        if report.files_scanned == 0:
+            console.print("[red]Error: no readable log files were found.[/red]")
+            raise typer.Exit(code=1)
+
+    console.print(
+        f"[bold]Login extraction:[/bold] {summary['total']:,} event(s) from "
+        f"{report.files_scanned:,} file(s) ({report.lines_scanned:,} record(s) scanned)"
+    )
+
+    if summary["total"] == 0:
+        console.print("[yellow]No login events found.[/yellow]")
+    else:
+        kind_table = Table(title="By category", title_justify="left")
+        kind_table.add_column("Category")
+        kind_table.add_column("Total", justify="right")
+        kind_table.add_column("Success", justify="right")
+        kind_table.add_column("Failure", justify="right")
+        kind_table.add_column("Logout", justify="right")
+        labels = {"admin": "Administrative", "vpn": "VPN", "system": "System"}
+        for name in KINDS:
+            stats = summary["by_kind"].get(name) or {}
+            if not stats.get("total"):
+                continue
+            kind_table.add_row(
+                labels.get(name, name),
+                f"{stats.get('total', 0):,}",
+                f"{stats.get('success', 0):,}",
+                f"{stats.get('failure', 0):,}",
+                f"{stats.get('logout', 0):,}",
+            )
+        console.print(kind_table)
+
+        accounts_table = Table(title="Accounts", title_justify="left")
+        accounts_table.add_column("User")
+        accounts_table.add_column("Category")
+        accounts_table.add_column("Success", justify="right")
+        accounts_table.add_column("Failure", justify="right")
+        accounts_table.add_column("Logout", justify="right")
+        accounts_table.add_column("Last seen")
+        accounts_table.add_column("Sources")
+        accounts_table.add_column("Hosts")
+        accounts_table.add_column("Services")
+        accounts = summary.get("accounts", [])
+        for account in accounts[:25]:
+            accounts_table.add_row(
+                str(account.get("user") or "(unknown)"),
+                labels.get(str(account.get("kind")), str(account.get("kind"))),
+                f"{account.get('success', 0):,}",
+                f"{account.get('failure', 0):,}",
+                f"{account.get('logout', 0):,}",
+                str(account.get("last_seen") or "")[:19],
+                ", ".join(account.get("sources") or [])[:60],
+                ", ".join(account.get("hosts") or [])[:40],
+                ", ".join(account.get("services") or [])[:40],
+            )
+        if accounts:
+            console.print(accounts_table)
+            if len(accounts) > 25:
+                console.print(f"  … +{len(accounts) - 25} more account(s)")
+
+    if output:
+        try:
+            out_path, report_fmt = write_login_report(
+                output,
+                report.events,
+                summary=summary,
+                target=", ".join(target_paths),
+                report_format=report_format,
+                title=title,
+                max_events=max_events,
+            )
+        except (OSError, ValueError) as exc:
+            console.print(f"[red]Error: {exc}[/red]")
+            raise typer.Exit(code=1) from None
+        console.print(
+            f"[green]{report_fmt.upper()} report[/green] {summary['total']:,} "
+            f"event(s) -> {out_path}"
+        )
+
+
 @app.command()
 def scenarios(
     config: Annotated[

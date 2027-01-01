@@ -460,6 +460,28 @@ vindex scans diff <id_a> <id_b>         # compare two scans
 All `scans` subcommands accept `--db-path` to point at a different unified
 output database.
 
+## On-demand login extraction
+
+`vindex logins` reads firewall and system logs on demand (no Sigma/YARA/IOC
+rules) and extracts admin, VPN and system login events with user, source IP,
+host, service, status and locator. It accepts files, directories, globs, CSV
+exports and `.evtx` files:
+
+```bash
+vindex logins /var/log/auth.log /evidence/fortigate.log
+vindex logins /evidence/logs --kind admin,vpn --status failure
+vindex logins /evidence/firewall.csv --since 2026-12-01 --output logins.html
+vindex logins /evidence/logs --report-format json --output logins.json
+```
+
+Formats: `--format auto` (default), or any parser format (`syslog`, `firewall`,
+`openvpn`, `cisco_asa`, `pfsense`, `paloalto`, `csv`, `json`, `kv`, ...).
+Filters: `--kind admin|vpn|system`, `--status success|failure|logout`,
+`--since`/`--until` (ISO-8601), `--exclude` (globs). `--output` writes a
+standalone `.html`, `.csv` or `.json` report (format inferred from the suffix
+or set with `--report-format`); `--max-events` caps the HTML event table
+(`0` = unlimited).
+
 ## Reports and AI triage
 
 Post-scan reports and AI helpers read from the unified output DB:
